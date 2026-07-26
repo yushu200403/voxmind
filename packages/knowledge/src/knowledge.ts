@@ -1,20 +1,33 @@
 /**
- * 占位实现文件：Wave B 在此实现。契约见 ./contracts.ts；不得改动契约签名。
- * 要点：
- *  - A 层包装 game-data（canonicalize 先行；未解析返回 not-found，不补全）；
- *    requirementsFor 递归展开 + 循环检测 + 多配方分支；
- *  - B 层：语料 markdown 放本包 corpus/（自研策展、中英双语、带 frontmatter 元数据：
- *    title/tags/lang/source/license），启动时建内存 SQLite FTS5 索引（ftsTokenize 预分词）；
- *    首批覆盖 M1/M2 主干（工具链升级/挖矿/食物/过夜/熔炼/下界入门等，≥10 篇，如实计数）；
- *  - C 层：科技树 JSON 资产（本包 data/tech-tree.json）：木→石→铁主干 + 通关主干节点，
- *    item 节点 CI 对照 A 层校验；
- *  - guard：exists → recipe/requirements 可得 → validateGoal 三段（7.6 流程），
- *    否决给 reason + nextAchievable 建议；
- *  - 检索黄金集测试（7.11）：含中文整句查询用例。
+ * 知识库组装（docs/07）：A 真值包装（./facts）+ B 纯 JS BM25 全文检索（./doc-kb）
+ * + C 科技树（./tech-tree）+ 接地闸（./guard）。契约见 ./contracts.ts。
+ * B 层刻意不用 SQLite——数据库驱动只准出现在 persistence 包（架构铁律），
+ * 分词复用 persistence 导出的 ftsTokenize。
+ * status().buildId 为确定性串：kb-<mcVersion>-c<语料篇数>-t<科技树节点数>。
  */
 import type { IGameData } from "@voxmind/game-data";
 import type { IKnowledgeBase } from "./contracts";
+import { createDocKB } from "./doc-kb";
+import { createStructuredKB } from "./facts";
+import { createGroundingGuard } from "./guard";
+import { createTechTree } from "./tech-tree";
+import { TECH_NODES } from "./data/tech-tree";
 
-export function createKnowledgeBase(_deps: { gameData: IGameData }): IKnowledgeBase {
-  throw new Error("not implemented: Wave B knowledge");
+export function createKnowledgeBase(deps: { gameData: IGameData }): IKnowledgeBase {
+  const facts = createStructuredKB(deps.gameData);
+  const docs = createDocKB();
+  const tech = createTechTree(deps.gameData);
+  const guard = createGroundingGuard({ facts, docs, tech });
+  const mcVersion = deps.gameData.mcVersion();
+  return {
+    facts,
+    docs,
+    tech,
+    guard,
+    status: () => ({
+      mcVersion,
+      buildId: `kb-${mcVersion}-c${docs.docCount}-t${TECH_NODES.length}`,
+      docCount: docs.docCount,
+    }),
+  };
 }
