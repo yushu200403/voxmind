@@ -1,88 +1,86 @@
 # INIT.md · VoxMind 开发进度快照
 
-> 更新时间：2026-07-26 晚（本文件随开发推进滚动更新）
+> 更新时间：2026-07-26 22:10（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
 
 ## 一、总体状态
 
-**开发路线**：地基 → Wave A（基础包）→ Wave B（防腐层/网关/知识/记忆）→ Wave C（感知/技能）→ Wave D（认知层）→ Wave E（四个应用）→ Wave F（M0 探针 + 集成测试）→ 全量回归 → 真机服务器测试。
+**全部 15 个包 + 4 个应用 + M0 探针脚本已实现完毕并提交**（最新 commit `fbedec9`）。
+**全仓质量基线（2026-07-26 22:08 实测）**：TypeScript 严格类型检查通过；**616 个自动化测试全绿**（599 主套件 + 17 探针套件）；eslint / dependency-cruiser 零违规。
 
-**当前位置**：Wave A/B/C/D（含认知层）与 Wave E 的 3 个应用已全部完成并提交；**正在并行推进**：player-runtime（组装进程）、M0 探针脚本（F-01~F-10）、REST/WS 前后端对齐。之后串行收尾：全链路集成测试 → 全量回归。真机服务器测试尚未进行（等本地回归全绿后才需要开服务器）。
+**剩余工作**（重要性排序）：
+1. **收尾回归**（半小时级）：把 scripts/*/test 并入根测试配置、修根 lint 脚本对不存在目录的引用、可选加一个"控制面→host→玩家进程"三进程离线 IPC 冒烟测试。
+2. **真机 M0 测试**：需要用户开 Minecraft 1.21.1 服务器（见下"真机测试操作指引"）。
+3. M2+ 里程碑按 docs/17 路线图推进。
 
-**全仓质量基线（最近一次全量验证，认知层落地时）**：TypeScript 严格类型检查通过；**565 个自动化测试全绿**；eslint 与 dependency-cruiser（架构依赖方向）零违规。
+## 二、已完成清单（全部有测试钉死）
 
-## 二、已完成清单
-
-### 0. 工具链与地基（commit `a4cb6ef`…）
-- pnpm 11.17.0 装入项目 `.tools/`，全程用 `D:\MainProgram\NodeJS\node.exe`（Node 24.18.0）绝对路径调用，不碰系统环境变量。
-- monorepo：pnpm workspaces + TS 5.9.3 严格模式 + vitest 4 + eslint 10 + dependency-cruiser 架构门禁。
-- **关键实测定案**：存储用 Node 24 内置 `node:sqlite`（FTS5 全文检索与 `Intl.Segmenter` 中文分词均本机实测可用）→ 全项目零原生编译依赖，利于以后打一键包。
-- 全部 15 个包 + 4 个应用的**契约（contracts.ts）由架构统一起草定稿**，实现不得改签名——这是多智能体并行开发不打架的基础。
-- 4 个 Agent 提示词模板 v1（`prompts/`）；本地模型配置（`config/local.json` + `.env`，均已 gitignore，密钥不入库）。
-
-### Wave A · 六个基础包（199 测试）
-| 包 | 内容 | 测试 |
-|---|---|---|
-| `persistence` | node:sqlite 双库（每玩家/控制面）+ WAL + 迁移器 + FTS5 中文预分词 + 写队列 + 决策追踪 200 条同事务淘汰 + InMemory 假实现 + 故障注入钩子 | 70 |
-| `telemetry` | 结构化 JSON 日志 + 密钥自动脱敏（Bearer/sk- 掩码/循环引用安全）+ 指标 p50/p95/p99 | 17 |
-| `i18n` | 回退链（zh-TW→zh-CN→en）/插值/语言检测 + zh-CN/en 种子资源（键完整性测试强制一致） | 24 |
-| `config` | 分层配置（默认→文件→环境变量→玩家覆盖→热更）+ zod 全量 schema（追踪条数锁死 200） | 20 |
-| `reliability` | 看门狗（多信号卡死检测）/恢复阶梯 L1-L3 + 模型层安全模式分支/检查点/重启风暴熔断 | 32 |
-| `game-data` | minecraft-data 1.21.1 唯一入口 + 策展熔炼/燃料表（上游缺失，已实测）+ 中文别名 368 条/译名 303 条 | 26 |
-
-### Wave B · 四个核心服务包（160 测试）
-| 包 | 内容 | 测试 |
-|---|---|---|
-| `mc-adapter` | Mineflayer 防腐层：真实适配器（编译级完成，真机行为点全部标注 `[M0-VERIFY]` 待实测）+ **FakeAdapter 可编排假世界**（下游全部离线测试的地基）+ support-matrix（verified 诚实为空） | 37 |
-| `model-gateway` | 四协议适配器（OpenAI Chat/Responses、Anthropic、Gemini）+ 治理管线（超时/退避重试/熔断/并发闸/预算硬顶）+ 结构化输出校验重试环 + 假 Provider + 成本计量 | 37 |
-| `knowledge` | A 层真值 + B 层纯 JS BM25 全文检索（**24 篇自研中英双语攻略语料**）+ C 层科技树 **41 节点**（通关主干，机器校验）+ 接地闸（"发电机"类幻觉在此被否决并给替代建议） | 53 |
-| `memory` | 长期记忆（规则+小模型双路提炼/查重/软遗忘归档）+ 工作记忆 Token 预算装配（system 永不丢） | 33 |
-
-### Wave C · 感知与技能（92 测试）
-| 包 | 内容 | 测试 |
-|---|---|---|
-| `perception` | 世界模型信念（新鲜度元数据/单写者）+ 降采样聚合器（去抖/阈值/沿触发/进出半径/背压合并摘要）+ 六档 Token 友好快照投影 | 35 |
-| `skills` | 执行引擎（单主技能/reflex 抢占/超时/优雅中断/去重/journal）+ **12 个 M1 技能**（走/回家/砍树/挖矿/合成/熔炼/进食/逃险/撤退/捡物/存取箱），全部真配方接地 + 执行后背包核验 | 57 |
-
-### Wave E1 · 三个应用（52 测试）
-| 应用 | 内容 | 测试 |
-|---|---|---|
-| `runtime-host` | 玩家子进程监督者：租约防双开/心跳 15s 假死判定/退避重启/风暴熔断隔离/消息中继；真实 fork+tsx 启动链已实测 | 21 |
-| `control-plane` | REST `/api/v1`（玩家 CRUD/启停/指令/追踪/知识检索/配置热更）+ WS 实时频道（seq 补投/resync）+ 遥测摄入落库 + **集中模型网关代理**（子进程不持密钥）| 31 |
-| `web-ui` | React 19 管理界面：玩家卡片/创建表单/启停/详情实时面板/决策追踪折叠详情/指令与聊天/中英切换（59 键）；构建产物 gzip 83KB | 构建门禁 |
-
-### Wave D · 认知层 `cognition`（62 测试，commit `ae8f296`）
-- **Gatekeeper 三级判定**：Tier0 反射规则（生命危急→进食/岩浆溺水→逃离，微秒级不经模型）→ Tier1 确定性规则全表（owner 指令/技能收尾/威胁类保守唤醒；环境类缓冲；专门通路忽略）→ Tier2 小模型分类（仅模糊事件，30 秒同签名缓存，失败保守降级）。
-- **主决策 Agent 循环**：上下文预算装配 → 只读工具循环（17 个工具最小权限：感知查询/知识库全家/记忆召回/目标查看/技能预检）→ 结构化决策输出校验（失败重试）→ 目标栈原子应用 → 技能提交制执行（不在模型循环内产生世界副作用）。
-- **反幻觉闭环**：接地闸在执行前否决幻觉目标（如"造发电机"），否决理由+正确替代反馈回下一轮决策上下文。
-- **稳定性**：反射可抢占在途决策（其目标变更整体作废）；唤醒合并窗口治理高频事件；连续 3 次模型失败发模型层卡死信号（进安全模式通路）；决策失败事件放回缓冲自然重试。
-- 委派研究子循环、发言润色+节流、每决策一条完整可观察追踪。
-
-### 跨进程协议（`packages/protocol`）
-Envelope 信封 + 控制命令 + 遥测 + 握手版本协商 + **模型代理**（Runtime→控制面集中网关）+ host 管理命令 + 消息路由包装（RelayToPlayer/FromPlayer）——三个进程按同一契约实现，收发两端 zod 校验。
-
-## 三、进行中 / 未完成
-
-| 项 | 状态 |
+### 提交历史（主线）
+| commit | 内容 |
 |---|---|
-| `player-runtime`（把全部模块组装为单玩家进程：IPC 模型代理/心跳遥测/检查点恢复启动序列/优雅关闭） | ⏳ 子智能体实现中 |
-| M0 探针脚本（scripts/test-mc-client，F-01~F-10；离线可跑的 F-08 版本数据与 F-10 进程监督会当场本机实测） | ⏳ 子智能体实现中 |
-| REST/WS 前后端对齐（以 control-plane 实测契约为准修 web-ui + 加对齐契约测试钉死） | ⏳ 子智能体实现中 |
-| 全链路集成测试（假世界+假模型：事件→判定→决策→技能→记忆→检查点→**杀进程重启恢复**） | 排队（等 player-runtime） |
-| 全量回归（typecheck/test/lint/depcruise/build 全绿）+ 提交 | 排队（最后一步） |
-| **真机服务器测试（M0 闸门 F-01~F-07 连服实测 + F-09 模型金丝雀）** | 等本地回归完成后进行；**届时才需要用户开 Minecraft 服务器**（127.0.0.1:25565，offline 模式） |
+| `9588456` 前 | 地基：工具链/契约/core/protocol/config + Wave A 六基础包（199 测试） |
+| `9588456` | Wave B/C：mc-adapter/model-gateway/memory/perception/skills（199 测试） |
+| `4074c92` | knowledge：真值层/BM25 检索/科技树 41 节点/接地闸 + 24 篇双语语料（53 测试） |
+| `0bfd3a6` | Wave E1：runtime-host/control-plane/web-ui + 跨进程协议扩展（52 测试） |
+| `ae8f296` | Wave D：cognition 认知层（62 测试） |
+| `fbedec9` | player-runtime 组装 + M0 探针 + REST/WS 对齐修复 + mc-adapter ESM 修复 |
 
-## 四、已知偏差与待验证项（诚实清单）
+### 包层（packages/，全部含 contracts.ts 契约）
+| 包 | 职责一句话 | 测试 |
+|---|---|---|
+| core | Result 错误模型/事件总线与目录/Clock·Rng 注入/规范化 MC 类型 | 10 |
+| protocol | 跨进程 Envelope + 控制/遥测/模型代理/host 命令 zod 契约 | — |
+| config | 分层配置 + 全量 schema + 热更（追踪条数锁死 200） | 20 |
+| telemetry | JSON 日志自动脱敏 + 指标分位数 | 17 |
+| persistence | node:sqlite 双库/FTS5 中文分词/写队列/迁移/200 条事务淘汰/InMemory + 故障注入 | 70 |
+| reliability | 看门狗/恢复阶梯 L1-L3+安全模式/检查点/重启风暴熔断 | 32 |
+| i18n | 回退链/插值/语言检测 + zh-CN·en 键完整性 | 24 |
+| game-data | minecraft-data 1.21.1 唯一入口 + 策展熔炼燃料/别名 368/译名 303 | 26 |
+| mc-adapter | Mineflayer 防腐层 + FakeAdapter 假世界 + support-matrix（verified 空=诚实） | 37 |
+| model-gateway | 四协议适配/治理管线/结构化重试环/FakeProvider/成本计量 | 37 |
+| knowledge | A 真值 + B BM25 全文检索（24 篇语料）+ C 科技树 41 节点 + 接地闸 | 53 |
+| memory | 长期记忆（双路提炼/查重/软遗忘）+ 工作记忆预算装配 | 33 |
+| perception | 世界模型信念/聚合降采样/六档快照投影 | 35 |
+| skills | 技能引擎（单主技能/reflex 抢占/超时/去重）+ 12 个 M1 技能真配方接地 | 57 |
+| cognition | Gatekeeper 三级判定/主决策工具循环/目标栈/17 只读工具最小权限/决策追踪 | 62 |
 
-- Mineflayer 真实适配器的行为**未经真机验证**（无服务器可连），所有不确定点在代码中标注 `[M0-VERIFY]`；support-matrix 的 `verified` 保持空数组。
-- 四协议适配器中 Gemini/Responses/Anthropic 的线上形状标注 `[CANARY-VERIFY]`，待真实端点金丝雀验证（用户端点为 Chat Completions 格式，主路径已可用）。
-- 流式输出、Prompt 缓存标注、向量检索增强、PostgreSQL/Docker：接口已预留，按路线图属后续里程碑，本期不实现。
-- 生产打包（dist/一键包）推迟到 M8；开发期 tsx 直跑源码（ADR-0001）。
-- 用户提供的模型：DeepSeek-V4-Flash（推理模型，做 Gatekeeper 1.5s 低延迟档需实测，慢则该档换 llama3.1-8B——`config/local.json` 已按此配置）。
+### 应用层（apps/）
+| 应用 | 职责 | 测试 |
+|---|---|---|
+| player-runtime | 单玩家进程组装（9.9 启动序列/IPC 模型代理/检查点**重启恢复已实证**/优雅关闭） | 21 |
+| runtime-host | 子进程监督（租约/心跳假死/退避重启/风暴隔离/消息中继），真实 fork+tsx 实测 | 21 |
+| control-plane | REST /api/v1 + WS 频道（seq 补投）+ 遥测落库 + 集中模型网关（密钥只在此） | 31+13 |
+| web-ui | React 管理界面（玩家卡片/创建/启停/详情/追踪折叠/指令聊天/中英切换） | build 门禁 |
 
-## 五、给下一个会话/开发者的入口
+### M0 探针（scripts/test-mc-client，17 测试）
+`node node_modules/tsx/dist/cli.mjs scripts/test-mc-client/src/main.ts --probe all`
+- **离线已实测 PASS**：F-08 版本数据（minecraft-data 1.21.1 加载+20 项核心真值）、F-10 进程监督（真实 fork→SIGKILL 强杀→退避重启 1041ms）。
+- **待真机**：F-01 连接循环 / F-03 聊天命令 / F-04 基础动作 / F-05 背包容器 / F-06 寻路+事件循环延迟 / F-07 插件（未装的诚实 SKIP）；F-02 微软登录（TEST_MS_AUTH=1 才跑）；F-09 模型协议真调用（VOXMIND_E2E_LLM=1 才跑）。
+- 输出：终端表格 + `scripts/test-mc-client/last-run.json` + support-matrix 更新建议。
 
-- 工程约定与常用命令：`ENGINEERING.md`（Node/pnpm 绝对路径调用方式）
-- 权威设计：`docs/README.md` 决策速查表 + 各章
-- 全量验证：`pnpm typecheck && pnpm test`（经 `.tools` 内 pnpm，见 ENGINEERING.md §1）
-- 运行控制面（等 player-runtime 完成后）：`node --env-file=.env --import tsx apps/control-plane/src/main.ts`
+### 本轮修掉的真 bug（多智能体交叉发现）
+1. mc-adapter：pathfinder CJS 命名导入在真实 Node ESM 下 SyntaxError（探针发现，已修+实测）。
+2. web-ui WS 断线补投从未生效（消息形状与服务端不符，对齐修复+契约测试）。
+3. web-ui 删除玩家的数据清理参数被服务端静默忽略（confirm→purge，弹窗文案同步改）。
+4. memory 召回时 touch 写失败会吞掉整次召回结果（修复：副作用降级不砸主流程）。
+
+## 三、剩余工作细节（给下一个会话）
+
+1. **收尾回归**：
+   - 根 `vitest.config.ts` include 加 `"scripts/*/test/**/*.test.ts"`；根 `tsconfig.json` include 加 `"scripts/*/test/**/*.ts"`（探针测试目前用自带 config 跑）。
+   - 根 `package.json` 的 lint 脚本引用了不存在的根 `test/` 目录会报错——去掉该路径或建目录。
+   - 可选：三进程离线 IPC 冒烟（control-plane 真 fork host→player，无 MC 服务器时玩家进程保持存活等指令，验证握手/心跳/WS 链路）。
+2. **真机 M0 测试操作指引**（届时告诉用户）：
+   - 用户开服务器：Minecraft Java 1.21.1，`server.properties` 设 `online-mode=false`，本机 25565 端口。
+   - 跑探针：设 `TEST_MC_HOST=127.0.0.1` 后 `--probe all --full`；建议给测试账户预置 4 块木板+附近一个箱子（F-05 全子项可测）；`TEST_MC_OP=1` 可测命令反馈。
+   - 模型金丝雀：`VOXMIND_E2E_LLM=1`（读 config/local.json + .env，已配 im33.xyz）。
+   - 全过后把结果写入 `packages/mc-adapter/support-matrix.json` 的 verified。
+   - 整套系统试运行：`node --env-file=.env --import tsx apps/control-plane/src/main.ts` → 浏览器 `http://127.0.0.1:7860` → 创建玩家 → 观察连服与决策。
+3. **已知边界**（诚实清单）：Mineflayer 真实适配器行为标注 `[M0-VERIFY]` 待真机；Gemini/Responses/Anthropic 适配器标注 `[CANARY-VERIFY]` 待金丝雀；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置；DeepSeek-V4-Flash 是推理模型，Gatekeeper 1.5s 档若实测超时则换 llama3.1-8B（config/local.json 已按此配）。
+
+## 四、工程入口（新会话必读顺序）
+
+1. `ENGINEERING.md` —— 工具链绝对路径调用（Node 24 在 D:\MainProgram\NodeJS，pnpm 在 .tools/）、严格 TS 陷阱、架构铁律。
+2. `docs/README.md` 决策速查表 —— 产品硬约束。
+3. 本文件第三节 —— 从哪继续。
+4. 验证命令：`pnpm typecheck && pnpm test`（另加探针套件 `vitest run --config scripts/test-mc-client/vitest.config.ts`）。
