@@ -94,6 +94,7 @@ export function createGatekeeper(deps: {
     if (t === "perception.player.died") return wakeNow("high", 0.9, "玩家死亡");
     if (t === "perception.time.nightFalling") return buffer("normal", 0.5, "入夜");
     if (t === "perception.inventory.full") return buffer("normal", 0.5, "背包满");
+    if (t === "perception.advancement.made") return buffer("low", 0.4, "达成成就");
     if (t === "perception.inventory.itemGained") return buffer("low", 0.3, "获得物品");
     if (t === "perception.hunger.low") return buffer("normal", 0.6, "饥饿值偏低");
     if (t === "perception.summary") return buffer("low", 0.4, "感知聚合摘要");

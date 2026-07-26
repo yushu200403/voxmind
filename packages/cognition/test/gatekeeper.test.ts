@@ -96,6 +96,8 @@ describe("Gatekeeper Tier1 确定性规则", () => {
       ["perception.hunger.low", { food: 5 }],
       ["perception.summary", { text: "远处敌对怪出现", count: 12 }],
       ["perception.mob.leftArea", { entityId: 1, kind: "zombie" }],
+      // 成就走 Tier1 确定性规则（不惊动小模型，实测成本校准后的补充）
+      ["perception.advancement.made", { title: "Stone Age" }],
     ];
     for (const [type, payload] of types) {
       const v = await rig.cognition.gatekeeper.judge(evt(type, payload));
