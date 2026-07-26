@@ -6,7 +6,9 @@
  * 说明：
  * - arrived / path.blocked 事件类型保留但本层不产生（导航意图归技能层）；
  * - reflex 优先级事件（criticalDrop/lava/drowning）不受背压抑制（安全兜底）；
- * - danger.drowning 任务未标注 edge，这里按 edge 实现（air 回到 ≥60 后重新武装），避免持续态刷屏。
+ * - danger.drowning 任务未标注 edge，这里按 edge 实现（air 回到 ≥60 后重新武装），避免持续态刷屏；
+ * - 成就广播解析（chat/serverMessage 文本，中英双语；注入 selfUsername 时启用）：
+ *   识别**本玩家**的成就/进度/挑战广播 → perception.advancement.made {title}，同 title 进程内去重。
  */
 import type {
   Clock,
@@ -26,6 +28,14 @@ const SOURCE = "perception";
 const PICKUP_WINDOW_MS = 500;
 const RATE_WINDOW_MS = 1_000;
 const DROWNING_AIR_THRESHOLD = 60;
+
+/** 英文成就广播（vanilla 三型；可选 [前缀]）。 */
+const ADVANCEMENT_EN =
+  /^(?:\[.+\] )?(\S+) has (?:made the advancement|reached the goal|completed the challenge) \[(.+)\]/;
+/** 中文成就广播（取得了进度/达成了目标/完成了挑战；[] 或【】括号）。 */
+const ADVANCEMENT_ZH = /(\S+)\s*(?:取得了进度|达成了目标|完成了挑战)\s*[[【](.+)[\]】]/;
+/** Minecraft § 颜色码剥离。 */
+const COLOR_CODE = /§./g;
 
 export interface ResolvedTuning {
   hostileNearRadius: number;
@@ -63,11 +73,14 @@ export function createAggregator(deps: {
   clock: Clock;
   logger: ILogger;
   owners: string[];
+  /** 本玩家用户名（成就广播归属判定，大小写不敏感）；缺省不解析成就。 */
+  selfUsername?: string;
   tuning?: PerceptionTuning;
 }): Aggregator {
   const { bus, clock, logger } = deps;
   const tun = resolveTuning(deps.tuning);
   const ownersLower = deps.owners.map((o) => o.toLowerCase());
+  const selfLower = deps.selfUsername?.toLowerCase();
 
   // ── 沿触发/去抖状态 ──────────────────────────────
   let lastHealth: number | undefined;
@@ -109,6 +122,23 @@ export function createAggregator(deps: {
       return;
     }
     bus.publish(SOURCE, type, payload);
+  };
+
+  // ── 成就广播解析（chat/serverMessage 文本；同 title 进程内去重）──
+  const advancementSeen = new Set<string>();
+  const tryAdvancement = (rawText: string): void => {
+    if (selfLower === undefined) return;
+    const text = rawText.replace(COLOR_CODE, "");
+    const m = ADVANCEMENT_EN.exec(text) ?? ADVANCEMENT_ZH.exec(text);
+    if (m === null) return;
+    const username = m[1];
+    const title = m[2]?.trim();
+    if (username === undefined || title === undefined || title === "") return;
+    if (username.toLowerCase() !== selfLower) return;
+    if (advancementSeen.has(title)) return;
+    advancementSeen.add(title);
+    logger.debug("perception.advancement_made", { title });
+    publish("perception.advancement.made", { title }, "成就达成");
   };
 
   const flushPickups = (): void => {
@@ -228,8 +258,12 @@ export function createAggregator(deps: {
             { username: e.username, text: e.text, isOwner },
             `聊天(${e.username})`,
           );
+          tryAdvancement(e.text); // 部分服务器经聊天通道转发成就广播
           break;
         }
+        case "serverMessage":
+          tryAdvancement(e.text);
+          break;
         case "death":
           publish(
             "perception.player.died",
@@ -261,7 +295,7 @@ export function createAggregator(deps: {
           pickupBuf.push({ name: e.item.name, count: e.item.count });
           break;
         default:
-          // health/entityHurt/serverMessage：本层不映射（health 走状态批 diff，避免双发）
+          // health/entityHurt：本层不映射（health 走状态批 diff，避免双发）
           break;
       }
     },

@@ -1,26 +1,33 @@
 /**
- * 玩家详情页：实时状态面板（WS state 频道）+ 决策追踪列表（GET traces + WS 增量，
- * 默认摘要、点开 <details> 看完整 JSON）+ 指令/聊天输入 + 返回。
+ * 玩家详情页：控制按钮区（启动/停止/重启 + 暂停/恢复 AI + 断开/重连世界，按状态启停用）
+ * + 实时状态面板（WS state 频道）+ 统计面板（GET stats 一次 + WS stats 实时覆盖）
+ * + 决策追踪列表（GET traces + WS 增量，默认摘要、点开 <details> 看完整 JSON）
+ * + 指令/聊天输入 + 返回。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   api,
   ApiError,
   extractPlayerStatus,
   mergePlayerState,
+  normalizePlayerStats,
   normalizeStateSummary,
   normalizeTrace,
   playerChannel,
+  type PlayerStats,
+  type PlayerStatus,
   type PlayerSummary,
   type TraceItem,
+  type Vec3,
   type WsClient,
 } from "../api";
 import { useToast } from "./Toast";
 import { StatBar, StatusBadge } from "./widgets";
 
 const MAX_TRACES = 200;
+const TOP_ITEMS = 10;
 
 interface Props {
   ws: WsClient;
@@ -35,6 +42,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
   const toast = useToast();
   const [player, setPlayer] = useState<PlayerSummary | null>(initial);
   const [traces, setTraces] = useState<TraceItem[]>([]);
+  const [stats, setStats] = useState<PlayerStats | null>(null);
 
   const reportError = useCallback(
     (err: unknown) => {
@@ -62,23 +70,33 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       .catch(reportError);
   }, [playerId, reportError]);
 
+  const refreshStats = useCallback(() => {
+    api
+      .getStats(playerId)
+      .then(setStats)
+      .catch(reportError);
+  }, [playerId, reportError]);
+
   useEffect(() => {
     refreshPlayer();
     refreshTraces();
-  }, [refreshPlayer, refreshTraces]);
+    refreshStats();
+  }, [refreshPlayer, refreshTraces, refreshStats]);
 
-  // WS：state 快照合并、traces 增量、events 状态变化
+  // WS：state 快照合并、traces 增量、events 状态变化、stats 整份覆盖
   useEffect(() => {
     const channels = [
       playerChannel(playerId, "state"),
       playerChannel(playerId, "traces"),
       playerChannel(playerId, "events"),
+      playerChannel(playerId, "stats"),
     ];
     ws.subscribe(channels);
     const off = ws.onEvent((ev) => {
       if (!channels.includes(ev.channel)) return;
       if (ev.kind === "resync") {
         if (ev.channel.endsWith(":traces")) refreshTraces();
+        else if (ev.channel.endsWith(":stats")) refreshStats();
         else refreshPlayer();
         return;
       }
@@ -94,6 +112,9 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
             sortTraces([item, ...cur.filter((x) => x.id !== item.id)]).slice(0, MAX_TRACES),
           );
         }
+      } else if (ev.channel.endsWith(":stats")) {
+        const next = normalizePlayerStats(ev.payload);
+        if (next !== null) setStats(next); // 整份覆盖（stats 是累计快照，非增量）
       } else {
         const status = extractPlayerStatus(ev.payload);
         if (status !== null) {
@@ -105,7 +126,19 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       off();
       ws.unsubscribe(channels);
     };
-  }, [playerId, ws, refreshPlayer, refreshTraces]);
+  }, [playerId, ws, refreshPlayer, refreshTraces, refreshStats]);
+
+  const doAction = useCallback(
+    (action: () => Promise<unknown>, okKey: string) => {
+      action()
+        .then(() => {
+          toast(t(okKey));
+          refreshPlayer();
+        })
+        .catch(reportError);
+    },
+    [refreshPlayer, reportError, t, toast],
+  );
 
   return (
     <main className="page">
@@ -116,6 +149,14 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         <h1>{player?.name ?? playerId}</h1>
         {player !== null ? <StatusBadge status={player.status} /> : null}
       </div>
+
+      <ControlBar
+        status={player?.status}
+        playerName={player?.name ?? playerId}
+        onAction={(fn, okKey) => {
+          doAction(() => fn(playerId), okKey);
+        }}
+      />
 
       <div className="detail-grid">
         <section className="card state-panel">
@@ -137,13 +178,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
                 </div>
                 <div>
                   <dt>{t("detail.position")}</dt>
-                  <dd>
-                    {player.position !== undefined
-                      ? `${String(Math.round(player.position.x))}, ${String(
-                          Math.round(player.position.y),
-                        )}, ${String(Math.round(player.position.z))}`
-                      : t("common.none")}
-                  </dd>
+                  <dd>{player.position !== undefined ? fmtVec3(player.position) : t("common.none")}</dd>
                 </div>
                 <div>
                   <dt>{t("detail.dimension")}</dt>
@@ -189,10 +224,242 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
             </ol>
           )}
         </section>
+
+        <StatsPanel stats={stats} />
       </div>
     </main>
   );
 }
+
+// ── 控制按钮区 ─────────────────────────────────────────
+
+interface ControlBarProps {
+  status: PlayerStatus | undefined;
+  playerName: string;
+  onAction: (fn: (id: string) => Promise<unknown>, okKey: string) => void;
+}
+
+function ControlBar({ status, playerName, onAction }: ControlBarProps) {
+  const { t } = useTranslation();
+  // 可用性跟随状态：进程不在跑才能启动；在跑（含瞬态）才能停止/重启；
+  // 只有 running 才允许 AI 暂停/恢复与世界断开/重连（Runtime 在线才有人受理）。
+  const canStart = status === "stopped" || status === "crashed" || status === "quarantined";
+  const canStop = status === "running" || status === "starting" || status === "restarting";
+  const isRunning = status === "running";
+  return (
+    <section className="card control-bar" aria-label={t("detail.controlsTitle")}>
+      <span className="control-bar-label">{t("detail.controlsTitle")}</span>
+      <div className="control-group">
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!canStart}
+          onClick={() => {
+            onAction(api.startPlayer, "toast.started");
+          }}
+        >
+          {t("players.action.start")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!canStop}
+          onClick={() => {
+            if (window.confirm(t("players.confirmStop", { name: playerName }))) {
+              onAction(api.stopPlayer, "toast.stopped");
+            }
+          }}
+        >
+          {t("players.action.stop")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!canStop}
+          onClick={() => {
+            onAction(api.restartPlayer, "toast.restarted");
+          }}
+        >
+          {t("players.action.restart")}
+        </button>
+      </div>
+      <div className="control-group">
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!isRunning}
+          onClick={() => {
+            onAction(api.pausePlayer, "toast.paused");
+          }}
+        >
+          {t("players.action.pause")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!isRunning}
+          onClick={() => {
+            onAction(api.resumePlayer, "toast.resumed");
+          }}
+        >
+          {t("players.action.resume")}
+        </button>
+      </div>
+      <div className="control-group">
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!isRunning}
+          onClick={() => {
+            onAction(api.worldDisconnect, "toast.worldDisconnected");
+          }}
+        >
+          {t("players.action.worldDisconnect")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!isRunning}
+          onClick={() => {
+            onAction(api.worldConnect, "toast.worldConnected");
+          }}
+        >
+          {t("players.action.worldConnect")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ── 统计面板 ───────────────────────────────────────────
+
+function StatsPanel({ stats }: { stats: PlayerStats | null }) {
+  const { t } = useTranslation();
+
+  const topItems = useMemo(() => {
+    if (stats === null) return [];
+    return Object.entries(stats.itemsGained)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, TOP_ITEMS);
+  }, [stats]);
+
+  return (
+    <section className="card stats-panel">
+      <h2>{t("detail.statsTitle")}</h2>
+      {stats === null ? (
+        <p className="muted">{t("detail.stats.empty")}</p>
+      ) : (
+        <>
+          <div className="stats-grid">
+            <StatTile
+              label={t("detail.stats.deaths")}
+              value={String(stats.deaths)}
+              sub={
+                stats.lastDeath !== undefined
+                  ? `${t("detail.stats.lastDeath")}: ${fmtTime(stats.lastDeath.ts)}${
+                      stats.lastDeath.position !== undefined
+                        ? ` @ ${fmtVec3(stats.lastDeath.position)}`
+                        : ""
+                    }`
+                  : undefined
+              }
+            />
+            <StatTile
+              label={t("detail.stats.playTime")}
+              value={t("detail.stats.duration", durationParts(stats.playTimeMs))}
+            />
+            <StatTile
+              label={t("detail.stats.distance")}
+              value={t("detail.stats.distanceValue", {
+                n: String(Math.round(stats.distanceTraveled)),
+              })}
+            />
+            <StatTile label={t("detail.stats.decisions")} value={String(stats.decisions)} />
+            <StatTile
+              label={t("detail.stats.skills")}
+              value={t("detail.stats.skillsValue", {
+                ok: String(stats.skillsSucceeded),
+                fail: String(stats.skillsFailed),
+              })}
+            />
+          </div>
+
+          <h3 className="stats-subhead">{t("detail.stats.advancements")}</h3>
+          {stats.advancements.length === 0 ? (
+            <p className="muted">{t("detail.stats.advancementsEmpty")}</p>
+          ) : (
+            <ol className="adv-list">
+              {stats.advancements.map((a) => (
+                <li key={a.id} className="adv-row">
+                  <span className="adv-title">{a.title}</span>
+                  <span className="adv-time">{fmtTime(a.achievedAt)}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+
+          <h3 className="stats-subhead">{t("detail.stats.items")}</h3>
+          {topItems.length === 0 ? (
+            <p className="muted">{t("detail.stats.itemsEmpty")}</p>
+          ) : (
+            <table className="items-table">
+              <thead>
+                <tr>
+                  <th>{t("detail.stats.itemName")}</th>
+                  <th className="items-count">{t("detail.stats.itemCount")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {topItems.map(([id, count]) => (
+                  <tr key={id}>
+                    <td>{id}</td>
+                    <td className="items-count">{count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: string;
+  sub?: string | undefined;
+}) {
+  return (
+    <div className="stat-tile">
+      <span className="stat-tile-label">{label}</span>
+      <span className="stat-tile-value">{value}</span>
+      {sub !== undefined ? <span className="stat-tile-sub">{sub}</span> : null}
+    </div>
+  );
+}
+
+// ── 格式化工具 ─────────────────────────────────────────
+
+function fmtVec3(p: Vec3): string {
+  return `${String(Math.round(p.x))}, ${String(Math.round(p.y))}, ${String(Math.round(p.z))}`;
+}
+
+function fmtTime(ts: number): string {
+  return ts > 0 ? new Date(ts).toLocaleString() : "—";
+}
+
+/** 在线时长毫秒 → 「x 时 x 分」插值参数（不足 1 分钟显示 0 分）。 */
+function durationParts(ms: number): { h: string; m: string } {
+  const totalMinutes = Math.floor(Math.max(0, ms) / 60_000);
+  return { h: String(Math.floor(totalMinutes / 60)), m: String(totalMinutes % 60) };
+}
+
+// ── 决策追踪 ───────────────────────────────────────────
 
 function sortTraces(list: TraceItem[]): TraceItem[] {
   return [...list].sort((a, b) => b.seq - a.seq || b.ts - a.ts);

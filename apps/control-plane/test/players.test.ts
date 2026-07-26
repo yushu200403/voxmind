@@ -15,6 +15,8 @@ import {
   TEST_DATA_DIR,
   createPlayer,
   makeTestEnv,
+  sampleStats,
+  statsFromPlayer,
   traceFromPlayer,
   unwrapOk,
   waitFor,
@@ -204,6 +206,157 @@ describe("生命周期与指令下发", () => {
       payload: {},
     });
     expect(bad.statusCode).toBe(400);
+  });
+});
+
+describe("世界连接 / 暂停恢复控制端点（须 running）", () => {
+  /** relay 链路断言：sentToHost[i] = RelayToPlayer{inner: Envelope<command, ControlCommand>}。 */
+  function sentControlCommand(index: number, playerId: string): unknown {
+    const sent = env.sentToHost[index];
+    if (sent === undefined) throw new Error(`no envelope at index ${index}`);
+    const relay = unwrapOk(parseRelayToPlayer(sent.payload));
+    expect(relay.playerId).toBe(playerId);
+    const inner = unwrapOk(parseEnvelope(relay.inner));
+    expect(inner.kind).toBe("command");
+    return unwrapOk(parseControlCommand(inner.payload));
+  }
+
+  it("world/disconnect：202 {id,action:'world.disconnect'} + relay {op:'world',action:'disconnect'} + audit", async () => {
+    const row = await createPlayer(env);
+    await env.stores.players.updateStatus(row.id, "running");
+    const res = await env.app.inject({
+      method: "POST",
+      url: `/api/v1/players/${row.id}/world/disconnect`,
+    });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id: row.id, action: "world.disconnect" });
+    expect(sentControlCommand(0, row.id)).toEqual({ op: "world", action: "disconnect" });
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 10 });
+    expect(audits.some((a) => a.action === "world.disconnect")).toBe(true);
+  });
+
+  it("world/connect：202 {id,action:'world.connect'} + relay {op:'world',action:'connect'} + audit", async () => {
+    const row = await createPlayer(env);
+    await env.stores.players.updateStatus(row.id, "running");
+    const res = await env.app.inject({
+      method: "POST",
+      url: `/api/v1/players/${row.id}/world/connect`,
+    });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id: row.id, action: "world.connect" });
+    expect(sentControlCommand(0, row.id)).toEqual({ op: "world", action: "connect" });
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 10 });
+    expect(audits.some((a) => a.action === "world.connect")).toBe(true);
+  });
+
+  it("pause：202 {id,action:'pause'} + relay {op:'lifecycle',action:'pause'} + audit player.pause", async () => {
+    const row = await createPlayer(env);
+    await env.stores.players.updateStatus(row.id, "running");
+    const res = await env.app.inject({ method: "POST", url: `/api/v1/players/${row.id}/pause` });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id: row.id, action: "pause" });
+    expect(sentControlCommand(0, row.id)).toEqual({ op: "lifecycle", action: "pause" });
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 10 });
+    expect(audits.some((a) => a.action === "player.pause")).toBe(true);
+  });
+
+  it("resume：202 {id,action:'resume'} + relay {op:'lifecycle',action:'resume'} + audit player.resume", async () => {
+    const row = await createPlayer(env);
+    await env.stores.players.updateStatus(row.id, "running");
+    const res = await env.app.inject({ method: "POST", url: `/api/v1/players/${row.id}/resume` });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ id: row.id, action: "resume" });
+    expect(sentControlCommand(0, row.id)).toEqual({ op: "lifecycle", action: "resume" });
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 10 });
+    expect(audits.some((a) => a.action === "player.resume")).toBe(true);
+  });
+
+  it("非 running（created/stopped）→ 409 {error:{code:'not-running'}}，不下发不审计", async () => {
+    const row = await createPlayer(env); // status=created
+    const paths = ["world/disconnect", "world/connect", "pause", "resume"];
+    for (const p of paths) {
+      const res = await env.app.inject({ method: "POST", url: `/api/v1/players/${row.id}/${p}` });
+      expect(res.statusCode).toBe(409);
+      expect((res.json() as { error: { code: string } }).error.code).toBe("not-running");
+    }
+    await env.stores.players.updateStatus(row.id, "stopped");
+    const res2 = await env.app.inject({
+      method: "POST",
+      url: `/api/v1/players/${row.id}/world/connect`,
+    });
+    expect(res2.statusCode).toBe(409);
+    expect(env.sentToHost).toHaveLength(0);
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 20 });
+    expect(audits.map((a) => a.action)).toEqual(["player.create"]);
+  });
+
+  it("未知玩家 → 四个端点均 404", async () => {
+    const paths = ["world/disconnect", "world/connect", "pause", "resume"];
+    for (const p of paths) {
+      const res = await env.app.inject({ method: "POST", url: `/api/v1/players/ghost/${p}` });
+      expect(res.statusCode).toBe(404);
+      expect((res.json() as { error: { code: string } }).error.code).toBe("player.not-found");
+    }
+    expect(env.sentToHost).toHaveLength(0);
+  });
+});
+
+describe("stats 遥测摄入与查询", () => {
+  it("stats 遥测 → GET /stats 返回同形状；GET /players/:id 的 runtime.stats 同步可见", async () => {
+    const row = await createPlayer(env);
+    const stats = sampleStats(env);
+    env.emitFromHost(statsFromPlayer(env, row.id, stats));
+    await waitFor(() => env.cp.orchestrator.runtimeInfo(row.id)?.stats !== undefined);
+
+    const res = await env.app.inject({ method: "GET", url: `/api/v1/players/${row.id}/stats` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ stats });
+
+    const detail = await env.app.inject({ method: "GET", url: `/api/v1/players/${row.id}` });
+    expect((detail.json() as { runtime: { stats: unknown } }).runtime.stats).toEqual(stats);
+  });
+
+  it("Runtime 尚未上报 → {stats:null}；未知玩家 → 404", async () => {
+    const row = await createPlayer(env);
+    const res = await env.app.inject({ method: "GET", url: `/api/v1/players/${row.id}/stats` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ stats: null });
+
+    const missing = await env.app.inject({ method: "GET", url: "/api/v1/players/ghost/stats" });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it("WS 频道 player:<id>:stats：每次上报 seq 递增，缓存保留最新一份", async () => {
+    const row = await createPlayer(env);
+    const ch = `player:${row.id}:stats`;
+    env.emitFromHost(statsFromPlayer(env, row.id, sampleStats(env, { deaths: 0 })));
+    await waitFor(() => env.cp.hub.channelSeq(ch) === 1);
+    env.emitFromHost(statsFromPlayer(env, row.id, sampleStats(env, { deaths: 5, decisions: 99 })));
+    await waitFor(() => env.cp.hub.channelSeq(ch) === 2);
+
+    const latest = env.cp.orchestrator.runtimeInfo(row.id)?.stats;
+    expect(latest?.deaths).toBe(5);
+    expect(latest?.decisions).toBe(99);
+    const res = await env.app.inject({ method: "GET", url: `/api/v1/players/${row.id}/stats` });
+    expect((res.json() as { stats: { deaths: number } }).stats.deaths).toBe(5);
+  });
+
+  it("无效 stats 载荷（缺字段/类型错）被 parse 拒绝丢弃不炸，后续合法上报照常", async () => {
+    const row = await createPlayer(env);
+    const ch = `player:${row.id}:stats`;
+    // 缺 deaths/advancements 等必填字段
+    env.emitFromHost(statsFromPlayer(env, row.id, { since: env.clock.now() }));
+    // deaths 类型错
+    env.emitFromHost(statsFromPlayer(env, row.id, sampleStats(env, { deaths: -1 })));
+    // 完全不是对象
+    env.emitFromHost(statsFromPlayer(env, row.id, "nonsense"));
+    // 三条都应被丢弃：频道无推送、缓存为空
+    const good = sampleStats(env);
+    env.emitFromHost(statsFromPlayer(env, row.id, good));
+    await waitFor(() => env.cp.hub.channelSeq(ch) === 1);
+    expect(env.cp.orchestrator.runtimeInfo(row.id)?.stats).toEqual(good);
+    const res = await env.app.inject({ method: "GET", url: `/api/v1/players/${row.id}/stats` });
+    expect(res.json()).toEqual({ stats: good });
   });
 });
 

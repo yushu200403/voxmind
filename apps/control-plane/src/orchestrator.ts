@@ -2,7 +2,7 @@
  * Orchestrator（docs/11.1）：runtime-host 上行消息的唯一入口。
  *  - HostEvent(host.player-status) → players.updateStatus 映射 + WS events 推送；
  *  - FromPlayer{inner}：telemetry trace 落库（每玩家 200 条上限）+ WS 推送；
- *    heartbeat/state 内存缓存 + WS state 推送；log/event(milestone)/cost 只推 WS（M1 不落库）；
+ *    heartbeat/state/stats 内存缓存 + WS state/stats 推送；log/event(milestone)/cost 只推 WS（M1 不落库）；
  *  - kind 'request' + ModelProxyRequest → gateway.router.chat → ModelProxyResponse
  *    经 RelayToPlayer 回发（forId=请求 envelope id），并发处理不串行阻塞。
  * 收发两端全部经 protocol parse* 校验，非法消息记日志丢弃。
@@ -25,6 +25,7 @@ import {
   type HostEvent,
   type ModelProxyRequest,
   type ModelProxyResponse,
+  type PlayerStats,
   type RelayToPlayer,
   type StateSummary,
   type Telemetry,
@@ -39,6 +40,8 @@ export interface PlayerRuntimeInfo {
   lastHeartbeatTs?: number;
   /** host 报的最近生命周期状态（含 starting/restarting 等瞬态）。 */
   hostStatus?: string;
+  /** Runtime 周期上报的最近累计统计（GET /players/:id/stats 的数据源）。 */
+  stats?: PlayerStats;
 }
 
 export interface Orchestrator {
@@ -181,6 +184,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       case "cost": {
         // 成本落库由集中 gateway meterSink 负责；玩家侧 cost 遥测只透传给 UI
         deps.hub.publish(`player:${playerId}:cost`, t.usage);
+        return;
+      }
+      case "stats": {
+        // 最近一份累计统计进内存缓存（GET /stats 与 runtime 字段的数据源）+ WS 推送
+        info(playerId).stats = t.stats;
+        deps.hub.publish(`player:${playerId}:stats`, { op: "stats", stats: t.stats });
         return;
       }
     }

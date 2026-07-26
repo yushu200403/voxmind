@@ -1,6 +1,7 @@
 /**
  * /api/v1/players：CRUD + 生命周期（start/stop/restart 经 hostLink 发 HostCommand）
- * + command/chat（RelayToPlayer 下发）+ traces/costs 查询。docs/11.2 M1 子集。
+ * + command/chat 与世界连接/认知暂停恢复（RelayToPlayer 下发，须 running）
+ * + traces/costs/stats 查询。docs/11.2 M1 子集。
  * 状态以 HostEvent 回执为准更新（start 只发 spawn，不直接改 running）。
  */
 import type { FastifyInstance } from "fastify";
@@ -55,6 +56,7 @@ export function registerPlayerRoutes(app: FastifyInstance, ctx: RouteCtx): void 
         health: rt?.health ?? null,
         lastHeartbeatTs: rt?.lastHeartbeatTs ?? null,
         hostStatus: rt?.hostStatus ?? null,
+        stats: rt?.stats ?? null,
       },
       costLastHour: cost,
     };
@@ -209,6 +211,64 @@ export function registerPlayerRoutes(app: FastifyInstance, ctx: RouteCtx): void 
     const envelopeId = await relayControl(id, { op: "chat", text: body.data.text });
     await ctx.audit({ playerId: id, action: "player.chat", detail: { text: body.data.text } });
     return reply.send({ ok: true, envelopeId });
+  });
+
+  // ── 世界连接 / 认知暂停恢复（须 running；relay ControlCommand + audit）──
+  const registerRunningControl = (
+    path: string,
+    command: ControlCommand,
+    action: string,
+    auditAction: string,
+  ): void => {
+    app.post(path, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const row = await byIdOr404(id);
+      if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
+      if (row.status !== "running") {
+        return apiError(
+          reply,
+          409,
+          "not-running",
+          `player ${id} is not running (status=${row.status})`,
+        );
+      }
+      const envelopeId = await relayControl(id, command);
+      await ctx.audit({ playerId: id, action: auditAction, detail: { envelopeId } });
+      return reply.status(202).send({ id, action });
+    });
+  };
+
+  registerRunningControl(
+    "/players/:id/world/disconnect",
+    { op: "world", action: "disconnect" },
+    "world.disconnect",
+    "world.disconnect",
+  );
+  registerRunningControl(
+    "/players/:id/world/connect",
+    { op: "world", action: "connect" },
+    "world.connect",
+    "world.connect",
+  );
+  registerRunningControl(
+    "/players/:id/pause",
+    { op: "lifecycle", action: "pause" },
+    "pause",
+    "player.pause",
+  );
+  registerRunningControl(
+    "/players/:id/resume",
+    { op: "lifecycle", action: "resume" },
+    "resume",
+    "player.resume",
+  );
+
+  // ── 统计（orchestrator 内存缓存的最近一份；Runtime 尚未上报 → null）──
+  app.get("/players/:id/stats", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const row = await byIdOr404(id);
+    if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
+    return reply.send({ stats: ctx.orchestrator.runtimeInfo(id)?.stats ?? null });
   });
 
   // ── 决策追踪 ────────────────────────────────────────

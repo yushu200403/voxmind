@@ -8,3 +8,5 @@ export { createPlayerRuntime } from "./runtime";
 export type { PlayerRuntimeDeps, PlayerRuntimeHandle, RuntimeParentLink } from "./runtime";
 export { createProxyRouter } from "./proxy-router";
 export type { IpcProxyRouter, ProxyRouterDeps } from "./proxy-router";
+export { createStatsTracker, STATS_KV_KEY } from "./stats-tracker";
+export type { StatsTrackerDeps, StatsTrackerHandle } from "./stats-tracker";

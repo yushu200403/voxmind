@@ -64,6 +64,8 @@ export interface MainBrainDeps {
 export interface MainBrainHandle {
   wake(trigger: WakeTrigger, opts?: { immediate?: boolean }): void;
   deciding(): boolean;
+  /** 可重入最小修复：stop() 后允许重启（world.connect / lifecycle resume）——仅清除停止标记。 */
+  start(): void;
   /** clock 驱动定时器检查（timer.tick / 每次事件判定后调用）。 */
   checkTimers(): void;
   /** system.timer.tick 钩子：checkTimers + digest 防饿死检查。 */
@@ -558,6 +560,11 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   return {
     wake,
     deciding: () => state === "deciding",
+    start() {
+      stopped = false;
+      // 重置防饿死锚点：暂停期间积压的 digest 不立即触发 periodic 唤醒
+      periodicAnchorMs = deps.clock.now();
+    },
     checkTimers,
     onTick() {
       checkTimers();

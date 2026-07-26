@@ -24,7 +24,7 @@ import {
 } from "@voxmind/model-gateway";
 import { createGameData } from "@voxmind/game-data";
 import { createKnowledgeBase, type IKnowledgeBase } from "@voxmind/knowledge";
-import { makeEnvelope, type Envelope, type EnvelopeKind } from "@voxmind/protocol";
+import { makeEnvelope, type Envelope, type EnvelopeKind, type PlayerStats } from "@voxmind/protocol";
 import type { PlayerRow } from "@voxmind/persistence";
 import {
   createControlPlane,
@@ -240,6 +240,28 @@ export function wrapFromPlayer(env: TestEnv, playerId: string, inner: Envelope):
     { op: "from-player", playerId, inner: inner as unknown as Record<string, unknown> },
     { clock: env.clock, idGen: env.idGen },
   );
+}
+
+/** 一份合法的 PlayerStats 样例（PlayerStatsSchema 全字段；可覆盖）。 */
+export function sampleStats(env: TestEnv, overrides?: Partial<PlayerStats>): PlayerStats {
+  return {
+    since: env.clock.now() - 60_000,
+    deaths: 2,
+    lastDeath: { ts: env.clock.now() - 5_000, message: "被苦力怕炸死", position: { x: 10, y: 64, z: -3 } },
+    advancements: [{ id: "石器时代", title: "石器时代", achievedAt: env.clock.now() - 30_000 }],
+    decisions: 42,
+    skillsSucceeded: 17,
+    skillsFailed: 3,
+    playTimeMs: 55_000,
+    distanceTraveled: 321.5,
+    itemsGained: { "minecraft:oak_log": 24, "minecraft:cobblestone": 40 },
+    ...overrides,
+  };
+}
+
+/** 构造一条 stats 遥测上行消息（stats 传 unknown 以便测非法载荷）。 */
+export function statsFromPlayer(env: TestEnv, playerId: string, stats: unknown): Envelope {
+  return wrapFromPlayer(env, playerId, playerEnvelope(env, "telemetry", { op: "stats", stats }));
 }
 
 /** 构造一条 trace 遥测上行消息。 */

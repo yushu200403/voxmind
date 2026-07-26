@@ -421,10 +421,155 @@ select:focus {
   align-items: start;
 }
 
+/* 追踪面板占满右列两行，让统计卡紧贴状态卡下方 */
+.traces-panel {
+  grid-row: span 2;
+}
+
 @media (max-width: 860px) {
   .detail-grid {
     grid-template-columns: 1fr;
   }
+
+  .traces-panel {
+    grid-row: auto;
+  }
+}
+
+/* ── 控制按钮区 ───────────────────────── */
+.control-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.control-bar-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.control-group {
+  display: flex;
+  gap: 8px;
+}
+
+.control-group + .control-group {
+  border-left: 1px solid var(--border);
+  padding-left: 18px;
+}
+
+/* ── 统计面板 ─────────────────────────── */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.stat-tile {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat-tile-label {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* 统计数字：大号等宽突出 */
+.stat-tile-value {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat-tile-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.stats-subhead {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin: 14px 0 8px;
+}
+
+.adv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.adv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-inset);
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+
+.adv-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adv-time {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.items-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.items-table th {
+  color: var(--text-muted);
+  font-weight: 500;
+  text-align: left;
+  font-size: 12px;
+}
+
+.items-table th,
+.items-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.items-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.items-table .items-count {
+  text-align: right;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .command-box {

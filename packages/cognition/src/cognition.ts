@@ -67,7 +67,9 @@ export interface CognitionHandle {
   goalStack: IGoalStack;
   /** 显式唤醒（恢复决策/玩家指令）。 */
   wake(trigger: WakeTrigger): void;
+  /** 幂等；stop() 后可再次 start()（暂停恢复/世界重连）。 */
   start(): void;
+  /** 幂等；退订事件并等在途决策落定。 */
   stop(): Promise<void>;
   /** 当前是否有决策在途（测试/观测）。 */
   deciding(): boolean;
@@ -251,6 +253,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     start() {
       if (started) return;
       started = true;
+      mainBrain.start(); // stop() 后可重入（最小修复：仅清除 mainBrain 停止标记）
       unsubs.push(deps.bus.subscribePrefix("perception.", onEvent));
       unsubs.push(deps.bus.subscribe("skill.completed", onEvent));
       unsubs.push(deps.bus.subscribe("skill.failed", onEvent));

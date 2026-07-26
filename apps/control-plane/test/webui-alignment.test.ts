@@ -16,6 +16,8 @@ import {
   TEST_DATA_DIR,
   makeTestEnv,
   playerEnvelope,
+  sampleStats,
+  statsFromPlayer,
   traceFromPlayer,
   unwrapOk,
   waitFor,
@@ -238,6 +240,74 @@ describe("REST 对齐：web-ui api.ts 请求形状 ↔ control-plane 实际实�
     expect(await env.stores.players.byId(id)).toBeNull();
   });
 
+  it("POST world/disconnect|connect|pause|resume：Content-Type: application/json + body '{}' → 202 {id,action}（前端逐字请求形状）", async () => {
+    const { id } = await createViaWebUiShape();
+    await env.stores.players.updateStatus(id, "running");
+    const cases = [
+      ["world/disconnect", "world.disconnect"],
+      ["world/connect", "world.connect"],
+      ["pause", "pause"],
+      ["resume", "resume"],
+    ] as const;
+    for (const [path, action] of cases) {
+      // 逐字对应前端 fetch：POST + content-type: application/json + body '{}'
+      const res = await env.app.inject({
+        method: "POST",
+        url: `/api/v1/players/${id}/${path}`,
+        headers: JSON_HEADERS,
+        payload: "{}",
+      });
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toEqual({ id, action });
+    }
+    // 四次控制均已 relay ControlCommand 下发
+    const ops = env.sentToHost.map((e) => {
+      const relay = unwrapOk(parseRelayToPlayer(e.payload));
+      return unwrapOk(parseControlCommand(unwrapOk(parseEnvelope(relay.inner)).payload));
+    });
+    expect(ops).toEqual([
+      { op: "world", action: "disconnect" },
+      { op: "world", action: "connect" },
+      { op: "lifecycle", action: "pause" },
+      { op: "lifecycle", action: "resume" },
+    ]);
+  });
+
+  it("GET /players/:id/stats：未上报 {stats:null}；上报后 UI 依赖字段路径可取（deaths/playTimeMs/advancements/itemsGained）", async () => {
+    const { id } = await createViaWebUiShape();
+    const empty = await env.app.inject({ method: "GET", url: `/api/v1/players/${id}/stats` });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual({ stats: null });
+
+    env.emitFromHost(statsFromPlayer(env, id, sampleStats(env)));
+    await waitFor(() => env.cp.orchestrator.runtimeInfo(id)?.stats !== undefined);
+    const res = await env.app.inject({ method: "GET", url: `/api/v1/players/${id}/stats` });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      stats: {
+        since: number;
+        deaths: number;
+        lastDeath?: { ts: number; message?: string };
+        advancements: Array<{ id: string; title: string; achievedAt: number }>;
+        decisions: number;
+        skillsSucceeded: number;
+        skillsFailed: number;
+        playTimeMs: number;
+        distanceTraveled: number;
+        itemsGained: Record<string, number>;
+      };
+    };
+    expect(body.stats.deaths).toBe(2);
+    expect(body.stats.lastDeath?.message).toBe("被苦力怕炸死");
+    expect(body.stats.advancements[0]).toMatchObject({ title: "石器时代" });
+    expect(body.stats.decisions).toBe(42);
+    expect(body.stats.skillsSucceeded).toBe(17);
+    expect(body.stats.skillsFailed).toBe(3);
+    expect(body.stats.playTimeMs).toBe(55_000);
+    expect(body.stats.distanceTraveled).toBeCloseTo(321.5);
+    expect(body.stats.itemsGained["minecraft:oak_log"]).toBe(24);
+  });
+
   it("GET traces：{items} 元素含 id/seq/ts/summary，summary 键（trigger/decision/nextAction）原样透传", async () => {
     const { id } = await createViaWebUiShape();
     env.emitFromHost(
@@ -356,6 +426,28 @@ describe("WS 对齐：web-ui WsClient 消息序列 ↔ control-plane ws.ts 协�
     expect(payload.traceSeq).toBe(1); // 不是 seq —— normalizeTrace 必须读 traceSeq
     expect(payload.corrId).toBe("corr-1"); // 不是 correlationId
     expect(payload.summary).toMatchObject({ trigger: "milestone" });
+    ws.close();
+  });
+
+  it("stats 频道 player:<id>:stats：payload 形如 {op:'stats',stats}，多次上报 seq 递增", async () => {
+    const { id } = await createViaWebUiShape();
+    const ch = `player:${id}:stats`;
+    const { ws, messages } = await openWs();
+    ws.send(JSON.stringify({ type: "subscribe", channels: [ch] }));
+    await waitFor(() => messages.some((m) => m.type === "subscribed"));
+
+    env.emitFromHost(statsFromPlayer(env, id, sampleStats(env, { deaths: 1 })));
+    env.emitFromHost(statsFromPlayer(env, id, sampleStats(env, { deaths: 2 })));
+    await waitFor(() => messages.filter((m) => m.type === "event" && m.channel === ch).length === 2);
+
+    const events = messages.filter((m) => m.type === "event" && m.channel === ch);
+    // seq 每频道独立递增
+    expect(events.map((e) => e.seq)).toEqual([1, 2]);
+    // payload 契约：{op:'stats', stats}（UI 直接读 stats 键）
+    const payloads = events.map((e) => e.payload as { op: string; stats: { deaths: number } });
+    expect(payloads[0]?.op).toBe("stats");
+    expect(payloads[0]?.stats.deaths).toBe(1);
+    expect(payloads[1]?.stats.deaths).toBe(2);
     ws.close();
   });
 

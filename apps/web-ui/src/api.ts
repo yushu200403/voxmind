@@ -55,6 +55,39 @@ export interface StateSummaryLite {
   currentSkill?: string;
 }
 
+/** 最近一次死亡信息（protocol.PlayerStats.lastDeath 对齐）。 */
+export interface PlayerDeathInfo {
+  ts: number;
+  message?: string;
+  position?: Vec3;
+}
+
+/** 成就条目（protocol.PlayerStats.advancements[] 对齐）。 */
+export interface PlayerAdvancement {
+  id: string;
+  title: string;
+  achievedAt: number;
+}
+
+/** 玩家累计统计（protocol.PlayerStatsSchema 对齐，但不 import 后端包）。 */
+export interface PlayerStats {
+  /** 统计起算时间戳。 */
+  since: number;
+  deaths: number;
+  lastDeath?: PlayerDeathInfo;
+  /** 成就列表（归一化后按达成时间降序，最新在前）。 */
+  advancements: PlayerAdvancement[];
+  decisions: number;
+  skillsSucceeded: number;
+  skillsFailed: number;
+  /** 已连接世界累计毫秒。 */
+  playTimeMs: number;
+  /** 累计移动距离（格）。 */
+  distanceTraveled: number;
+  /** 累计获得物品（canonical id → 数量）。 */
+  itemsGained: Record<string, number>;
+}
+
 /** 决策追踪条目（protocol.TraceItem 对齐）。 */
 export interface TraceItem {
   id: string;
@@ -225,6 +258,97 @@ export function normalizeTrace(raw: unknown): TraceItem | null {
   };
 }
 
+function nonNegInt(v: unknown): number {
+  const n = num(v);
+  return n === undefined ? 0 : Math.max(0, Math.round(n));
+}
+
+function nonNeg(v: unknown): number {
+  const n = num(v);
+  return n === undefined ? 0 : Math.max(0, n);
+}
+
+/**
+ * 归一化玩家统计。宽容三种形状：
+ * {op:'stats', stats}（WS Telemetry）/ {stats}（REST 包装）/ 裸 PlayerStats 对象；
+ * REST 的 {stats: null}（Runtime 尚未上报）归一化为 null。
+ */
+export function normalizePlayerStats(raw: unknown): PlayerStats | null {
+  const outer = asRecord(raw);
+  if (outer === null) return null;
+  let rec: Record<string, unknown>;
+  if ("stats" in outer) {
+    const inner = asRecord(outer["stats"]);
+    if (inner === null) return null; // {stats: null} = 尚未上报
+    rec = inner;
+  } else {
+    rec = outer;
+  }
+  // 至少要有一个已知统计字段，避免把任意对象误当成全零统计
+  if (
+    num(rec["since"]) === undefined &&
+    num(rec["deaths"]) === undefined &&
+    num(rec["decisions"]) === undefined &&
+    num(rec["playTimeMs"]) === undefined
+  ) {
+    return null;
+  }
+
+  let lastDeath: PlayerDeathInfo | undefined;
+  const deathRec = asRecord(rec["lastDeath"]);
+  if (deathRec !== null) {
+    const ts = num(deathRec["ts"]);
+    if (ts !== undefined) {
+      const message = str(deathRec["message"]);
+      const position = vec3(deathRec["position"]);
+      lastDeath = {
+        ts,
+        ...(message !== undefined ? { message } : {}),
+        ...(position !== undefined ? { position } : {}),
+      };
+    }
+  }
+
+  const advancements: PlayerAdvancement[] = [];
+  const advRaw = rec["advancements"];
+  if (Array.isArray(advRaw)) {
+    for (const item of advRaw) {
+      const a = asRecord(item);
+      if (a === null) continue;
+      const title = str(a["title"]) ?? str(a["id"]);
+      if (title === undefined) continue;
+      advancements.push({
+        id: str(a["id"]) ?? title,
+        title,
+        achievedAt: num(a["achievedAt"]) ?? 0,
+      });
+    }
+  }
+  advancements.sort((a, b) => b.achievedAt - a.achievedAt); // 最新在前
+
+  const itemsGained: Record<string, number> = {};
+  const itemsRec = asRecord(rec["itemsGained"]);
+  if (itemsRec !== null) {
+    for (const [k, v] of Object.entries(itemsRec)) {
+      const n = num(v);
+      if (n !== undefined && n > 0) itemsGained[k] = n;
+    }
+  }
+
+  return {
+    since: num(rec["since"]) ?? 0,
+    deaths: nonNegInt(rec["deaths"]),
+    ...(lastDeath !== undefined ? { lastDeath } : {}),
+    advancements,
+    decisions: nonNegInt(rec["decisions"]),
+    skillsSucceeded: nonNegInt(rec["skillsSucceeded"]),
+    skillsFailed: nonNegInt(rec["skillsFailed"]),
+    playTimeMs: nonNeg(rec["playTimeMs"]),
+    distanceTraveled: nonNeg(rec["distanceTraveled"]),
+    itemsGained,
+  };
+}
+
 /** 从 events 频道 payload 里提取玩家状态（host.player-status 事件）。 */
 export function extractPlayerStatus(raw: unknown): PlayerStatus | null {
   const rec = asRecord(raw);
@@ -274,12 +398,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return json as T;
 }
 
-function post<T>(path: string, body?: unknown): Promise<T> {
+/** 所有 POST 必须带 Content-Type: application/json 和 body（无参操作固定发 '{}'，REST 规格约定）。 */
+function post<T>(path: string, body: unknown = {}): Promise<T> {
   return request<T>(path, {
     method: "POST",
-    ...(body !== undefined
-      ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
-      : {}),
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
   });
 }
 
@@ -313,6 +437,21 @@ export const api = {
   startPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/start`),
   stopPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/stop`),
   restartPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/restart`),
+
+  /** 暂停 AI 决策（世界连接保持）→ relay ControlCommand{op:'lifecycle',action:'pause'}。 */
+  pausePlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/pause`),
+  /** 恢复 AI 决策 → relay ControlCommand{op:'lifecycle',action:'resume'}。 */
+  resumePlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/resume`),
+  /** 断开世界连接（进程与 AI 保留）→ relay ControlCommand{op:'world',action:'disconnect'}。 */
+  worldDisconnect: (id: string): Promise<unknown> => post(`/players/${pid(id)}/world/disconnect`),
+  /** 重连世界 → relay ControlCommand{op:'world',action:'connect'}。 */
+  worldConnect: (id: string): Promise<unknown> => post(`/players/${pid(id)}/world/connect`),
+
+  /** 累计统计；null = Runtime 尚未上报。 */
+  async getStats(id: string): Promise<PlayerStats | null> {
+    const raw = await request<unknown>(`/players/${pid(id)}/stats`);
+    return normalizePlayerStats(raw);
+  },
 
   /** ?purge=true：连玩家数据目录一并删除（与确认弹窗「数据目录将一并删除」文案一致）。 */
   deletePlayer: (id: string): Promise<unknown> =>
@@ -535,5 +674,5 @@ export class WsClient {
 
 export const playerChannel = (
   id: string,
-  kind: "state" | "traces" | "events" | "logs",
+  kind: "state" | "traces" | "events" | "logs" | "stats",
 ): string => `player:${id}:${kind}`;

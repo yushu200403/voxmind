@@ -22,6 +22,8 @@ export const ControlCommandSchema = z.discriminatedUnion("op", [
     op: z.literal("lifecycle"),
     action: z.enum(["stop", "pause", "resume"]),
   }),
+  /** 世界连接控制：断开=下线 MC 但进程存活（AI 决策挂起）；连接=重新上线。 */
+  z.object({ op: z.literal("world"), action: z.enum(["disconnect", "connect"]) }),
   z.object({ op: z.literal("command"), nl: z.string().min(1) }),
   z.object({ op: z.literal("chat"), text: z.string().min(1) }),
   z.object({ op: z.literal("config.update"), patch: z.record(z.string(), z.unknown()) }),
@@ -92,6 +94,34 @@ export const MilestoneSchema = z.object({
   detail: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** 玩家累计统计（Runtime 持久化并周期上报；docs/11 观测面扩展）。 */
+export const PlayerStatsSchema = z.object({
+  /** 统计起算时间戳。 */
+  since: z.number(),
+  deaths: z.number().int().min(0),
+  lastDeath: z
+    .object({
+      ts: z.number(),
+      message: z.string().optional(),
+      position: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+    })
+    .optional(),
+  /** 游戏内成就/进度（从服务器广播解析；id=标题文本）。 */
+  advancements: z.array(
+    z.object({ id: z.string(), title: z.string(), achievedAt: z.number() }),
+  ),
+  decisions: z.number().int().min(0),
+  skillsSucceeded: z.number().int().min(0),
+  skillsFailed: z.number().int().min(0),
+  /** 已连接世界累计毫秒。 */
+  playTimeMs: z.number().min(0),
+  /** 累计移动距离（格；忽略传送级跳变）。 */
+  distanceTraveled: z.number().min(0),
+  /** 累计获得物品（canonical id → 数量；上限 top 50 防膨胀）。 */
+  itemsGained: z.record(z.string(), z.number()),
+});
+export type PlayerStats = z.infer<typeof PlayerStatsSchema>;
+
 export const TelemetrySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("heartbeat"), health: HealthStatusSchema }),
   z.object({ op: z.literal("state"), snapshot: StateSummarySchema }),
@@ -99,6 +129,7 @@ export const TelemetrySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("event"), milestone: MilestoneSchema }),
   z.object({ op: z.literal("cost"), usage: CostDeltaSchema }),
   z.object({ op: z.literal("log"), entry: LogEntrySchema }),
+  z.object({ op: z.literal("stats"), stats: PlayerStatsSchema }),
 ]);
 export type Telemetry = z.infer<typeof TelemetrySchema>;
 

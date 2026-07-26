@@ -7,7 +7,10 @@
  * 启动序列（9.9）：握手首发 → 感知启动 → 载检查点恢复（goalStack.restore + recovery 唤醒）
  * → 连 MC（重试退避；仍失败报遥测后保持进程活着等指令，不崩溃）→ cognition.start()
  * → 定时器（clock 到期列表 + tick()：heartbeat / state / checkpoint / system.timer.tick）。
- * 优雅关闭（9.9）：cognition.stop → 技能中止 → 写最终检查点 → 断开 MC → 遥测最后一拍。
+ * 优雅关闭（9.9）：cognition.stop → 技能中止 → 写最终检查点（含统计落库）→ 断开 MC → 遥测最后一拍。
+ * 统计追踪（./stats-tracker）：kv 'stats.v1' 持久化；30s 脏检查发 Telemetry{op:'stats'}，
+ * 死亡/成就即时发。世界连接控制（world.disconnect/connect）与 pause/resume 见对应 handler——
+ * 决策挂起期间 state/heartbeat/stats 遥测照发，主动断开不自动重连。
  * 模型调用经 ./proxy-router 转发控制面集中 Gateway（8.3.1）；本进程不持有 API Key。
  * @doc docs/02-architecture.md#25-单个-player-runtime-内部分层
  * @doc docs/09-reliability.md#99-优雅关闭与启动
@@ -45,9 +48,11 @@ import {
   type SkillKbView,
 } from "@voxmind/skills";
 import { createProxyRouter, type IpcProxyRouter } from "./proxy-router";
+import { createStatsTracker, type StatsTrackerHandle } from "./stats-tracker";
 
 const STATE_INTERVAL_MS = 5000;
 const BUS_TICK_INTERVAL_MS = 5000;
+const STATS_INTERVAL_MS = 30_000;
 const CONNECT_MAX_ATTEMPTS = 3;
 const CONNECT_MAX_BACKOFF_MS = 8000;
 const APP_VERSION = "0.1.0";
@@ -89,12 +94,21 @@ export interface PlayerRuntimeHandle {
   tick(): void;
   /** 优雅关闭（9.9）；幂等（并发调用共享同一次关闭）。 */
   gracefulShutdown(reason?: string): Promise<void>;
-  status(): { started: boolean; connected: boolean; shuttingDown: boolean };
+  status(): {
+    started: boolean;
+    connected: boolean;
+    shuttingDown: boolean;
+    /** lifecycle pause 挂起思考中（在线挂机）。 */
+    paused: boolean;
+    /** world.disconnect 主动离线中（决策挂起、不自动重连）。 */
+    deliberateOffline: boolean;
+  };
   // ── 观测面（测试/诊断；不构成对外行为契约）──
   readonly bus: IEventBus;
   readonly cognition: CognitionHandle;
   readonly skillEngine: ISkillEngine;
   readonly router: IpcProxyRouter;
+  readonly stats: StatsTrackerHandle;
 }
 
 // ── 检查点恢复的形状守卫（旧/坏数据不炸，降级为冷启动）─────────────
@@ -168,6 +182,10 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   let shuttingDown = false;
   let shutdownPromise: Promise<void> | null = null;
   let traceSeq = 0;
+  /** world.disconnect 主动离线标记（决策挂起；期间 state/heartbeat/stats 照发）。 */
+  let deliberateOffline = false;
+  /** lifecycle pause 挂起标记（在线挂机）。 */
+  let paused = false;
 
   // ── 出站信封 ──
   const sendEnvelope = (kind: EnvelopeKind, payload: unknown, correlationId?: string): void => {
@@ -209,8 +227,20 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     clock,
     logger,
     owners: cfg().player.owners,
+    selfUsername: cfg().server.username, // 成就广播归属判定
   });
   const knowledge = deps.knowledge ?? createKnowledgeBase({ gameData: createGameData() });
+
+  // ── 统计追踪（形状 = protocol PlayerStatsSchema；kv 'stats.v1' 持久化续算）──
+  const statsTracker = createStatsTracker({
+    bus,
+    stores,
+    clock,
+    logger,
+    perception: { query: perception.query },
+    // 死亡/成就即时上报；周期上报走 30s 脏检查定时器
+    onImmediateChange: (stats) => sendTelemetry({ op: "stats", stats }),
+  });
 
   // ── L2 技能（kb 包成 SkillKbView：requirementsFor 取树根首分支原料，对照背包出 missing）──
   const skillKbView: SkillKbView = {
@@ -438,12 +468,25 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
           bus.publish("player-runtime", "system.timer.tick", { tickMs: BUS_TICK_INTERVAL_MS });
         },
       },
+      {
+        key: "stats",
+        nextDue: now + STATS_INTERVAL_MS,
+        periodMs: () => STATS_INTERVAL_MS,
+        run: () => {
+          // 30s 脏检查：有变化才发遥测；持久化同节拍（死亡/成就的即时上报在 tracker 钩子里）
+          if (statsTracker.consumeEmitDirty()) {
+            sendTelemetry({ op: "stats", stats: statsTracker.current() });
+          }
+          void statsTracker.save();
+        },
+      },
     );
   };
 
   const tick = (): void => {
     proxyRouter.tick();
     if (!started || shuttingDown) return;
+    statsTracker.onTick(adapter.lifecycle.status() === "connected"); // playTime/距离计时
     const now = clock.now();
     for (const t of timers) {
       if (t.nextDue > now) continue;
@@ -469,9 +512,15 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       case "lifecycle":
         if (c.action === "stop") {
           void gracefulShutdown("control-stop");
+        } else if (c.action === "pause") {
+          void handlePause();
         } else {
-          logger.info("runtime.lifecycle.unsupported", { action: c.action });
+          handleResume();
         }
+        return;
+      case "world":
+        if (c.action === "disconnect") void handleWorldDisconnect();
+        else void handleWorldConnect();
         return;
       case "command":
         bus.publish("player-runtime", "control.command", { text: c.nl, origin: "ui" }, pubOpts);
@@ -587,6 +636,79 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     }
   };
 
+  // ── 世界连接控制与暂停/恢复（重复命令幂等）──────────────────
+  // 断开=下线 MC 但进程存活：决策挂起，state（如实 disconnected）/heartbeat/stats 遥测照发。
+  // mineflayer 适配器主动 disconnect() 置 manualDisconnect=true，不会触发自动重连（已核实）。
+  async function handleWorldDisconnect(): Promise<void> {
+    if (deliberateOffline) {
+      logger.info("runtime.world.disconnect.ignored", { reason: "already-offline" });
+      return;
+    }
+    deliberateOffline = true;
+    logger.info("runtime.world.disconnect", {});
+    try {
+      await cognition.stop(); // 挂起思考（等在途决策落定）
+    } catch (e) {
+      logger.warn("world.disconnect.cognition-stop-failed", { error: errText(e) });
+    }
+    try {
+      await adapter.lifecycle.disconnect();
+    } catch (e) {
+      logger.warn("world.disconnect.adapter-failed", { error: errText(e) });
+    }
+    sendTelemetry({
+      op: "event",
+      milestone: { type: "world.disconnected", ts: clock.now() },
+    });
+  }
+
+  async function handleWorldConnect(): Promise<void> {
+    if (!deliberateOffline && adapter.lifecycle.status() === "connected") {
+      logger.info("runtime.world.connect.ignored", { reason: "already-connected" });
+      return;
+    }
+    deliberateOffline = false;
+    await connectWithRetry(); // 既有退避重试；失败已报 connect-failed 遥测
+    if (adapter.lifecycle.status() === "connected") {
+      paused = false;
+      cognition.start();
+      cognition.wake({ kind: "recovery", note: "重新连接世界" });
+      sendTelemetry({
+        op: "event",
+        milestone: { type: "world.connected", ts: clock.now() },
+      });
+    }
+  }
+
+  async function handlePause(): Promise<void> {
+    if (paused) {
+      logger.info("runtime.pause.ignored", { reason: "already-paused" });
+      return;
+    }
+    paused = true;
+    try {
+      await cognition.stop(); // 保持在线挂机，仅停思考
+    } catch (e) {
+      logger.warn("pause.cognition-stop-failed", { error: errText(e) });
+    }
+    logger.info("runtime.paused", {});
+  }
+
+  function handleResume(): void {
+    if (!paused) {
+      logger.info("runtime.resume.ignored", { reason: "not-paused" });
+      return;
+    }
+    paused = false;
+    if (deliberateOffline) {
+      logger.info("runtime.resume.deferred", { reason: "world-offline" }); // 重连时统一恢复
+      return;
+    }
+    cognition.start();
+    cognition.wake({ kind: "recovery", note: "恢复运行" });
+    logger.info("runtime.resumed", {});
+  }
+
   // ── 优雅关闭（9.9）──
   function gracefulShutdown(reason = "stop"): Promise<void> {
     if (shutdownPromise !== null) return shutdownPromise;
@@ -604,11 +726,13 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         logger.warn("shutdown.skill-abort-failed", { error: errText(e) });
       }
       await writeCheckpoint("shutdown");
+      await statsTracker.save(); // 统计落库兜底（内部脏检查 + 自兜错）
       try {
         await adapter.lifecycle.disconnect();
       } catch (e) {
         logger.warn("shutdown.disconnect-failed", { error: errText(e) });
       }
+      statsTracker.stop();
       perception.stop();
       // 遥测最后一拍：告知控制面本进程按序收尾完成
       sendTelemetry({
@@ -635,6 +759,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         playerId,
       });
       perception.start();
+      await statsTracker.start(); // kv 载入续算（since 保留首次）+ 订阅计数事件
       await restoreAndWake();
       await connectWithRetry();
       cognition.start();
@@ -653,10 +778,13 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       started,
       connected: adapter.lifecycle.status() === "connected",
       shuttingDown,
+      paused,
+      deliberateOffline,
     }),
     bus,
     cognition,
     skillEngine,
     router: proxyRouter,
+    stats: statsTracker,
   };
 }

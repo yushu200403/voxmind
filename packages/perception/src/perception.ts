@@ -21,6 +21,8 @@ export function createPerception(deps: {
   clock: Clock;
   logger: ILogger;
   owners: string[];
+  /** 本玩家用户名（成就广播归属判定；runtime 传 config.server.username）。可选扩展，不影响既有调用方。 */
+  selfUsername?: string;
   tuning?: PerceptionTuning;
 }): PerceptionHandle {
   const { source, bus, clock, owners } = deps;
@@ -33,6 +35,7 @@ export function createPerception(deps: {
     clock,
     logger,
     owners,
+    ...(deps.selfUsername !== undefined ? { selfUsername: deps.selfUsername } : {}),
     ...(deps.tuning !== undefined ? { tuning: deps.tuning } : {}),
   });
   const projector = createProjector({

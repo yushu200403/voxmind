@@ -27,6 +27,8 @@ export interface EventPayloads {
   "perception.connection.restored": Record<string, never>;
   "perception.danger.lava": { position: Vec3 };
   "perception.danger.drowning": { air: number };
+  /** 从服务器广播解析出的本玩家成就/进度达成。 */
+  "perception.advancement.made": { title: string };
   /** 感知层背压合并出的摘要事件（docs/04 · 4.3）。 */
   "perception.summary": { text: string; count: number };
 
