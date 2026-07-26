@@ -1,0 +1,492 @@
+/**
+ * M1 内置技能测试（docs/05 · 5.5/5.8）：真实 game-data 配方接地 + FakeAdapter 世界编排。
+ * 覆盖：craft 反幻觉闸（不存在物品/无配方/缺料清单/工作台）、执行后核验（背包增减量）、
+ * gather/mine 采集与 resource-depleted、survive.eat 食物核验、store 存取往返、
+ * nav 移动与失败映射、flee/retreat、collect.drops、注册表全量注册。
+ */
+import { describe, expect, it } from "vitest";
+import type { ActFailure } from "@voxmind/core";
+import { BUILTIN_SKILL_NAMES, createSkillRegistry, registerBuiltinSkills } from "@voxmind/skills";
+import { createRig } from "./helpers";
+
+const actionNames = (rig: ReturnType<typeof createRig>): string[] =>
+  rig.handle.ctl.actionLog().map((l) => l.action);
+
+describe("registerBuiltinSkills", () => {
+  it("注册全部 12 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
+    const registry = createSkillRegistry();
+    registerBuiltinSkills(registry);
+    const list = registry.list();
+    expect(list.map((d) => d.name)).toEqual([...BUILTIN_SKILL_NAMES]);
+    for (const d of list) {
+      expect(d.description.length).toBeGreaterThan(5);
+      expect(d.argsJsonSchema["type"]).toBe("object");
+    }
+    expect(() => registerBuiltinSkills(registry)).toThrow(/already registered/);
+  });
+});
+
+describe("craft.item（接地闸 + 核验）", () => {
+  it("不存在的物品 'generator' 被前置拒绝，不执行任何动作", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("craft.item", { item: "generator", count: 1 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("unknown-item:generator");
+    } else {
+      expect.fail(`expected precondition failure, got ${JSON.stringify(r)}`);
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("存在但无配方的物品（ender_pearl）→ precondition no-recipe", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("craft.item", { item: "ender_pearl" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("no-recipe:ender_pearl");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("缺料时列出缺料清单（真实配方推导）", async () => {
+    const rig = createRig({
+      world: { blocks: [{ name: "crafting_table", position: { x: 1, y: 64, z: 1 } }] },
+    });
+    const r = await rig.engine.invoke("craft.item", { item: "wooden_pickaxe", count: 1 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toMatch(/^missing:/);
+      expect(r.reason.missing).toContain("stick x2"); // 全部木镐配方都需要 2 根木棍
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("免工作台配方（torch）成功合成并核验背包增量", async () => {
+    const rig = createRig({
+      world: { inventory: [{ name: "coal", count: 1 }, { name: "stick", count: 1 }] },
+      fake: { recipes: [{ result: { name: "torch", count: 4 }, ingredients: [{ name: "coal", count: 1 }, { name: "stick", count: 1 }] }] },
+    });
+    const r = await rig.engine.invoke("craft.item", { item: "torch", count: 4 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ crafted: 4 });
+    const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
+    expect(inv).toEqual([{ name: "torch", count: 4 }]); // 原料消耗、产物入包
+  });
+
+  it("requiresTable 配方无工作台 → precondition crafting_table", async () => {
+    const rig = createRig({
+      world: { inventory: [{ name: "oak_planks", count: 3 }, { name: "stick", count: 2 }] },
+    });
+    const r = await rig.engine.invoke("craft.item", { item: "wooden_pickaxe" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("crafting_table");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("requiresTable 配方：先走到工作台再合成，核验产物", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "oak_planks", count: 3 }, { name: "stick", count: 2 }],
+        blocks: [{ name: "crafting_table", position: { x: 3, y: 64, z: 0 } }],
+      },
+      fake: {
+        recipes: [
+          {
+            result: { name: "wooden_pickaxe", count: 1 },
+            ingredients: [{ name: "oak_planks", count: 3 }, { name: "stick", count: 2 }],
+            requiresTable: true,
+          },
+        ],
+      },
+    });
+    const r = await rig.engine.invoke("craft.item", { item: "wooden_pickaxe", count: 1 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ crafted: 1 });
+    expect(actionNames(rig)).toEqual(["moveTo", "craft"]);
+    const craftArgs = rig.handle.ctl.actionLog()[1]?.args as { craftingTable?: unknown };
+    expect(craftArgs.craftingTable).toEqual({ x: 3, y: 64, z: 0 });
+  });
+});
+
+describe("gather.wood", () => {
+  it("逐棵砍树直到达标，核验背包原木增量", async () => {
+    const rig = createRig({
+      world: {
+        blocks: [
+          { name: "oak_log", position: { x: 2, y: 64, z: 0 } },
+          { name: "birch_log", position: { x: 5, y: 64, z: 0 } },
+        ],
+      },
+    });
+    const r = await rig.engine.invoke("gather.wood", { count: 2 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ gathered: 2 });
+    const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
+    expect(inv).toContainEqual({ name: "oak_log", count: 1 });
+    expect(inv).toContainEqual({ name: "birch_log", count: 1 });
+    expect(actionNames(rig).filter((a) => a === "dig")).toHaveLength(2);
+    // 有进度上报
+    expect(rig.skillEvents.some((e) => e.type === "skill.progress")).toBe(true);
+  });
+
+  it("附近没有树 → resource-depleted", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("gather.wood", { count: 1 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") expect(r.reason.kind).toBe("resource-depleted");
+  });
+
+  it("采到一半资源耗尽 → resource-depleted 并如实报告进度", async () => {
+    const rig = createRig({
+      world: { blocks: [{ name: "oak_log", position: { x: 2, y: 64, z: 0 } }] },
+    });
+    const r = await rig.engine.invoke("gather.wood", { count: 3 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") {
+      expect(r.reason.kind).toBe("resource-depleted");
+      expect(r.observations).toContain("1/3");
+    }
+  });
+});
+
+describe("mine.block", () => {
+  it("未知方块名 → precondition unknown-item，不执行动作", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("mine.block", { block: "floating_rock", count: 1 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("unknown-item:floating_rock");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("定向挖掘并核验背包掉落物增量", async () => {
+    const rig = createRig({
+      world: {
+        blocks: [
+          { name: "stone", position: { x: 1, y: 63, z: 0 } },
+          { name: "stone", position: { x: 2, y: 63, z: 0 } },
+          { name: "stone", position: { x: 3, y: 63, z: 0 } },
+        ],
+      },
+    });
+    const r = await rig.engine.invoke("mine.block", { block: "stone", count: 2 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ mined: 2 });
+    const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
+    expect(inv).toContainEqual({ name: "stone", count: 2 });
+  });
+
+  it("目标方块挖完 → resource-depleted", async () => {
+    const rig = createRig({
+      world: { blocks: [{ name: "iron_ore", position: { x: 1, y: 60, z: 0 } }] },
+    });
+    const r = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 5 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") {
+      expect(r.reason.kind).toBe("resource-depleted");
+      expect(r.observations).toContain("1/5");
+    }
+  });
+});
+
+describe("survive.eat", () => {
+  it("吃面包后核验 food 上升；装备→进食动作序列", async () => {
+    const rig = createRig({
+      world: { self: { food: 14 }, inventory: [{ name: "bread", count: 1 }] },
+    });
+    const r = await rig.engine.invoke("survive.eat", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") {
+      expect(r.value).toMatchObject({ item: "bread", foodBefore: 14, foodAfter: 18 });
+    }
+    expect(actionNames(rig)).toEqual(["equip", "consume"]);
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([]); // 面包被吃掉
+  });
+
+  it("食物优先级：熟牛排优先于面包", async () => {
+    const rig = createRig({
+      world: {
+        self: { food: 10 },
+        inventory: [{ name: "bread", count: 1 }, { name: "cooked_beef", count: 1 }],
+      },
+    });
+    const r = await rig.engine.invoke("survive.eat", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ item: "cooked_beef" });
+  });
+
+  it("背包无食物 → precondition no-food", async () => {
+    const rig = createRig({ world: { self: { food: 6 }, inventory: [{ name: "stone", count: 8 }] } });
+    const r = await rig.engine.invoke("survive.eat", {});
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("no-food");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+});
+
+describe("store.deposit / store.withdraw", () => {
+  it("存取往返：deposit 后箱内可见，withdraw 后背包核验增量", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "cobblestone", count: 5 }],
+        blocks: [{ name: "chest", position: { x: 1, y: 64, z: 0 } }],
+      },
+    });
+    const r1 = await rig.engine.invoke("store.deposit", { item: "cobblestone", count: 5 });
+    expect(r1.status).toBe("success");
+    if (r1.status === "success") expect(r1.value).toEqual({ deposited: 5 });
+    expect(rig.handle.ctl.containerItems({ x: 1, y: 64, z: 0 })).toEqual([{ name: "cobblestone", count: 5 }]);
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([]);
+
+    const r2 = await rig.engine.invoke("store.withdraw", { item: "cobblestone", count: 3 });
+    expect(r2.status).toBe("success");
+    if (r2.status === "success") expect(r2.value).toEqual({ withdrawn: 3 });
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([{ name: "cobblestone", count: 3 }]);
+    expect(rig.handle.ctl.containerItems({ x: 1, y: 64, z: 0 })).toEqual([{ name: "cobblestone", count: 2 }]);
+  });
+
+  it("deposit 背包数量不足 → precondition 缺料清单", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "cobblestone", count: 2 }],
+        blocks: [{ name: "chest", position: { x: 1, y: 64, z: 0 } }],
+      },
+    });
+    const r = await rig.engine.invoke("store.deposit", { item: "cobblestone", count: 5 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("missing:cobblestone x3");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("附近无箱子 → precondition chest", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("store.withdraw", { item: "cobblestone", count: 1 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("chest");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("withdraw 箱内不足 → 结构化失败（容器层 precondition 透传）", async () => {
+    const rig = createRig({
+      world: { blocks: [{ name: "chest", position: { x: 1, y: 64, z: 0 } }] },
+    });
+    rig.handle.ctl.setContainer({ x: 1, y: 64, z: 0 }, [{ name: "cobblestone", count: 1 }]);
+    const r = await rig.engine.invoke("store.withdraw", { item: "cobblestone", count: 8 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") expect(r.reason.kind).toBe("precondition");
+  });
+});
+
+describe("nav.goto / nav.returnHome", () => {
+  it("nav.goto 移动到目标并核验位置", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("nav.goto", { x: 10, y: 64, z: -5 });
+    expect(r.status).toBe("success");
+    expect(rig.handle.adapter.world.view().self()?.position).toEqual({ x: 10, y: 64, z: -5 });
+  });
+
+  it("nav.goto 寻路失败映射为 unreachable", async () => {
+    const rig = createRig();
+    const failure: ActFailure = { reason: { kind: "unreachable", target: { x: 9, y: 9, z: 9 } }, recoverable: true };
+    rig.handle.ctl.failNext("moveTo", failure);
+    const r = await rig.engine.invoke("nav.goto", { x: 9, y: 9, z: 9 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") expect(r.reason.kind).toBe("unreachable");
+  });
+
+  it("nav.goto 参数缺失被 schema 拒绝", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("nav.goto", { x: 1, y: 2 });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toMatch(/^invalid-args:/);
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("nav.returnHome 无任何地标 → precondition", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("nav.returnHome", {});
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("landmark:home/bed/spawn");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("nav.returnHome 按 home > bed 优先级回营", async () => {
+    const rig = createRig();
+    rig.perception.setLandmark({ kind: "bed", position: { x: 50, y: 64, z: 50 }, dimension: "overworld", observedAt: 0 });
+    rig.perception.setLandmark({ kind: "home", position: { x: 7, y: 64, z: 7 }, dimension: "overworld", observedAt: 0 });
+    const r = await rig.engine.invoke("nav.returnHome", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ kind: "home" });
+    expect(rig.handle.adapter.world.view().self()?.position).toEqual({ x: 7, y: 64, z: 7 });
+  });
+
+  it("nav.returnHome 只有床地标时用床", async () => {
+    const rig = createRig();
+    rig.perception.setLandmark({ kind: "bed", position: { x: 50, y: 64, z: 50 }, dimension: "overworld", observedAt: 0 });
+    const r = await rig.engine.invoke("nav.returnHome", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ kind: "bed" });
+  });
+});
+
+describe("survive.fleeDanger / combat.retreat", () => {
+  it("fleeDanger 从最近敌对生物反向拉开 16 格", async () => {
+    const rig = createRig({ world: { self: { position: { x: 1, y: 64, z: 0 } } } });
+    rig.handle.ctl.spawnEntity({ id: 9, kind: "zombie", category: "hostile", position: { x: 0, y: 64, z: 0 }, distance: 1 });
+    const r = await rig.engine.invoke("survive.fleeDanger", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ fled: true, distance: 16 });
+  });
+
+  it("fleeDanger 指定 from 坐标时直接背向逃离", async () => {
+    const rig = createRig({ world: { self: { position: { x: 0, y: 64, z: 2 } } } });
+    const r = await rig.engine.invoke("survive.fleeDanger", { from: { x: 0, y: 64, z: 0 } });
+    expect(r.status).toBe("success");
+    expect(rig.handle.adapter.world.view().self()?.position).toEqual({ x: 0, y: 64, z: 16 });
+  });
+
+  it("fleeDanger 无威胁 → 成功但如实报告未逃离", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("survive.fleeDanger", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ fled: false });
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("combat.retreat 无敌对 → 直接成功返回，不移动", async () => {
+    const rig = createRig();
+    rig.handle.ctl.spawnEntity({ id: 3, kind: "cow", category: "passive", position: { x: 2, y: 64, z: 0 }, distance: 2 });
+    const r = await rig.engine.invoke("combat.retreat", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ retreated: false });
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("combat.retreat 有敌对 → 撤退拉开距离", async () => {
+    const rig = createRig({ world: { self: { position: { x: 3, y: 64, z: 0 } } } });
+    rig.handle.ctl.spawnEntity({ id: 4, kind: "skeleton", category: "hostile", position: { x: 0, y: 64, z: 0 }, distance: 3 });
+    const r = await rig.engine.invoke("combat.retreat", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ retreated: true, distance: 16 });
+  });
+});
+
+describe("collect.drops", () => {
+  it("逐个走到掉落物位置（模拟自动拾取），以背包变化如实报告", async () => {
+    const rig = createRig({
+      actWrap: (act, handle) => ({
+        ...act,
+        moveTo: async (goal, o) => {
+          const r = await act.moveTo(goal, o);
+          if (r.ok) {
+            // 模拟原版自动拾取：走到掉落物身边 → 实体消失、物品入包
+            for (const e of handle.adapter.world.view().entities()) {
+              if (e.kind === "item" && e.distance <= 1.5) {
+                handle.ctl.despawnEntity(e.id);
+                const items = handle.adapter.world.view().inventory()?.items ?? [];
+                handle.ctl.setInventory([...items, { name: "stick", count: 1 }]);
+              }
+            }
+          }
+          return r;
+        },
+      }),
+    });
+    rig.handle.ctl.spawnEntity({ id: 101, kind: "item", category: "other", position: { x: 3, y: 64, z: 0 }, distance: 3 });
+    rig.handle.ctl.spawnEntity({ id: 102, kind: "item", category: "other", position: { x: 0, y: 64, z: 4 }, distance: 4 });
+    const r = await rig.engine.invoke("collect.drops", { radius: 16 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ visitedDrops: 2, itemsGained: 2 });
+    expect(actionNames(rig).filter((a) => a === "moveTo")).toHaveLength(2);
+  });
+
+  it("没有掉落物时成功返回 0", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("collect.drops", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ visitedDrops: 0, itemsGained: 0 });
+  });
+});
+
+describe("smelt.item", () => {
+  it("熔炼 raw_iron → iron_ingot：找熔炉、耗燃料、核验产物增量", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "raw_iron", count: 2 }, { name: "coal", count: 1 }],
+        blocks: [{ name: "furnace", position: { x: 2, y: 64, z: 0 } }],
+      },
+    });
+    const r = await rig.engine.invoke("smelt.item", { item: "iron_ingot", count: 2 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ smelted: 2, output: "iron_ingot" });
+    const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
+    expect(inv).toEqual([{ name: "iron_ingot", count: 2 }]); // 原料与燃料被消耗
+  });
+
+  it("背包无燃料 → precondition no-fuel", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "raw_iron", count: 1 }],
+        blocks: [{ name: "furnace", position: { x: 2, y: 64, z: 0 } }],
+      },
+    });
+    const r = await rig.engine.invoke("smelt.item", { item: "raw_iron" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("no-fuel");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("附近无熔炉 → precondition furnace", async () => {
+    const rig = createRig({
+      world: { inventory: [{ name: "raw_iron", count: 1 }, { name: "coal", count: 1 }] },
+    });
+    const r = await rig.engine.invoke("smelt.item", { item: "raw_iron" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("furnace");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+
+  it("不可熔炼物品 → precondition no-smelting", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("smelt.item", { item: "diamond_sword" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("no-smelting:diamond_sword");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+  });
+});

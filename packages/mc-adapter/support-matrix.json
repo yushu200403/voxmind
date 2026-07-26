@@ -1,0 +1,21 @@
+{
+  "$comment": "受支持版本矩阵（docs/10.4）。verified 必须由真实 1.21.1 服务器契约+冒烟测试（10.6）背书；当前无测试服务器证据，保持为空（docs/10.4.1）。",
+  "target": { "mcVersion": "1.21.1" },
+  "observed": {
+    "mineflayer": "4.37.1",
+    "minecraft-data": "3.111.0",
+    "mineflayer-pathfinder": "2.4.5"
+  },
+  "verified": [],
+  "candidate": [
+    {
+      "mineflayer": "4.37.1",
+      "minecraft-data": "3.111.0",
+      "mineflayer-pathfinder": "2.4.5",
+      "status": "candidate",
+      "observedAt": "2026-07-26",
+      "notes": "2026-07-26 观察基线：npm 当前版本，README 声明覆盖 1.21.1；仅通过编译与离线 FakeAdapter 测试，未经真实服务器 F 系测试，不得标 verified。"
+    }
+  ],
+  "blocked": []
+}

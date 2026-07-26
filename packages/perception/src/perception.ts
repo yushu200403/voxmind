@@ -1,18 +1,21 @@
 /**
- * 占位实现文件：Wave C 在此实现。契约见 ./contracts.ts；不得改动契约签名。
- * 要点：
- *  - 消费 IWorldSource.onState/onEvent，单写者更新世界模型并递增 version；
- *  - 聚合规则（4.3 [必须]）：去抖/阈值/状态沿/进出半径/背压合并（perception.summary）；
- *  - 语义事件经注入的 IEventBus 发布（类型见 core 事件目录 perception.*）；
- *  - 快照投影：确定性（同状态同配置同快照）、预算裁剪优先级 威胁>自身>目标资源>环境>远处细节，
- *    过期信念标注"(可能已过期)"；
- *  - 死亡/重生/换维度重置空间信念；掉线冻结并标 stale。
+ * createPerception：装配世界模型（单写者）+ 聚合器 + 查询 + 快照投影。
+ * - 消费 source.onState 状态批：更新信念（observedAt=clock.now()、source:'live'）、
+ *   实体全量替换、version++ 并触发 onWorldChanged；env.dimension 变化重置实体/POI；
+ * - 消费 source.onEvent：死亡重置空间信念（地标保留）；disconnected/kicked → connectionStale，
+ *   connected → 恢复；其余交聚合器映射为语义事件（经注入 bus 发布）；
+ * - arrived/path.blocked 本层不产生（见 README）。
+ * @doc docs/04-perception-worldmodel.md
  */
-import type { Clock, IEventBus, ILogger } from "@voxmind/core";
+import type { Clock, IEventBus, ILogger, NormalizedMcEvent, Unsub, WorldStateBatch } from "@voxmind/core";
 import type { IWorldSource } from "@voxmind/mc-adapter";
 import type { PerceptionHandle, PerceptionTuning } from "./contracts";
+import { createAggregator } from "./aggregator";
+import { createProjector } from "./projector";
+import { createQuery } from "./query";
+import { createWorldModel } from "./world-model";
 
-export function createPerception(_deps: {
+export function createPerception(deps: {
   source: IWorldSource;
   bus: IEventBus;
   clock: Clock;
@@ -20,5 +23,73 @@ export function createPerception(_deps: {
   owners: string[];
   tuning?: PerceptionTuning;
 }): PerceptionHandle {
-  throw new Error("not implemented: Wave C perception");
+  const { source, bus, clock, owners } = deps;
+  const logger = deps.logger.child({ module: "perception" });
+  const view = source.view();
+
+  const model = createWorldModel({ view, clock, logger });
+  const aggregator = createAggregator({
+    bus,
+    clock,
+    logger,
+    owners,
+    ...(deps.tuning !== undefined ? { tuning: deps.tuning } : {}),
+  });
+  const projector = createProjector({
+    model,
+    clock,
+    ...(deps.tuning !== undefined ? { tuning: deps.tuning } : {}),
+  });
+  const query = createQuery({ model, view, projector });
+
+  const handleBatch = (batch: WorldStateBatch): void => {
+    const { dimensionChanged } = model.applyBatch(batch);
+    if (dimensionChanged) aggregator.resetHostiles();
+    aggregator.onBatch(batch);
+  };
+
+  const handleEvent = (e: NormalizedMcEvent): void => {
+    switch (e.kind) {
+      case "death":
+        model.resetSpatial();
+        aggregator.resetHostiles();
+        logger.info("perception.spatial_reset", { cause: "death" });
+        break;
+      case "disconnected":
+      case "kicked":
+        model.setConnectionStale(true);
+        break;
+      case "connected":
+        model.setConnectionStale(false);
+        break;
+      default:
+        break;
+    }
+    aggregator.onEvent(e);
+  };
+
+  let subs: Unsub[] = [];
+  let started = false;
+
+  return {
+    worldModel: model,
+    query,
+    projector,
+    registerLandmark: (lm) => model.registerLandmark(lm),
+    start: () => {
+      if (started) return;
+      started = true;
+      subs = [source.onState(handleBatch), source.onEvent(handleEvent)];
+      logger.info("perception.started");
+    },
+    stop: () => {
+      if (!started) return;
+      started = false;
+      for (const u of subs) u();
+      subs = [];
+      aggregator.flush();
+      logger.info("perception.stopped");
+    },
+    onWorldChanged: (cb) => model.onWorldChanged(cb),
+  };
 }

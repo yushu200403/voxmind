@@ -1,13 +1,646 @@
 /**
- * 占位实现文件：Wave C 在此实现首期技能集（5.5 标 [核心] 的 M1 子集优先）。
- * M1 必需：nav.goto / nav.returnHome / gather.wood / mine.block / craft.item /
- *          survive.eat（含反射版逻辑）/ survive.fleeDanger / combat.retreat /
- *          collect.drops / store.deposit / store.withdraw / smelt.item
- * 每个技能：真实前置校验（hasItems/pathProbe/kb.getRecipe）、可中断（响应 signal）、
- * 执行后核验（如 craft 后重新读背包确认产物增量），失败结构化上报。
+ * M1 内置技能集（docs/05 · 5.5 标 [核心] 的 M1 子集）。
+ * 共同要求：真实前置校验（hasItems/kb.getRecipe——接地闸）、响应 signal（长循环每步检查）、
+ * 执行后核验（重读背包/方块状态）、失败结构化（FailureReason）；技能内不调用 LLM、不改目标栈。
+ *
+ * 中断语义：技能检测到 ctx.signal.aborted 时直接返回 { status:'aborted', abortReason:'cancelled' }，
+ * 引擎会按实际中止来源（preempted/cancelled/timeout）归一化。
  */
-import type { ISkillRegistry } from "./contracts";
+import { z } from "zod";
+import { dist, err, fmtVec, ok } from "@voxmind/core";
+import type { ActFailure, FailureReason, ItemReq, Vec3 } from "@voxmind/core";
+import type { RecipeFact } from "@voxmind/game-data";
+import type { ISkill, ISkillRegistry, Precheck, SkillContext, SkillResult } from "./contracts";
+import { toRegistrable } from "./engine";
 
-export function registerBuiltinSkills(_registry: ISkillRegistry): void {
-  throw new Error("not implemented: Wave C skills");
+// ── 名单常量（canonical 名）──────────────────────────────
+/** 原木类方块（gather.wood 的目标）。 */
+export const LOG_NAMES = [
+  "oak_log",
+  "spruce_log",
+  "birch_log",
+  "jungle_log",
+  "acacia_log",
+  "dark_oak_log",
+  "mangrove_log",
+  "cherry_log",
+  "pale_oak_log",
+] as const;
+
+const CHEST_NAMES = ["chest", "trapped_chest", "barrel"];
+const FURNACE_NAMES = ["furnace", "blast_furnace", "smoker"];
+
+/** 燃料优先级（简化名单；FakeAdapter/真实冶炼均逐个查背包）。 */
+const FUEL_PRIORITY = [
+  "coal",
+  "charcoal",
+  "coal_block",
+  "dried_kelp_block",
+  "oak_planks",
+  "spruce_planks",
+  "birch_planks",
+  "jungle_planks",
+  "acacia_planks",
+  "dark_oak_planks",
+  "mangrove_planks",
+  "cherry_planks",
+  "bamboo_planks",
+  "pale_oak_planks",
+];
+
+/** 食物优先级：熟食 > 面包/烤土豆 > 其他可食（策展名单；SkillKbView 无食物档案查询）。 */
+const FOOD_PRIORITY = [
+  "cooked_beef",
+  "cooked_porkchop",
+  "cooked_chicken",
+  "cooked_mutton",
+  "cooked_rabbit",
+  "cooked_cod",
+  "cooked_salmon",
+  "baked_potato",
+  "bread",
+  "golden_carrot",
+  "pumpkin_pie",
+  "apple",
+  "carrot",
+  "melon_slice",
+  "sweet_berries",
+  "cookie",
+  "dried_kelp",
+  "beetroot",
+  "beef",
+  "porkchop",
+  "chicken",
+  "mutton",
+  "rabbit",
+  "cod",
+  "salmon",
+  "potato",
+];
+
+const FLEE_DISTANCE = 16;
+
+// ── 结果/前置构造助手 ────────────────────────────────────
+function success<R>(value: R, observations?: string): SkillResult<R> {
+  return { status: "success", value, ...(observations !== undefined ? { observations } : {}) };
+}
+
+function failed(reason: FailureReason, recoverable: boolean, observations?: string): SkillResult<never> {
+  return { status: "failed", reason, recoverable, ...(observations !== undefined ? { observations } : {}) };
+}
+
+const cancelled = (): SkillResult<never> => ({ status: "aborted", abortReason: "cancelled" });
+
+const preFail = (missing: string): Precheck => err<FailureReason>({ kind: "precondition", missing });
+
+/** Adapter 失败 → SkillResult：signal 已中止时归一为 aborted，其余透传结构化原因。 */
+function fromAct(ctx: SkillContext, f: ActFailure): SkillResult<never> {
+  if (ctx.signal.aborted) return cancelled();
+  return failed(f.reason, f.recoverable, f.observations);
+}
+
+// ── 背包观测助手（执行后核验的基础）─────────────────────
+function invCountOf(ctx: SkillContext, name: string): number {
+  const inv = ctx.world.inventory();
+  if (inv === null) return 0;
+  let n = 0;
+  for (const it of inv.items) if (it.name === name) n += it.count;
+  return n;
+}
+
+function invCountOfAny(ctx: SkillContext, names: readonly string[]): number {
+  let n = 0;
+  for (const name of names) n += invCountOf(ctx, name);
+  return n;
+}
+
+function invTotal(ctx: SkillContext): number {
+  const inv = ctx.world.inventory();
+  if (inv === null) return 0;
+  let n = 0;
+  for (const it of inv.items) n += it.count;
+  return n;
+}
+
+function firstInInventory(ctx: SkillContext, names: readonly string[]): string | null {
+  for (const name of names) if (invCountOf(ctx, name) >= 1) return name;
+  return null;
+}
+
+const missingList = (missing: ItemReq[]): string =>
+  `missing:${missing.map((m) => `${m.name} x${m.count}`).join(",")}`;
+
+const vec3Schema = z.object({
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+});
+
+// ── nav.goto ─────────────────────────────────────────────
+const navGotoSchema = z.object({
+  x: z.number().describe("目标 X 坐标"),
+  y: z.number().describe("目标 Y 坐标"),
+  z: z.number().describe("目标 Z 坐标"),
+  range: z.number().min(0).optional().describe("到达判定半径（格）；省略默认 1"),
+});
+type NavGotoArgs = z.infer<typeof navGotoSchema>;
+
+const navGoto: ISkill<NavGotoArgs, { position: Vec3 }> = {
+  name: "nav.goto",
+  description: "走到指定坐标附近。适用于已知明确坐标的移动；未知目的地请先用感知/记忆确定坐标。",
+  argsSchema: navGotoSchema,
+  tags: ["core", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const target: Vec3 = { x: args.x, y: args.y, z: args.z };
+    const r = await ctx.act.moveTo(
+      { kind: "pos", pos: target, ...(args.range !== undefined ? { range: args.range } : {}) },
+      { signal: ctx.signal },
+    );
+    if (!r.ok) return fromAct(ctx, r.error);
+    // 执行后核验：确认确实到了目标附近
+    const self = ctx.world.self();
+    const arriveRange = (args.range ?? 1) + 0.5;
+    if (self !== null && dist(self.position, target) > arriveRange) {
+      return failed(
+        { kind: "unreachable", target },
+        true,
+        `moveTo 返回成功但离目标仍有 ${dist(self.position, target).toFixed(1)} 格`,
+      );
+    }
+    return success({ position: self?.position ?? target }, `已到达 ${fmtVec(target)} 附近`);
+  },
+};
+
+// ── nav.returnHome ───────────────────────────────────────
+const navReturnHomeSchema = z.object({});
+type NavReturnHomeArgs = z.infer<typeof navReturnHomeSchema>;
+
+function homeLandmark(ctx: SkillContext): ReturnType<SkillContext["world"]["landmark"]> {
+  return ctx.world.landmark("home") ?? ctx.world.landmark("bed") ?? ctx.world.landmark("spawn");
+}
+
+const navReturnHome: ISkill<NavReturnHomeArgs, { kind: string; position: Vec3 }> = {
+  name: "nav.returnHome",
+  description: "返回营地：按 home > 床 > 出生点的优先级找已登记地标并走过去。没有任何地标时失败。",
+  argsSchema: navReturnHomeSchema,
+  tags: ["core", "interruptible"],
+  preconditions(_args, ctx) {
+    return homeLandmark(ctx) === null ? preFail("landmark:home/bed/spawn") : ok(undefined);
+  },
+  async run(_args, ctx) {
+    const lm = homeLandmark(ctx);
+    if (lm === null) return failed({ kind: "precondition", missing: "landmark:home/bed/spawn" }, true);
+    const r = await ctx.act.moveTo({ kind: "pos", pos: lm.position, range: 2 }, { signal: ctx.signal });
+    if (!r.ok) return fromAct(ctx, r.error);
+    const self = ctx.world.self();
+    if (self !== null && dist(self.position, lm.position) > 3) {
+      return failed({ kind: "unreachable", target: lm.position }, true, "moveTo 返回成功但未到地标附近");
+    }
+    return success({ kind: lm.kind, position: lm.position }, `已回到地标 ${lm.kind} ${fmtVec(lm.position)}`);
+  },
+};
+
+// ── gather.wood ──────────────────────────────────────────
+const gatherWoodSchema = z.object({
+  count: z.number().int().min(1).max(64).describe("要采集的原木数量"),
+});
+type GatherWoodArgs = z.infer<typeof gatherWoodSchema>;
+
+const gatherWood: ISkill<GatherWoodArgs, { gathered: number }> = {
+  name: "gather.wood",
+  description: "在附近找树并砍伐原木（任意木种），直到背包新增指定数量的原木。附近没有树时如实失败。",
+  argsSchema: gatherWoodSchema,
+  tags: ["core", "longrunning", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(args, ctx) {
+    const startCount = invCountOfAny(ctx, LOG_NAMES);
+    let guard = 0;
+    for (;;) {
+      const gained = invCountOfAny(ctx, LOG_NAMES) - startCount;
+      if (gained >= args.count) return success({ gathered: gained }, `已采集原木 x${gained}`);
+      if (ctx.signal.aborted) return cancelled();
+      if (++guard > args.count * 4 + 8) {
+        return failed({ kind: "unknown", detail: "gather-loop-guard" }, false, "采集循环超出保护上限");
+      }
+      const block = ctx.world.nearestBlock({ names: [...LOG_NAMES] }, 64);
+      if (block === null) {
+        return failed({ kind: "resource-depleted" }, true, `附近找不到原木；已采集 ${gained}/${args.count}`);
+      }
+      const mv = await ctx.act.moveTo({ kind: "pos", pos: block.position, range: 1 }, { signal: ctx.signal });
+      if (!mv.ok) return fromAct(ctx, mv.error);
+      const before = invCountOfAny(ctx, LOG_NAMES);
+      const dig = await ctx.act.dig(block.position, { signal: ctx.signal });
+      if (!dig.ok) return fromAct(ctx, dig.error);
+      // 执行后核验：背包原木必须有增量
+      if (invCountOfAny(ctx, LOG_NAMES) <= before) {
+        return failed({ kind: "unknown", detail: "dig-no-log-gained" }, true, "挖掘后背包原木未增加");
+      }
+      ctx.reportProgress({
+        note: `已采集 ${invCountOfAny(ctx, LOG_NAMES) - startCount}/${args.count}`,
+        percent: Math.min(100, Math.round(((invCountOfAny(ctx, LOG_NAMES) - startCount) / args.count) * 100)),
+      });
+    }
+  },
+};
+
+// ── mine.block ───────────────────────────────────────────
+const mineBlockSchema = z.object({
+  block: z.string().describe("目标方块的 canonical 英文名，如 'stone'、'iron_ore'"),
+  count: z.number().int().min(1).max(256).describe("要挖掘的方块数量"),
+});
+type MineBlockArgs = z.infer<typeof mineBlockSchema>;
+
+const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
+  name: "mine.block",
+  description: "定向挖掘指定种类的方块若干个（就近寻找）。方块名必须是真实存在的 canonical 名。",
+  argsSchema: mineBlockSchema,
+  tags: ["core", "longrunning", "interruptible"],
+  preconditions(args, ctx) {
+    if (!ctx.kb.exists(args.block)) return preFail(`unknown-item:${args.block}`);
+    return ok(undefined);
+  },
+  async run(args, ctx) {
+    let mined = 0;
+    let guard = 0;
+    while (mined < args.count) {
+      if (ctx.signal.aborted) return cancelled();
+      if (++guard > args.count * 4 + 8) {
+        return failed({ kind: "unknown", detail: "mine-loop-guard" }, false, "挖掘循环超出保护上限");
+      }
+      const block = ctx.world.nearestBlock({ names: [args.block] }, 64);
+      if (block === null) {
+        return failed({ kind: "resource-depleted" }, true, `附近找不到 ${args.block}；已挖 ${mined}/${args.count}`);
+      }
+      const mv = await ctx.act.moveTo({ kind: "pos", pos: block.position, range: 1 }, { signal: ctx.signal });
+      if (!mv.ok) return fromAct(ctx, mv.error);
+      const beforeTotal = invTotal(ctx);
+      const dig = await ctx.act.dig(block.position, { signal: ctx.signal });
+      if (!dig.ok) return fromAct(ctx, dig.error);
+      // 执行后核验：背包总量有增量（掉落物名可能与方块名不同，如 stone→cobblestone）
+      if (invTotal(ctx) <= beforeTotal) {
+        return failed({ kind: "unknown", detail: "dig-no-drop-gained" }, true, "挖掘后背包无新增掉落物");
+      }
+      mined += 1;
+      ctx.reportProgress({ note: `已挖 ${mined}/${args.count}`, percent: Math.round((mined / args.count) * 100) });
+    }
+    return success({ mined }, `已挖掘 ${args.block} x${mined}`);
+  },
+};
+
+// ── craft.item ───────────────────────────────────────────
+const craftItemSchema = z.object({
+  item: z.string().describe("要合成的物品 canonical 英文名，如 'wooden_pickaxe'"),
+  count: z.number().int().min(1).max(64).optional().describe("要合成的数量；省略默认 1"),
+});
+type CraftItemArgs = z.infer<typeof craftItemSchema>;
+
+interface PickedRecipe {
+  recipe: RecipeFact;
+  crafts: number;
+  missing: ItemReq[];
+}
+
+/** 选配方：优先材料齐全的；都不齐则返回第一条（用于报缺料清单）。 */
+function pickRecipe(ctx: SkillContext, item: string, count: number): PickedRecipe | null {
+  const recipes = ctx.kb.getRecipe(item);
+  if (recipes === null || recipes.length === 0) return null;
+  let fallback: PickedRecipe | null = null;
+  for (const recipe of recipes) {
+    const crafts = Math.ceil(count / Math.max(1, recipe.result.count));
+    const reqs = recipe.ingredients.map((i) => ({ name: i.name, count: i.count * crafts }));
+    const chk = ctx.world.hasItems(reqs);
+    if (chk.ok) return { recipe, crafts, missing: [] };
+    if (fallback === null) fallback = { recipe, crafts, missing: chk.missing };
+  }
+  return fallback;
+}
+
+const craftItem: ISkill<CraftItemArgs, { crafted: number }> = {
+  name: "craft.item",
+  description:
+    "用真实配方合成物品。会先核验配方存在与材料充足；需要工作台的配方会先找附近的工作台。物品不存在或没有配方会直接失败。",
+  argsSchema: craftItemSchema,
+  tags: ["core"],
+  preconditions(args, ctx) {
+    const count = args.count ?? 1;
+    if (!ctx.kb.exists(args.item)) return preFail(`unknown-item:${args.item}`);
+    const picked = pickRecipe(ctx, args.item, count);
+    if (picked === null) return preFail(`no-recipe:${args.item}`); // 接地闸：查不到真实配方直接拒绝
+    if (picked.missing.length > 0) return preFail(missingList(picked.missing));
+    if (picked.recipe.requiresTable && ctx.world.nearestBlock({ names: ["crafting_table"] }, 64) === null) {
+      return preFail("crafting_table");
+    }
+    return ok(undefined);
+  },
+  async run(args, ctx) {
+    const count = args.count ?? 1;
+    // 重入原则：执行时重新观测世界、重选配方
+    const picked = pickRecipe(ctx, args.item, count);
+    if (picked === null) return failed({ kind: "precondition", missing: `no-recipe:${args.item}` }, false);
+    if (picked.missing.length > 0) {
+      return failed({ kind: "precondition", missing: missingList(picked.missing) }, true, "材料不足");
+    }
+    let tablePos: Vec3 | undefined;
+    if (picked.recipe.requiresTable) {
+      const table = ctx.world.nearestBlock({ names: ["crafting_table"] }, 64);
+      if (table === null) return failed({ kind: "precondition", missing: "crafting_table" }, true);
+      const mv = await ctx.act.moveTo({ kind: "pos", pos: table.position, range: 2 }, { signal: ctx.signal });
+      if (!mv.ok) return fromAct(ctx, mv.error);
+      tablePos = table.position;
+    }
+    if (ctx.signal.aborted) return cancelled();
+    const before = invCountOf(ctx, args.item);
+    const r = await ctx.act.craft(args.item, count, {
+      signal: ctx.signal,
+      ...(tablePos !== undefined ? { craftingTable: tablePos } : {}),
+    });
+    if (!r.ok) return fromAct(ctx, r.error);
+    // 执行后核验：背包产物增量
+    const gained = invCountOf(ctx, args.item) - before;
+    if (gained < count) {
+      return failed(
+        { kind: "unknown", detail: "craft-verify-failed" },
+        true,
+        `craft 返回成功但背包 ${args.item} 只增加了 ${gained}/${count}`,
+      );
+    }
+    return success({ crafted: gained }, `已合成 ${args.item} x${gained}`);
+  },
+};
+
+// ── smelt.item ───────────────────────────────────────────
+const smeltItemSchema = z.object({
+  item: z.string().describe("要熔炼的物品名（写产物或原料均可，如 'iron_ingot' 或 'raw_iron'）"),
+  count: z.number().int().min(1).max(64).optional().describe("要熔炼的数量；省略默认 1"),
+});
+type SmeltItemArgs = z.infer<typeof smeltItemSchema>;
+
+const smeltItem: ISkill<SmeltItemArgs, { smelted: number; output: string }> = {
+  name: "smelt.item",
+  description: "用附近的熔炉熔炼物品（自动从背包选燃料：煤/木炭/木板等）。需要附近有熔炉且背包有原料和燃料。",
+  argsSchema: smeltItemSchema,
+  tags: ["core", "longrunning", "interruptible"],
+  preconditions(args, ctx) {
+    const fact = ctx.kb.getSmelting(args.item);
+    if (fact === null) return preFail(`no-smelting:${args.item}`);
+    const count = args.count ?? 1;
+    const chk = ctx.world.hasItems([{ name: fact.input, count }]);
+    if (!chk.ok) return preFail(missingList(chk.missing));
+    if (ctx.world.nearestBlock({ names: FURNACE_NAMES }, 64) === null) return preFail("furnace");
+    if (firstInInventory(ctx, FUEL_PRIORITY) === null) return preFail("no-fuel");
+    return ok(undefined);
+  },
+  async run(args, ctx) {
+    const fact = ctx.kb.getSmelting(args.item);
+    if (fact === null) return failed({ kind: "precondition", missing: `no-smelting:${args.item}` }, false);
+    const count = args.count ?? 1;
+    const furnace = ctx.world.nearestBlock({ names: FURNACE_NAMES }, 64);
+    if (furnace === null) return failed({ kind: "precondition", missing: "furnace" }, true);
+    const fuel = firstInInventory(ctx, FUEL_PRIORITY);
+    if (fuel === null) return failed({ kind: "precondition", missing: "no-fuel" }, true);
+    const mv = await ctx.act.moveTo({ kind: "pos", pos: furnace.position, range: 2 }, { signal: ctx.signal });
+    if (!mv.ok) return fromAct(ctx, mv.error);
+    if (ctx.signal.aborted) return cancelled();
+    const before = invCountOf(ctx, fact.output);
+    const r = await ctx.act.smelt(fact.input, count, furnace.position, fuel, { signal: ctx.signal });
+    if (!r.ok) return fromAct(ctx, r.error);
+    // 执行后核验：产物增量
+    const gained = invCountOf(ctx, fact.output) - before;
+    if (gained < count) {
+      return failed(
+        { kind: "unknown", detail: "smelt-verify-failed" },
+        true,
+        `smelt 返回成功但背包 ${fact.output} 只增加了 ${gained}/${count}`,
+      );
+    }
+    return success({ smelted: gained, output: fact.output }, `已熔炼得到 ${fact.output} x${gained}`);
+  },
+};
+
+// ── survive.eat ──────────────────────────────────────────
+const surviveEatSchema = z.object({});
+type SurviveEatArgs = z.infer<typeof surviveEatSchema>;
+
+const surviveEat: ISkill<SurviveEatArgs, { item: string; foodBefore: number; foodAfter: number }> = {
+  name: "survive.eat",
+  description: "从背包按优先级（熟食 > 面包 > 其他可食物品）选一样食物吃掉，恢复饥饿值。背包没有食物时失败。",
+  argsSchema: surviveEatSchema,
+  tags: ["core", "reactive"],
+  preconditions(_args, ctx) {
+    return firstInInventory(ctx, FOOD_PRIORITY) === null ? preFail("no-food") : ok(undefined);
+  },
+  async run(_args, ctx) {
+    const food = firstInInventory(ctx, FOOD_PRIORITY);
+    if (food === null) return failed({ kind: "precondition", missing: "no-food" }, true);
+    const before = ctx.world.self()?.food ?? 0;
+    const eq = await ctx.act.equip(food, "hand", { signal: ctx.signal });
+    if (!eq.ok) return fromAct(ctx, eq.error);
+    const cs = await ctx.act.consume(food, { signal: ctx.signal });
+    if (!cs.ok) return fromAct(ctx, cs.error);
+    // 执行后核验：food 上升（已满格 20 视为达成）
+    const after = ctx.world.self()?.food ?? 0;
+    if (after > before || after >= 20) {
+      return success({ item: food, foodBefore: before, foodAfter: after }, `吃了 ${food}，饥饿值 ${before}→${after}`);
+    }
+    return failed({ kind: "unknown", detail: "food-not-restored" }, true, `吃了 ${food} 但饥饿值未上升（${before}→${after}）`);
+  },
+};
+
+// ── survive.fleeDanger ───────────────────────────────────
+const fleeDangerSchema = z.object({
+  from: vec3Schema.optional().describe("危险源坐标；省略时取最近敌对生物的位置"),
+});
+type FleeDangerArgs = z.infer<typeof fleeDangerSchema>;
+
+async function fleeFrom(ctx: SkillContext, from: Vec3): Promise<SkillResult<{ fled: boolean; distance: number }>> {
+  const r = await ctx.act.moveTo({ kind: "flee", from, distance: FLEE_DISTANCE }, { signal: ctx.signal });
+  if (!r.ok) return fromAct(ctx, r.error);
+  const self = ctx.world.self();
+  const d = self === null ? 0 : dist(self.position, from);
+  if (d < FLEE_DISTANCE - 1) {
+    return failed({ kind: "blocked", detail: "still-near-danger" }, true, `逃离后距危险源仍只有 ${d.toFixed(1)} 格`);
+  }
+  return success({ fled: true, distance: d }, `已远离危险源至 ${d.toFixed(1)} 格外`);
+}
+
+const fleeDanger: ISkill<FleeDangerArgs, { fled: boolean; distance: number }> = {
+  name: "survive.fleeDanger",
+  description: "立即背向危险源逃离约 16 格（岩浆/爆炸/围攻等紧急脱险）。可指定危险源坐标，否则取最近敌对生物。",
+  argsSchema: fleeDangerSchema,
+  tags: ["reflex", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const from = args.from ?? ctx.world.nearestEntity({ category: "hostile" })?.position ?? null;
+    if (from === null) return success({ fled: false, distance: 0 }, "附近没有已知威胁，无需逃离");
+    return fleeFrom(ctx, from);
+  },
+};
+
+// ── combat.retreat ───────────────────────────────────────
+const combatRetreatSchema = z.object({});
+type CombatRetreatArgs = z.infer<typeof combatRetreatSchema>;
+
+const combatRetreat: ISkill<CombatRetreatArgs, { retreated: boolean; distance: number }> = {
+  name: "combat.retreat",
+  description: "从最近的敌对生物处撤退拉开距离（约 16 格）。附近没有敌对生物时直接成功返回。",
+  argsSchema: combatRetreatSchema,
+  tags: ["core", "reactive", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(_args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const hostile = ctx.world.nearestEntity({ category: "hostile" });
+    if (hostile === null) return success({ retreated: false, distance: 0 }, "附近无敌对生物，无需撤退");
+    const r = await fleeFrom(ctx, hostile.position);
+    if (r.status !== "success") return r;
+    return success({ retreated: true, distance: r.value.distance }, r.observations);
+  },
+};
+
+// ── collect.drops ────────────────────────────────────────
+const collectDropsSchema = z.object({
+  radius: z.number().min(1).max(64).optional().describe("搜索半径（格）；省略默认 16"),
+});
+type CollectDropsArgs = z.infer<typeof collectDropsSchema>;
+
+const collectDrops: ISkill<CollectDropsArgs, { visitedDrops: number; itemsGained: number }> = {
+  name: "collect.drops",
+  description: "走到附近每个掉落物的位置以拾取它们（简化实现：靠近即依赖自动拾取，最终以背包变化为准）。",
+  argsSchema: collectDropsSchema,
+  tags: ["core", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(args, ctx) {
+    const radius = args.radius ?? 16;
+    const visited = new Set<number>();
+    const beforeTotal = invTotal(ctx);
+    let moved = 0;
+    for (;;) {
+      if (ctx.signal.aborted) return cancelled();
+      const drop = ctx.world.nearestEntity({ kinds: ["item"], category: "other", maxDist: radius });
+      if (drop === null || visited.has(drop.id)) break;
+      visited.add(drop.id);
+      const mv = await ctx.act.moveTo({ kind: "pos", pos: drop.position, range: 1 }, { signal: ctx.signal });
+      if (!mv.ok) return fromAct(ctx, mv.error);
+      moved += 1;
+      ctx.reportProgress({ note: `已走到 ${moved} 个掉落物位置` });
+    }
+    const gained = invTotal(ctx) - beforeTotal;
+    return success(
+      { visitedDrops: moved, itemsGained: gained },
+      `走到了 ${moved} 个掉落物位置；背包净增 ${gained} 件（简化实现：不逐件确认拾取，以背包核验为准）`,
+    );
+  },
+};
+
+// ── store.deposit / store.withdraw ───────────────────────
+const storeItemSchema = z.object({
+  item: z.string().describe("物品 canonical 英文名"),
+  count: z.number().int().min(1).max(1728).describe("数量"),
+});
+type StoreItemArgs = z.infer<typeof storeItemSchema>;
+
+function nearestChest(ctx: SkillContext): ReturnType<SkillContext["world"]["nearestBlock"]> {
+  return ctx.world.nearestBlock({ names: CHEST_NAMES }, 64);
+}
+
+const storeDeposit: ISkill<StoreItemArgs, { deposited: number }> = {
+  name: "store.deposit",
+  description: "把背包里的指定物品存入附近的箱子。需要附近有箱子且背包有足够数量。",
+  argsSchema: storeItemSchema,
+  tags: ["core"],
+  preconditions(args, ctx) {
+    const chk = ctx.world.hasItems([{ name: args.item, count: args.count }]);
+    if (!chk.ok) return preFail(missingList(chk.missing));
+    if (nearestChest(ctx) === null) return preFail("chest");
+    return ok(undefined);
+  },
+  async run(args, ctx) {
+    const chest = nearestChest(ctx);
+    if (chest === null) return failed({ kind: "precondition", missing: "chest" }, true);
+    const mv = await ctx.act.moveTo({ kind: "pos", pos: chest.position, range: 2 }, { signal: ctx.signal });
+    if (!mv.ok) return fromAct(ctx, mv.error);
+    const open = await ctx.act.openContainer(chest.position, { signal: ctx.signal });
+    if (!open.ok) return fromAct(ctx, open.error);
+    const before = invCountOf(ctx, args.item);
+    const dep = await open.value.deposit(args.item, args.count);
+    await open.value.close();
+    if (!dep.ok) return fromAct(ctx, dep.error);
+    // 执行后核验：背包减少了对应数量
+    const removed = before - invCountOf(ctx, args.item);
+    if (removed !== args.count) {
+      return failed(
+        { kind: "unknown", detail: "deposit-verify-failed" },
+        true,
+        `deposit 返回成功但背包 ${args.item} 只减少了 ${removed}/${args.count}`,
+      );
+    }
+    return success({ deposited: args.count }, `已存入 ${args.item} x${args.count}`);
+  },
+};
+
+const storeWithdraw: ISkill<StoreItemArgs, { withdrawn: number }> = {
+  name: "store.withdraw",
+  description: "从附近的箱子取出指定物品到背包。需要附近有箱子；箱子里数量不足会失败。",
+  argsSchema: storeItemSchema,
+  tags: ["core"],
+  preconditions(_args, ctx) {
+    // 箱内容物开箱前不可见（诚实观测）：只前置校验箱子存在
+    return nearestChest(ctx) === null ? preFail("chest") : ok(undefined);
+  },
+  async run(args, ctx) {
+    const chest = nearestChest(ctx);
+    if (chest === null) return failed({ kind: "precondition", missing: "chest" }, true);
+    const mv = await ctx.act.moveTo({ kind: "pos", pos: chest.position, range: 2 }, { signal: ctx.signal });
+    if (!mv.ok) return fromAct(ctx, mv.error);
+    const open = await ctx.act.openContainer(chest.position, { signal: ctx.signal });
+    if (!open.ok) return fromAct(ctx, open.error);
+    const before = invCountOf(ctx, args.item);
+    const wd = await open.value.withdraw(args.item, args.count);
+    await open.value.close();
+    if (!wd.ok) return fromAct(ctx, wd.error);
+    // 执行后核验：背包增加了对应数量
+    const gained = invCountOf(ctx, args.item) - before;
+    if (gained !== args.count) {
+      return failed(
+        { kind: "unknown", detail: "withdraw-verify-failed" },
+        true,
+        `withdraw 返回成功但背包 ${args.item} 只增加了 ${gained}/${args.count}`,
+      );
+    }
+    return success({ withdrawn: args.count }, `已取出 ${args.item} x${args.count}`);
+  },
+};
+
+// ── 注册 ─────────────────────────────────────────────────
+/** M1 内置技能名单（注册顺序即 list() 顺序）。 */
+export const BUILTIN_SKILL_NAMES = [
+  "nav.goto",
+  "nav.returnHome",
+  "gather.wood",
+  "mine.block",
+  "craft.item",
+  "smelt.item",
+  "survive.eat",
+  "survive.fleeDanger",
+  "combat.retreat",
+  "collect.drops",
+  "store.deposit",
+  "store.withdraw",
+] as const;
+
+export function registerBuiltinSkills(registry: ISkillRegistry): void {
+  registry.register(toRegistrable(navGoto));
+  registry.register(toRegistrable(navReturnHome));
+  registry.register(toRegistrable(gatherWood));
+  registry.register(toRegistrable(mineBlock));
+  registry.register(toRegistrable(craftItem));
+  registry.register(toRegistrable(smeltItem));
+  registry.register(toRegistrable(surviveEat));
+  registry.register(toRegistrable(fleeDanger));
+  registry.register(toRegistrable(combatRetreat));
+  registry.register(toRegistrable(collectDrops));
+  registry.register(toRegistrable(storeDeposit));
+  registry.register(toRegistrable(storeWithdraw));
 }

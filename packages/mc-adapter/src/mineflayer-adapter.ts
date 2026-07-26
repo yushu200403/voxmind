@@ -1,20 +1,987 @@
 /**
- * 占位实现文件：Wave B 在此实现真实 Mineflayer 适配。契约见 ./contracts.ts；不得改动契约签名。
- * 要点：
- *  - 唯一 import mineflayer / mineflayer-pathfinder 的文件（含子模块拆分亦限于本包内部）；
- *  - 状态批降频（如 4Hz 全量 self/entities/env/inventory 视图 + seq 递增），原始高频事件不外泄；
- *  - pathfinder：注入分帧预算（单 tick ≤ 40ms、单次规划 ≤ 2s，10.3.1）；moveTo 超时/可中断/停止语义可靠；
- *  - 错误一律归一化为 ActFailure/DomainError（server-rejected/unreachable/adapter-error...），不外抛上游异常；
- *  - 自动重连：指数退避 + 上限 + 抖动（10.8）；重连成功发 connected 事件（感知层据此重建）；
- *  - stopAll：清 pathfinder 目标、停挖掘、松开所有控制键。
+ * Mineflayer 真实适配器（ACL 实现）。契约见 ./contracts.ts；不改动契约签名。
+ *
+ * 全仓唯一 import mineflayer / mineflayer-pathfinder 的文件（依赖铁律 docs/10.1）。
+ * 编写基线：mineflayer 4.37.1 / mineflayer-pathfinder 2.4.5 的 index.d.ts 与源码
+ * （node_modules 实读核对，事件签名与 pathfinder 字段名均来自声明文件，非记忆）。
+ *
+ * 无真实服务器可连的环境下完成：编译级正确 + 逻辑按文档实现；
+ * 所有需要真机确认的行为点标注 [M0-VERIFY]，由 M0 探针阶段验证。
+ *
+ * 关键设计：
+ * - 状态批：定时器（默认 250ms）从 bot 全量采样归一化后发布（seq 递增），原始高频事件不外泄；
+ * - pathfinder 预算（docs/10.3.1）：thinkTimeout=2000ms（单次规划）、tickTimeout=40ms（单 tick），
+ *   字段名经 index.d.ts 与 index.js 双重核对（bot.pathfinder.thinkTimeout / tickTimeout）；
+ * - 每个动作 withTimeout 包裹 + AbortSignal 合并；超时/中断后 stopAll 尽力撤销在途控制
+ *   （不承诺服务器端已发生的副作用被回滚——docs/10.3）；
+ * - 错误一律归一化 ActFailure；中断与 FakeAdapter 同约定：{ kind: "unknown", detail: "aborted" }；
+ * - 自动重连：end 后指数退避（backoffDelay），attempt 上限可配；手动 disconnect 不重连。
  */
-import type { McAdapter } from "./contracts";
+import { createBot } from "mineflayer";
+import type { Bot, BotOptions } from "mineflayer";
+import { Movements, goals, pathfinder as pathfinderPlugin } from "mineflayer-pathfinder";
+import { Vec3 as MfVec3 } from "vec3";
+import {
+  CancelledError,
+  TimeoutError,
+  backoffDelay,
+  domainError,
+  err,
+  fmtVec,
+  noopLogger,
+  ok,
+  realSleeper,
+  systemClock,
+  systemRng,
+  toDomainError,
+  withTimeout,
+} from "@voxmind/core";
+import type {
+  ActFailure,
+  ActResult,
+  BlockObs,
+  Clock,
+  DayPhase,
+  Dimension,
+  DomainError,
+  EntityCategory,
+  EntityObs,
+  EnvState,
+  ILogger,
+  InventoryState,
+  ItemStack,
+  NormalizedMcEvent,
+  Result,
+  Rng,
+  SelfState,
+  Sleeper,
+  StatusEffect,
+  Unsub,
+  Vec3,
+  WorldStateBatch,
+} from "@voxmind/core";
+import type {
+  ActOpts,
+  ConnStatus,
+  ContainerHandle,
+  EquipDest,
+  McAdapter,
+  McServerConfig,
+  NavGoal,
+  WorldSourceView,
+} from "./contracts";
+import supportMatrix from "../support-matrix.json";
+
+// ── 选项 ─────────────────────────────────────────────
 
 export interface MineflayerAdapterOpts {
   /** 状态批发布间隔 ms（默认 250）。 */
   stateIntervalMs?: number;
+  logger?: ILogger;
+  clock?: Clock;
+  rng?: Rng;
+  sleeper?: Sleeper;
+  /** 实体关注半径（默认 48 格）。 */
+  entityRadius?: number;
+  /** 普通动作默认超时 ms（默认 10_000）。 */
+  defaultActTimeoutMs?: number;
+  /** moveTo 默认超时 ms（默认 60_000）。 */
+  moveTimeoutMs?: number;
+  /** 自动重连（默认启用；指数退避 + 抖动，docs/10.8）。 */
+  reconnect?: {
+    enabled?: boolean;
+    maxAttempts?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+  };
 }
 
-export function createMineflayerAdapter(_opts?: MineflayerAdapterOpts): McAdapter {
-  throw new Error("not implemented: Wave B mc-adapter");
+// ── 常量（docs/10.3.1 计算预算）──────────────────────
+
+const PATHFINDER_THINK_TIMEOUT_MS = 2000;
+const PATHFINDER_TICK_TIMEOUT_MS = 40;
+const TARGET_MC_VERSION = "1.21.1";
+
+// mineflayer 派生类型（不直接依赖 prismarine-*，避免额外声明依赖）
+type MfBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
+type MfEntity = Bot["entity"];
+type MfItem = NonNullable<Bot["heldItem"]>;
+type MfContainer = Awaited<ReturnType<Bot["openContainer"]>>;
+
+// ── 失败构造 ─────────────────────────────────────────
+
+class ActError extends Error {
+  constructor(readonly failure: ActFailure) {
+    super(`act failure: ${failure.reason.kind}`);
+    this.name = "ActError";
+  }
+}
+
+const precondition = (missing: string): ActFailure => ({
+  reason: { kind: "precondition", missing },
+  recoverable: true,
+});
+
+const blockedFailure = (detail: string): ActFailure => ({
+  reason: { kind: "blocked", detail },
+  recoverable: true,
+});
+
+const notConnected = (): ActFailure => ({
+  reason: { kind: "precondition", missing: "connection" },
+  recoverable: false,
+});
+
+const abortedFailure = (): ActFailure => ({
+  reason: { kind: "unknown", detail: "aborted" },
+  recoverable: true,
+  observations: "action aborted (AbortSignal or stopAll)",
+});
+
+/** 上游异常 → 结构化 ActFailure（pathfinder goto 的错误名来自 lib/goto.js 实读）。 */
+const normalizeActError = (e: unknown): ActFailure => {
+  if (e instanceof ActError) return e.failure;
+  if (e instanceof TimeoutError) return { reason: { kind: "timeout" }, recoverable: true };
+  if (e instanceof CancelledError) return abortedFailure();
+  if (e instanceof Error) {
+    switch (e.name) {
+      case "NoPath":
+        return { reason: { kind: "unreachable" }, recoverable: true, observations: e.message };
+      case "Timeout": // pathfinder 规划超时
+        return { reason: { kind: "timeout" }, recoverable: true, observations: e.message };
+      case "GoalChanged":
+      case "PathStopped":
+        return abortedFailure();
+      default:
+        return {
+          reason: { kind: "adapter-error", detail: `${e.name}: ${e.message}` },
+          recoverable: true,
+        };
+    }
+  }
+  return { reason: { kind: "unknown", detail: String(e) }, recoverable: false };
+};
+
+// ── 采样归一化 ───────────────────────────────────────
+
+const toMf = (v: Vec3): MfVec3 => new MfVec3(v.x, v.y, v.z);
+
+const toItemStack = (it: MfItem): ItemStack => ({
+  name: it.name,
+  count: it.count,
+  ...(typeof it.slot === "number" ? { slot: it.slot } : {}),
+  ...(typeof it.maxDurability === "number" &&
+  it.maxDurability > 0 &&
+  Number.isFinite(it.durabilityUsed)
+    ? { durabilityLeft: Math.max(0, 1 - it.durabilityUsed / it.maxDurability) }
+    : {}),
+});
+
+/** [M0-VERIFY] bot.game.dimension 实测值可能带 "minecraft:" 前缀，按包含关系归一。 */
+const normalizeDimension = (d: string): Dimension => {
+  if (d.includes("nether")) return "the_nether";
+  if (d.includes("end")) return "the_end";
+  return "overworld";
+};
+
+const phaseOf = (timeOfDay: number): DayPhase => {
+  if (timeOfDay < 12000) return "day";
+  if (timeOfDay < 13800) return "dusk";
+  if (timeOfDay < 22300) return "night";
+  return "dawn";
+};
+
+/** minecraft-data entity.type → 我们的分类（1.21.1 取值经 node 探针实测，见包 README）。 */
+const CATEGORY_BY_TYPE: Record<string, EntityCategory> = {
+  player: "player",
+  hostile: "hostile",
+  animal: "passive",
+  passive: "passive",
+  water_creature: "passive",
+  ambient: "passive",
+  mob: "neutral",
+  living: "neutral",
+};
+
+// ── 工厂 ─────────────────────────────────────────────
+
+export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter {
+  const log = (opts?.logger ?? noopLogger).child({ module: "mc-adapter" });
+  const clock = opts?.clock ?? systemClock;
+  const rng = opts?.rng ?? systemRng();
+  const sleeper = opts?.sleeper ?? realSleeper;
+  const stateIntervalMs = opts?.stateIntervalMs ?? 250;
+  const entityRadius = opts?.entityRadius ?? 48;
+  const defaultActTimeoutMs = opts?.defaultActTimeoutMs ?? 10_000;
+  const moveTimeoutMs = opts?.moveTimeoutMs ?? 60_000;
+  const reconnectEnabled = opts?.reconnect?.enabled ?? true;
+  const reconnectPolicy = {
+    maxAttempts: opts?.reconnect?.maxAttempts ?? 6,
+    baseDelayMs: opts?.reconnect?.baseDelayMs ?? 1000,
+    maxDelayMs: opts?.reconnect?.maxDelayMs ?? 30_000,
+    jitterRatio: 0.2,
+  };
+
+  let bot: Bot | null = null;
+  let status: ConnStatus = "idle";
+  let savedCfg: McServerConfig | null = null;
+  let manualDisconnect = false;
+  let reconnecting = false;
+  let pathfinderLoaded = false;
+  let seq = 0;
+  let stateTimer: ReturnType<typeof setInterval> | undefined;
+
+  const stateCbs = new Set<(b: WorldStateBatch) => void>();
+  const eventCbs = new Set<(e: NormalizedMcEvent) => void>();
+  const chatCbs = new Set<(m: { username: string; text: string; ts: number }) => void>();
+  const connectedCbs = new Set<() => void>();
+  const kickedCbs = new Set<(reason: string) => void>();
+  const endCbs = new Set<(reason?: string) => void>();
+  const errorCbs = new Set<(e: DomainError) => void>();
+
+  const safeCb = (fn: () => void, label: string): void => {
+    try {
+      fn();
+    } catch (e) {
+      log.warn("mc.callback_error", { label, error: String(e) });
+    }
+  };
+
+  const emitEvent = (e: NormalizedMcEvent): void => {
+    for (const cb of [...eventCbs]) safeCb(() => cb(e), `event:${e.kind}`);
+  };
+
+  // —— 采样 ——
+
+  const mapEffects = (b: Bot, ent: MfEntity): StatusEffect[] => {
+    const raw: unknown = ent.effects;
+    if (raw == null) return [];
+    // [M0-VERIFY] prismarine-entity 声明 effects: Effect[]；运行时曾观察到按 id 键控对象，两种都兼容
+    const list: unknown[] = Array.isArray(raw) ? raw : Object.values(raw);
+    const out: StatusEffect[] = [];
+    for (const item of list) {
+      if (typeof item !== "object" || item === null) continue;
+      const ef = item as { id?: unknown; amplifier?: unknown; duration?: unknown };
+      if (typeof ef.id !== "number") continue;
+      out.push({
+        name: b.registry.effects[ef.id]?.name ?? String(ef.id),
+        amplifier: typeof ef.amplifier === "number" ? ef.amplifier : 0,
+        durationTicks: typeof ef.duration === "number" ? ef.duration : 0,
+      });
+    }
+    return out;
+  };
+
+  const sampleSelf = (b: Bot): SelfState | null => {
+    const ent = b.entity;
+    if (ent == null) return null;
+    const feetBlock = b.blockAt(ent.position);
+    return {
+      position: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
+      velocity: { x: ent.velocity.x, y: ent.velocity.y, z: ent.velocity.z },
+      yaw: ent.yaw,
+      pitch: ent.pitch,
+      health: b.health,
+      food: b.food,
+      saturation: b.foodSaturation,
+      air: b.oxygenLevel, // mineflayer 语义为氧气值 [M0-VERIFY 量纲：气泡数还是 tick]
+      xpLevel: b.experience.level,
+      onGround: ent.onGround,
+      inWater: feetBlock?.name === "water",
+      inLava: feetBlock?.name === "lava",
+      effects: mapEffects(b, ent),
+      gameMode: b.game.gameMode,
+      isSleeping: b.isSleeping,
+      dimension: normalizeDimension(b.game.dimension),
+    };
+  };
+
+  const classify = (b: Bot, ent: MfEntity): EntityCategory => {
+    if (ent.type === "player" || ent.username !== undefined) return "player";
+    if (ent.name === undefined) return "unknown";
+    const info = b.registry.entitiesByName[ent.name];
+    if (info === undefined) return "unknown";
+    return CATEGORY_BY_TYPE[info.type] ?? "other";
+  };
+
+  const sampleEntities = (b: Bot): EntityObs[] => {
+    const selfEnt = b.entity;
+    const out: EntityObs[] = [];
+    if (selfEnt == null) return out;
+    for (const ent of Object.values(b.entities)) {
+      if (ent == null || ent.id === selfEnt.id) continue;
+      const d = selfEnt.position.distanceTo(ent.position);
+      if (d > entityRadius) continue;
+      out.push({
+        id: ent.id,
+        kind: ent.name ?? "unknown",
+        category: classify(b, ent),
+        position: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
+        distance: d,
+        ...(typeof ent.health === "number" ? { health: ent.health } : {}),
+        ...(ent.username !== undefined ? { username: ent.username } : {}),
+        aimingAtMe: "unknown", // 数据不足不伪装（docs/04）；姿态推断留给感知层
+      });
+    }
+    return out;
+  };
+
+  const armorItem = (b: Bot, dest: "head" | "torso" | "legs" | "feet"): ItemStack | undefined => {
+    const idx = b.getEquipmentDestSlot(dest); // [M0-VERIFY] 槽位名映射
+    const it = b.inventory.slots[idx];
+    return it != null ? toItemStack(it) : undefined;
+  };
+
+  const sampleInventory = (b: Bot): InventoryState => {
+    const held = b.heldItem;
+    const head = armorItem(b, "head");
+    const chest = armorItem(b, "torso");
+    const legs = armorItem(b, "legs");
+    const feet = armorItem(b, "feet");
+    return {
+      items: b.inventory.items().map(toItemStack),
+      freeSlots: b.inventory.emptySlotCount(),
+      ...(held != null ? { heldItem: toItemStack(held) } : {}),
+      armor: {
+        ...(head !== undefined ? { head } : {}),
+        ...(chest !== undefined ? { chest } : {}),
+        ...(legs !== undefined ? { legs } : {}),
+        ...(feet !== undefined ? { feet } : {}),
+      },
+    };
+  };
+
+  // biome/lightLevel 暂缺（无法离线核实稳定取法，契约允许省略、禁止默认值伪装）[M0-VERIFY]
+  const sampleEnv = (b: Bot): EnvState => ({
+    timeOfDay: b.time.timeOfDay,
+    phase: phaseOf(b.time.timeOfDay),
+    weather: b.thunderState > 0 ? "thunder" : b.isRaining ? "rain" : "clear",
+    dimension: normalizeDimension(b.game.dimension),
+  });
+
+  const publishState = (): void => {
+    const b = bot;
+    if (b == null || status !== "connected") return;
+    const self = sampleSelf(b);
+    if (self == null) return;
+    seq += 1;
+    const batch: WorldStateBatch = {
+      seq,
+      ts: clock.now(),
+      self,
+      entities: sampleEntities(b),
+      inventory: sampleInventory(b),
+      env: sampleEnv(b),
+    };
+    for (const cb of [...stateCbs]) safeCb(() => cb(batch), "onState");
+  };
+
+  const startStateTimer = (): void => {
+    stopStateTimer();
+    stateTimer = setInterval(publishState, stateIntervalMs);
+  };
+  const stopStateTimer = (): void => {
+    if (stateTimer !== undefined) {
+      clearInterval(stateTimer);
+      stateTimer = undefined;
+    }
+  };
+
+  // —— 连接生命周期 ——
+
+  const handleEnd = (reason?: string): void => {
+    stopStateTimer();
+    pathfinderLoaded = false;
+    if (status !== "kicked") status = "disconnected";
+    for (const cb of [...endCbs]) safeCb(() => cb(reason), "onEnd");
+    emitEvent({
+      kind: "disconnected",
+      ...(reason !== undefined ? { reason } : {}),
+      ts: clock.now(),
+    });
+    if (!manualDisconnect && reconnectEnabled && savedCfg !== null) {
+      void reconnectLoop();
+    }
+  };
+
+  const reconnectLoop = async (): Promise<void> => {
+    if (reconnecting) return;
+    reconnecting = true;
+    try {
+      const cfg = savedCfg;
+      if (cfg === null) return;
+      for (let attempt = 1; attempt <= reconnectPolicy.maxAttempts; attempt++) {
+        if (manualDisconnect) return;
+        const delay = backoffDelay(reconnectPolicy, attempt, rng);
+        log.info("mc.reconnect_wait", { attempt, delayMs: delay });
+        await sleeper(delay);
+        if (manualDisconnect) return;
+        const r = await connectOnce(cfg);
+        if (r.ok) {
+          log.info("mc.reconnect_ok", { attempt });
+          return;
+        }
+        log.warn("mc.reconnect_fail", { attempt, error: r.error.message });
+      }
+      log.error("mc.reconnect_giveup", { attempts: reconnectPolicy.maxAttempts });
+    } finally {
+      reconnecting = false;
+    }
+  };
+
+  const wireBot = (b: Bot): void => {
+    b.on("chat", (username, message) => {
+      if (username === b.username) return;
+      const ts = clock.now();
+      emitEvent({ kind: "chat", username, text: message, ts });
+      for (const cb of [...chatCbs]) safeCb(() => cb({ username, text: message, ts }), "onMessage");
+    });
+    b.on("health", () => {
+      emitEvent({ kind: "health", health: b.health, food: b.food, ts: clock.now() });
+    });
+    b.on("death", () => {
+      const pos = b.entity?.position;
+      emitEvent({
+        kind: "death",
+        ts: clock.now(),
+        ...(pos != null ? { deathPosition: { x: pos.x, y: pos.y, z: pos.z } } : {}),
+      });
+    });
+    b.on("respawn", () => emitEvent({ kind: "respawn", ts: clock.now() }));
+    b.on("kicked", (reason) => {
+      status = "kicked";
+      for (const cb of [...kickedCbs]) safeCb(() => cb(reason), "onKicked");
+      emitEvent({ kind: "kicked", reason, ts: clock.now() });
+    });
+    b.on("end", (reason) => handleEnd(reason));
+    b.on("error", (e) => {
+      const de = toDomainError(e, "mc-runtime");
+      log.warn("mc.bot_error", { error: de.message });
+      for (const cb of [...errorCbs]) safeCb(() => cb(de), "onError");
+    });
+    b.on("playerCollect", (collector, collected) => {
+      if (collector.id !== b.entity?.id) return;
+      const dropped = collected.getDroppedItem(); // [M0-VERIFY] 掉落物实体解析
+      if (dropped != null) {
+        emitEvent({ kind: "itemPickup", item: toItemStack(dropped), ts: clock.now() });
+      }
+    });
+    b.on("messagestr", (message, position) => {
+      if (position === "system" || position === "game_info") {
+        emitEvent({ kind: "serverMessage", text: message, ts: clock.now() });
+      }
+    });
+  };
+
+  const onBotReady = (b: Bot): void => {
+    status = "connected";
+    pathfinderLoaded = false;
+    try {
+      b.loadPlugin(pathfinderPlugin);
+      b.pathfinder.setMovements(new Movements(b));
+      // docs/10.3.1 计算预算：字段名经 pathfinder index.js 实读核对
+      b.pathfinder.thinkTimeout = PATHFINDER_THINK_TIMEOUT_MS;
+      b.pathfinder.tickTimeout = PATHFINDER_TICK_TIMEOUT_MS;
+      pathfinderLoaded = true;
+    } catch (e) {
+      log.error("mc.pathfinder_load_failed", { error: String(e) });
+    }
+    wireBot(b);
+    startStateTimer();
+    for (const cb of [...connectedCbs]) safeCb(cb, "onConnected");
+    emitEvent({ kind: "connected", ts: clock.now() });
+  };
+
+  const connectOnce = (cfg: McServerConfig): Promise<Result<void, DomainError>> =>
+    new Promise((resolve) => {
+      status = "connecting";
+      const botOpts: BotOptions = {
+        host: cfg.host,
+        port: cfg.port,
+        username: cfg.username,
+        auth: cfg.auth,
+        version: cfg.version,
+        hideErrors: true, // 错误经我们的 error 事件归一化，不让 mineflayer 裸打印
+        ...(cfg.profilesFolder !== undefined ? { profilesFolder: cfg.profilesFolder } : {}),
+      };
+      let b: Bot;
+      try {
+        b = createBot(botOpts);
+      } catch (e) {
+        status = "disconnected";
+        resolve(err(toDomainError(e, "mc-connect")));
+        return;
+      }
+      bot = b;
+      let settled = false;
+      const settle = (r: Result<void, DomainError>): void => {
+        if (settled) return;
+        settled = true;
+        resolve(r);
+      };
+      b.once("spawn", () => {
+        onBotReady(b);
+        settle(ok(undefined));
+      });
+      b.once("error", (e) => {
+        if (!settled) {
+          status = "disconnected";
+          settle(err(toDomainError(e, "mc-connect")));
+        }
+      });
+      b.once("kicked", (reason) => {
+        if (!settled) {
+          status = "kicked";
+          settle(err(domainError("mc-kicked", reason, { retryable: true })));
+        }
+      });
+      b.once("end", (reason) => {
+        if (!settled) {
+          status = "disconnected";
+          settle(err(domainError("mc-connect-end", reason, { retryable: true })));
+        }
+      });
+    });
+
+  // —— 动作管线 ——
+
+  const raceAbort = <T,>(p: Promise<T>, signal: AbortSignal): Promise<T> => {
+    if (signal.aborted) return Promise.reject(new CancelledError("aborted"));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(new CancelledError("aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      p.then(
+        (v) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        (e: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(e instanceof Error ? e : new Error(String(e)));
+        },
+      );
+    });
+  };
+
+  const safeStopAll = (): Promise<void> => {
+    const b = bot;
+    if (b == null) return Promise.resolve();
+    try {
+      if (pathfinderLoaded) {
+        b.pathfinder.setGoal(null);
+        b.pathfinder.stop();
+      }
+      b.stopDigging();
+      b.clearControlStates();
+      b.deactivateItem();
+    } catch (e) {
+      log.warn("mc.stop_all_error", { error: String(e) });
+    }
+    return Promise.resolve();
+  };
+
+  const runAct = async (
+    label: string,
+    o: ActOpts | undefined,
+    defaultTimeout: number,
+    work: (b: Bot, signal: AbortSignal) => Promise<void>,
+  ): Promise<ActResult> => {
+    const b = bot;
+    if (b == null || status !== "connected") return err(notConnected());
+    const timeoutMs = o?.timeoutMs ?? defaultTimeout;
+    try {
+      await withTimeout(
+        async (timeoutSignal) => {
+          const signal =
+            o?.signal !== undefined ? AbortSignal.any([timeoutSignal, o.signal]) : timeoutSignal;
+          await raceAbort(work(b, signal), signal);
+        },
+        timeoutMs,
+        label,
+      );
+      return ok({});
+    } catch (e) {
+      const failure = normalizeActError(e);
+      if (
+        failure.reason.kind === "timeout" ||
+        (failure.reason.kind === "unknown" && failure.reason.detail === "aborted")
+      ) {
+        // 尽力撤销在途控制；服务器端已发生的副作用无法谎称回滚（docs/10.3）
+        await safeStopAll();
+      }
+      log.debug("mc.act_failed", { label, reason: failure.reason.kind });
+      return err(failure);
+    }
+  };
+
+  const findItem = (b: Bot, name: string): MfItem => {
+    const it = b.inventory.items().find((i) => i.name === name);
+    if (it === undefined) throw new ActError(precondition(name));
+    return it;
+  };
+
+  const buildGoal = (b: Bot, goal: NavGoal): goals.Goal => {
+    if (goal.kind === "pos") {
+      return new goals.GoalNear(goal.pos.x, goal.pos.y, goal.pos.z, goal.range ?? 1);
+    }
+    if (goal.kind === "follow") {
+      const ent = b.entities[goal.entityId];
+      if (ent == null) throw new ActError(precondition(`entity:${goal.entityId}`));
+      return new goals.GoalFollow(ent, goal.range ?? 2);
+    }
+    // flee：GoalInvert(GoalNear(from, distance)) —— 离开 from 至少 distance
+    return new goals.GoalInvert(new goals.GoalNear(goal.from.x, goal.from.y, goal.from.z, goal.distance));
+  };
+
+  const DEST_MAP: Record<EquipDest, "hand" | "head" | "torso" | "legs" | "feet" | "off-hand"> = {
+    hand: "hand",
+    "off-hand": "off-hand",
+    head: "head",
+    chest: "torso",
+    legs: "legs",
+    feet: "feet",
+  };
+
+  const requireBlockAt = (b: Bot, pos: Vec3, label: string): MfBlock => {
+    const block = b.blockAt(toMf(pos));
+    if (block == null) throw new ActError(precondition(`${label}@${fmtVec(pos)}`));
+    return block;
+  };
+
+  const act: McAdapter["act"] = {
+    moveTo: (goal, o) =>
+      runAct("moveTo", o, moveTimeoutMs, async (b) => {
+        const g = buildGoal(b, goal);
+        await b.pathfinder.goto(g);
+      }),
+
+    dig: (pos, o) =>
+      runAct("dig", o, 30_000, async (b) => {
+        const block = requireBlockAt(b, pos, "block");
+        if (!b.canDigBlock(block)) throw new ActError(blockedFailure(`cannot dig ${block.name}`));
+        await b.dig(block);
+      }),
+
+    placeBlock: (refPos, face, itemName, o) =>
+      runAct("placeBlock", o, defaultActTimeoutMs, async (b) => {
+        const ref = requireBlockAt(b, refPos, "block");
+        const item = findItem(b, itemName);
+        await b.equip(item, "hand");
+        await b.placeBlock(ref, toMf(face));
+      }),
+
+    attack: (entityId, o) =>
+      runAct("attack", o, defaultActTimeoutMs, (b) => {
+        const ent = b.entities[entityId];
+        if (ent == null) throw new ActError(precondition(`entity:${entityId}`));
+        b.attack(ent);
+        return Promise.resolve();
+      }),
+
+    useItem: (o) =>
+      runAct("useItem", o, defaultActTimeoutMs, (b) => {
+        b.activateItem(o?.hand === "off-hand");
+        return Promise.resolve();
+      }),
+
+    consume: (itemName, o) =>
+      runAct("consume", o, defaultActTimeoutMs, async (b) => {
+        if (b.heldItem?.name !== itemName) {
+          const item = findItem(b, itemName);
+          await b.equip(item, "hand");
+        }
+        await b.consume();
+      }),
+
+    equip: (itemName, dest, o) =>
+      runAct("equip", o, defaultActTimeoutMs, async (b) => {
+        const item = findItem(b, itemName);
+        await b.equip(item, DEST_MAP[dest]);
+      }),
+
+    craft: (itemName, count, o) =>
+      runAct("craft", o, 30_000, async (b) => {
+        const itemInfo = b.registry.itemsByName[itemName];
+        if (itemInfo === undefined) throw new ActError(precondition(`item:${itemName}`));
+        let table: MfBlock | null = null;
+        if (o?.craftingTable !== undefined) {
+          table = requireBlockAt(b, o.craftingTable, "crafting_table");
+        }
+        const recipe = b.recipesFor(itemInfo.id, null, 1, table)[0];
+        if (recipe === undefined) throw new ActError(precondition(`recipe:${itemName}`));
+        await b.craft(recipe, count, table ?? undefined);
+      }),
+
+    smelt: (inputItem, count, furnacePos, fuelItem, o) =>
+      runAct("smelt", o, count * 15_000 + 15_000, async (b, signal) => {
+        const inputInfo = b.registry.itemsByName[inputItem];
+        if (inputInfo === undefined) throw new ActError(precondition(`item:${inputItem}`));
+        const fuelInfo = b.registry.itemsByName[fuelItem];
+        if (fuelInfo === undefined) throw new ActError(precondition(`item:${fuelItem}`));
+        const furnaceBlock = requireBlockAt(b, furnacePos, "furnace");
+        if (!furnaceBlock.name.includes("furnace")) {
+          throw new ActError(precondition(`furnace@${fmtVec(furnacePos)}`));
+        }
+        const furnace = await b.openFurnace(furnaceBlock);
+        try {
+          const fuelCount = Math.max(1, Math.ceil(count / 8)); // 煤类 1 个 ≈ 8 次熔炼 [M0-VERIFY]
+          await furnace.putFuel(fuelInfo.id, null, fuelCount);
+          await furnace.putInput(inputInfo.id, null, count);
+          let taken = 0;
+          while (taken < count) {
+            if (signal.aborted) throw new CancelledError("smelt aborted");
+            await b.waitForTicks(20); // 每秒轮询产出 [M0-VERIFY] furnace update 事件驱动更优
+            const out: MfItem | null = furnace.outputItem();
+            if (out != null && out.count > 0) {
+              await furnace.takeOutput();
+              taken += out.count;
+            }
+          }
+        } finally {
+          furnace.close();
+        }
+      }),
+
+    openContainer: async (pos, o): Promise<Result<ContainerHandle, ActFailure>> => {
+      const b = bot;
+      if (b == null || status !== "connected") return err(notConnected());
+      const timeoutMs = o?.timeoutMs ?? defaultActTimeoutMs;
+      try {
+        const handle = await withTimeout(
+          async () => {
+            const block = requireBlockAt(b, pos, "container");
+            const win = await b.openContainer(block);
+            return makeContainerHandle(b, win);
+          },
+          timeoutMs,
+          "openContainer",
+        );
+        return ok(handle);
+      } catch (e) {
+        return err(normalizeActError(e));
+      }
+    },
+
+    dropItem: (itemName, count, o) =>
+      runAct("dropItem", o, defaultActTimeoutMs, async (b) => {
+        const item = findItem(b, itemName);
+        if (count === undefined) await b.tossStack(item);
+        else await b.toss(item.type, null, count);
+      }),
+
+    sleep: (bedPos, o) =>
+      runAct("sleep", o, defaultActTimeoutMs, async (b) => {
+        const block = requireBlockAt(b, bedPos, "bed");
+        if (!b.isABed(block)) throw new ActError(precondition(`bed@${fmtVec(bedPos)}`));
+        await b.sleep(block);
+      }),
+
+    wake: (o) =>
+      runAct("wake", o, defaultActTimeoutMs, async (b) => {
+        await b.wake();
+      }),
+
+    lookAt: (pos, o) =>
+      runAct("lookAt", o, defaultActTimeoutMs, async (b) => {
+        await b.lookAt(toMf(pos));
+      }),
+
+    activateBlock: (pos, o) =>
+      runAct("activateBlock", o, defaultActTimeoutMs, async (b) => {
+        const block = requireBlockAt(b, pos, "block");
+        await b.activateBlock(block);
+      }),
+
+    stopAll: () => safeStopAll(),
+  };
+
+  const makeContainerHandle = (b: Bot, win: MfContainer): ContainerHandle => ({
+    list: () => win.containerItems().map(toItemStack),
+    deposit: async (itemName, count): Promise<ActResult> => {
+      const info = b.registry.itemsByName[itemName];
+      if (info === undefined) return err(precondition(`item:${itemName}`));
+      try {
+        await win.deposit(info.id, null, count);
+        return ok({});
+      } catch (e) {
+        return err(normalizeActError(e));
+      }
+    },
+    withdraw: async (itemName, count): Promise<ActResult> => {
+      const info = b.registry.itemsByName[itemName];
+      if (info === undefined) return err(precondition(`item:${itemName}`));
+      try {
+        await win.withdraw(info.id, null, count);
+        return ok({});
+      } catch (e) {
+        return err(normalizeActError(e));
+      }
+    },
+    close: () => {
+      win.close();
+      return Promise.resolve();
+    },
+  });
+
+  // —— IWorldSource ——
+
+  const view: WorldSourceView = {
+    self: () => {
+      const b = bot;
+      return b != null && status === "connected" ? sampleSelf(b) : null;
+    },
+    inventory: () => {
+      const b = bot;
+      return b != null && status === "connected" ? sampleInventory(b) : null;
+    },
+    env: () => {
+      const b = bot;
+      return b != null && status === "connected" ? sampleEnv(b) : null;
+    },
+    entities: () => {
+      const b = bot;
+      return b != null && status === "connected" ? sampleEntities(b) : [];
+    },
+    blockAt: (pos) => {
+      const b = bot;
+      if (b == null) return null;
+      const block = b.blockAt(toMf(pos));
+      return block != null
+        ? { name: block.name, position: { x: block.position.x, y: block.position.y, z: block.position.z } }
+        : null;
+    },
+    findBlocks: (names, o) => {
+      const b = bot;
+      if (b == null) return [];
+      const ids: number[] = [];
+      for (const n of names) {
+        const info = b.registry.blocksByName[n];
+        if (info !== undefined) ids.push(info.id);
+      }
+      if (ids.length === 0) return [];
+      const positions = b.findBlocks({ matching: ids, maxDistance: o.maxDist, count: o.count });
+      const out: BlockObs[] = [];
+      for (const p of positions) {
+        const block = b.blockAt(p);
+        if (block != null) out.push({ name: block.name, position: { x: p.x, y: p.y, z: p.z } });
+      }
+      return out;
+    },
+    // blockAt 为 null ⇔ 区块未加载：诚实代理，不猜测
+    isChunkLoaded: (pos) => {
+      const b = bot;
+      return b != null && b.blockAt(toMf(pos)) !== null;
+    },
+    // 10.3.1：预算内同步探测；getPathTo 内部受 tickTimeout/timeout 限制，
+    // 超预算返回 status='timeout' → 'unknown'。[M0-VERIFY] 预算达标情况需真机校准
+    pathProbe: (to, budgetMs) => {
+      const b = bot;
+      if (b == null || !pathfinderLoaded || status !== "connected") {
+        return Promise.resolve("unknown" as const);
+      }
+      try {
+        const goal = new goals.GoalNear(to.x, to.y, to.z, 1);
+        const result = b.pathfinder.getPathTo(b.pathfinder.movements, goal, budgetMs);
+        if (result.status === "success") return Promise.resolve("reachable" as const);
+        if (result.status === "noPath") return Promise.resolve("unreachable" as const);
+        return Promise.resolve("unknown" as const);
+      } catch (e) {
+        log.warn("mc.path_probe_error", { error: String(e) });
+        return Promise.resolve("unknown" as const);
+      }
+    },
+  };
+
+  const world: McAdapter["world"] = {
+    onState: (cb): Unsub => {
+      stateCbs.add(cb);
+      return () => stateCbs.delete(cb);
+    },
+    onEvent: (cb): Unsub => {
+      eventCbs.add(cb);
+      return () => eventCbs.delete(cb);
+    },
+    view: () => view,
+  };
+
+  // —— IChatIO ——
+
+  const sendChat = (text: string): Promise<Result<{ echoed?: string }, ActFailure>> => {
+    const b = bot;
+    if (b == null || status !== "connected") return Promise.resolve(err(notConnected()));
+    try {
+      b.chat(text);
+      return Promise.resolve(ok({}));
+    } catch (e) {
+      return Promise.resolve(err(normalizeActError(e)));
+    }
+  };
+
+  const chat: McAdapter["chat"] = {
+    say: (text) => sendChat(text),
+    command: (text) => sendChat(text),
+    onMessage: (cb): Unsub => {
+      chatCbs.add(cb);
+      return () => chatCbs.delete(cb);
+    },
+  };
+
+  // —— ILifecycle ——
+
+  const lifecycle: McAdapter["lifecycle"] = {
+    connect: (cfg) => {
+      if (status === "connected" || status === "connecting") {
+        return Promise.resolve(err(domainError("mc-already-connected", `status=${status}`)));
+      }
+      savedCfg = cfg;
+      manualDisconnect = false;
+      return connectOnce(cfg);
+    },
+    disconnect: () => {
+      manualDisconnect = true;
+      stopStateTimer();
+      const b = bot;
+      if (b != null) b.quit();
+      status = "disconnected";
+      return Promise.resolve();
+    },
+    status: () => status,
+    onConnected: (cb): Unsub => {
+      connectedCbs.add(cb);
+      return () => connectedCbs.delete(cb);
+    },
+    onKicked: (cb): Unsub => {
+      kickedCbs.add(cb);
+      return () => kickedCbs.delete(cb);
+    },
+    onEnd: (cb): Unsub => {
+      endCbs.add(cb);
+      return () => endCbs.delete(cb);
+    },
+    onError: (cb): Unsub => {
+      errorCbs.add(cb);
+      return () => errorCbs.delete(cb);
+    },
+  };
+
+  // —— ICapabilities ——
+
+  const caps: McAdapter["caps"] = {
+    has: (feature) => {
+      switch (feature) {
+        case "pathfinder":
+          return pathfinderLoaded;
+        case "offhand":
+          return true; // MC 1.9+ 恒有副手；目标版本锁 1.21.1
+        case "recipe-book":
+          return true; // bot.recipesFor/craft 可用
+        case "villager-trade":
+          return false; // IActuator 未暴露交易原语，诚实报不可用
+      }
+    },
+    mcVersion: () => bot?.version ?? TARGET_MC_VERSION,
+    libVersions: () => ({ ...supportMatrix.observed }),
+  };
+
+  return { world, act, chat, lifecycle, caps };
 }

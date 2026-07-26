@@ -4,5 +4,11 @@
  * @doc docs/10-library-adaptation.md
  */
 export * from "./contracts";
-export { createMineflayerAdapter } from "./mineflayer-adapter";
-export { createFakeAdapter } from "./fake-adapter";
+export { createMineflayerAdapter, type MineflayerAdapterOpts } from "./mineflayer-adapter";
+export {
+  createFakeAdapter,
+  type FakeAdapterHandleEx,
+  type FakeAdapterOpts,
+  type FakeCtlEx,
+  type FakeRecipe,
+} from "./fake-adapter";

@@ -4,5 +4,5 @@
  * @doc docs/05-skills-actions.md
  */
 export * from "./contracts";
-export { createSkillRegistry, createSkillEngine } from "./engine";
-export { registerBuiltinSkills } from "./builtin";
+export { createSkillRegistry, createSkillEngine, toRegistrable } from "./engine";
+export { registerBuiltinSkills, BUILTIN_SKILL_NAMES, LOG_NAMES } from "./builtin";

@@ -1,0 +1,278 @@
+/**
+ * 感知聚合器（docs/04 · 4.3 [必须]）：把状态批 diff 与低频事件升维成语义事件。
+ * 规则：阈值化（health drop）/ 状态沿（critical/hunger/lava/inventory.full/phase 跃迁）/
+ * 空间进出（hostileNear/leftArea，按实体 id 去抖）/ 窗口合并（itemGained 500ms）/
+ * 背压（每秒超 maxEventsPerSec 的超出部分按类型合并为 perception.summary，下一秒窗口开头发出）。
+ * 说明：
+ * - arrived / path.blocked 事件类型保留但本层不产生（导航意图归技能层）；
+ * - reflex 优先级事件（criticalDrop/lava/drowning）不受背压抑制（安全兜底）；
+ * - danger.drowning 任务未标注 edge，这里按 edge 实现（air 回到 ≥60 后重新武装），避免持续态刷屏。
+ */
+import type {
+  Clock,
+  DayPhase,
+  EventPayloads,
+  EventType,
+  IEventBus,
+  ILogger,
+  ItemStack,
+  NormalizedMcEvent,
+  WorldStateBatch,
+} from "@voxmind/core";
+import { DEFAULT_EVENT_PRIORITY } from "@voxmind/core";
+import type { PerceptionTuning } from "./contracts";
+
+const SOURCE = "perception";
+const PICKUP_WINDOW_MS = 500;
+const RATE_WINDOW_MS = 1_000;
+const DROWNING_AIR_THRESHOLD = 60;
+
+export interface ResolvedTuning {
+  hostileNearRadius: number;
+  /** 离开判定半径 = hostileNearRadius × 1.25。 */
+  hostileLeaveRadius: number;
+  healthDropThreshold: number;
+  criticalHealth: number;
+  lowFood: number;
+  maxEventsPerSec: number;
+}
+
+export function resolveTuning(t?: PerceptionTuning): ResolvedTuning {
+  const hostileNearRadius = t?.hostileNearRadius ?? 16;
+  return {
+    hostileNearRadius,
+    hostileLeaveRadius: hostileNearRadius * 1.25,
+    healthDropThreshold: t?.healthDropThreshold ?? 2,
+    criticalHealth: t?.criticalHealth ?? 6,
+    lowFood: t?.lowFood ?? 6,
+    maxEventsPerSec: t?.maxEventsPerSec ?? 10,
+  };
+}
+
+export interface Aggregator {
+  onBatch(batch: WorldStateBatch): void;
+  onEvent(e: NormalizedMcEvent): void;
+  /** 死亡/换维度后调用：清敌对去抖集合（实体已重置，允许重新播报）。 */
+  resetHostiles(): void;
+  /** 停机冲刷：立即发出在途的 itemGained 与 summary。 */
+  flush(): void;
+}
+
+export function createAggregator(deps: {
+  bus: IEventBus;
+  clock: Clock;
+  logger: ILogger;
+  owners: string[];
+  tuning?: PerceptionTuning;
+}): Aggregator {
+  const { bus, clock, logger } = deps;
+  const tun = resolveTuning(deps.tuning);
+  const ownersLower = deps.owners.map((o) => o.toLowerCase());
+
+  // ── 沿触发/去抖状态 ──────────────────────────────
+  let lastHealth: number | undefined;
+  let lastPhase: DayPhase | undefined;
+  let criticalArmed = true;
+  let hungerArmed = true;
+  let drowningArmed = true;
+  let lavaArmed = true;
+  let invFullArmed = true;
+  const hostileActive = new Map<number, { kind: string }>();
+
+  // ── itemGained 合并窗口 ──────────────────────────
+  let pickupBuf: ItemStack[] = [];
+  let pickupStart: number | undefined;
+
+  // ── 背压窗口 ─────────────────────────────────────
+  let winStart = clock.now();
+  let winCount = 0;
+  const suppressed = new Map<string, number>(); // label -> 次数
+  let suppressedTotal = 0;
+
+  const emitSummary = (): void => {
+    if (suppressed.size === 0) return;
+    const text = [...suppressed.entries()].map(([label, n]) => `${label}×${n}`).join("；");
+    const count = suppressedTotal;
+    suppressed.clear();
+    suppressedTotal = 0;
+    logger.debug("perception.summary_emitted", { count });
+    bus.publish(SOURCE, "perception.summary", { text, count });
+  };
+
+  /** 语义事件出口：统一背压闸门。 */
+  const publish = <K extends EventType>(type: K, payload: EventPayloads[K], label: string): void => {
+    winCount += 1;
+    const reflex = DEFAULT_EVENT_PRIORITY[type] === "reflex";
+    if (!reflex && winCount > tun.maxEventsPerSec) {
+      suppressed.set(label, (suppressed.get(label) ?? 0) + 1);
+      suppressedTotal += 1;
+      return;
+    }
+    bus.publish(SOURCE, type, payload);
+  };
+
+  const flushPickups = (): void => {
+    if (pickupBuf.length === 0) return;
+    const merged: ItemStack[] = [];
+    for (const it of pickupBuf) {
+      const ex = merged.find((m) => m.name === it.name);
+      if (ex !== undefined) ex.count += it.count;
+      else merged.push({ name: it.name, count: it.count });
+    }
+    pickupBuf = [];
+    pickupStart = undefined;
+    publish("perception.inventory.itemGained", { items: merged }, "获得物品");
+  };
+
+  /** 每个输入激励（批/事件）先推进窗口：跨秒则清计数并把上窗积压 summary 发出。 */
+  const pump = (): void => {
+    const now = clock.now();
+    if (now - winStart >= RATE_WINDOW_MS) {
+      const steps = Math.floor((now - winStart) / RATE_WINDOW_MS);
+      winStart += steps * RATE_WINDOW_MS;
+      winCount = 0;
+      emitSummary();
+    }
+    if (pickupStart !== undefined && now - pickupStart >= PICKUP_WINDOW_MS) flushPickups();
+  };
+
+  return {
+    onBatch: (batch) => {
+      pump();
+      if (batch.self !== undefined) {
+        const s = batch.self;
+        // 阈值化：与上批比较的降幅
+        if (lastHealth !== undefined && lastHealth - s.health >= tun.healthDropThreshold) {
+          publish("perception.health.drop", { from: lastHealth, to: s.health }, "生命骤降");
+        }
+        lastHealth = s.health;
+        // 沿触发：危急生命（低于阈值只发一次，回升后重新武装）
+        if (s.health <= tun.criticalHealth) {
+          if (criticalArmed) {
+            criticalArmed = false;
+            publish("perception.health.criticalDrop", { health: s.health }, "生命危急");
+          }
+        } else criticalArmed = true;
+        // 沿触发：饥饿
+        if (s.food <= tun.lowFood) {
+          if (hungerArmed) {
+            hungerArmed = false;
+            publish("perception.hunger.low", { food: s.food }, "饥饿告急");
+          }
+        } else hungerArmed = true;
+        // 沿触发：溺水
+        if (s.air < DROWNING_AIR_THRESHOLD) {
+          if (drowningArmed) {
+            drowningArmed = false;
+            publish("perception.danger.drowning", { air: s.air }, "溺水风险");
+          }
+        } else drowningArmed = true;
+        // 沿触发：岩浆
+        if (s.inLava) {
+          if (lavaArmed) {
+            lavaArmed = false;
+            publish("perception.danger.lava", { position: { ...s.position } }, "岩浆危险");
+          }
+        } else lavaArmed = true;
+      }
+
+      if (batch.env !== undefined) {
+        const phase = batch.env.phase;
+        if (lastPhase !== undefined && phase !== lastPhase) {
+          if (phase === "night") publish("perception.time.nightFalling", {}, "入夜");
+          else if (phase === "dawn") publish("perception.time.dawn", {}, "黎明");
+        }
+        lastPhase = phase;
+      }
+
+      if (batch.inventory !== undefined) {
+        if (batch.inventory.freeSlots === 0) {
+          if (invFullArmed) {
+            invFullArmed = false;
+            publish("perception.inventory.full", {}, "背包已满");
+          }
+        } else invFullArmed = true;
+      }
+
+      if (batch.entities !== undefined) {
+        const present = new Map(batch.entities.map((e) => [e.id, e]));
+        // 进入：每实体 id 只播报一次
+        for (const e of batch.entities) {
+          if (e.category !== "hostile") continue;
+          if (e.distance > tun.hostileNearRadius) continue;
+          if (hostileActive.has(e.id)) continue;
+          hostileActive.set(e.id, { kind: e.kind });
+          publish(
+            "perception.mob.hostileNear",
+            { entity: { ...e, position: { ...e.position } } },
+            `敌对出现(${e.kind})`,
+          );
+        }
+        // 离开：超出 1.25 倍半径或消失
+        for (const [id, info] of [...hostileActive]) {
+          const cur = present.get(id);
+          if (cur !== undefined && cur.distance <= tun.hostileLeaveRadius) continue;
+          hostileActive.delete(id);
+          publish("perception.mob.leftArea", { entityId: id, kind: info.kind }, `敌对离开(${info.kind})`);
+        }
+      }
+    },
+
+    onEvent: (e) => {
+      pump();
+      switch (e.kind) {
+        case "chat": {
+          const isOwner = ownersLower.includes(e.username.toLowerCase());
+          publish(
+            "perception.chat.message",
+            { username: e.username, text: e.text, isOwner },
+            `聊天(${e.username})`,
+          );
+          break;
+        }
+        case "death":
+          publish(
+            "perception.player.died",
+            {
+              ...(e.deathPosition !== undefined ? { deathPosition: { ...e.deathPosition } } : {}),
+              ...(e.message !== undefined ? { message: e.message } : {}),
+            },
+            "死亡",
+          );
+          break;
+        case "respawn":
+          publish("perception.player.respawned", {}, "重生");
+          break;
+        case "kicked":
+          publish("perception.connection.lost", { reason: e.reason }, "连接丢失");
+          break;
+        case "disconnected":
+          publish(
+            "perception.connection.lost",
+            e.reason !== undefined ? { reason: e.reason } : {},
+            "连接丢失",
+          );
+          break;
+        case "connected":
+          publish("perception.connection.restored", {}, "连接恢复");
+          break;
+        case "itemPickup":
+          if (pickupStart === undefined) pickupStart = clock.now();
+          pickupBuf.push({ name: e.item.name, count: e.item.count });
+          break;
+        default:
+          // health/entityHurt/serverMessage：本层不映射（health 走状态批 diff，避免双发）
+          break;
+      }
+    },
+
+    resetHostiles: () => {
+      hostileActive.clear();
+    },
+
+    flush: () => {
+      flushPickups();
+      emitSummary();
+    },
+  };
+}
