@@ -11,6 +11,15 @@ importers:
       '@types/node':
         specifier: 24.10.9
         version: 24.10.9
+      '@voxmind/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@voxmind/persistence':
+        specifier: workspace:*
+        version: link:packages/persistence
+      '@voxmind/protocol':
+        specifier: workspace:*
+        version: link:packages/protocol
       dependency-cruiser:
         specifier: 18.1.0
         version: 18.1.0

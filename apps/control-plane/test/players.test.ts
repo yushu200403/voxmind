@@ -11,7 +11,6 @@ import {
   parseEnvelope,
   type Envelope,
 } from "@voxmind/protocol";
-import type { PlayerRow } from "@voxmind/persistence";
 import {
   TEST_DATA_DIR,
   createPlayer,

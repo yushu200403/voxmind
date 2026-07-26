@@ -31,7 +31,9 @@ export function seededRng(seed: number): Rng {
 
 /** 平台边界随机源（crypto 支撑）。 */
 export function systemRng(): Rng {
-  const next = (): number => randomInt(0, 2 ** 48) / 2 ** 48;
+  // randomInt 要求 max-min <= 2^48-1（真机 F-09 曾暴露 2**48 越界崩溃）
+  const RAND_MAX = 2 ** 48 - 1;
+  const next = (): number => randomInt(0, RAND_MAX) / RAND_MAX;
   return {
     next,
     int: (maxExclusive) => (maxExclusive <= 0 ? 0 : randomInt(0, maxExclusive)),

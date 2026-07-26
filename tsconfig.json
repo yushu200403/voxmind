@@ -13,6 +13,7 @@
     "apps/player-runtime/src/**/*.ts",
     "apps/player-runtime/test/**/*.ts",
     "scripts/*/src/**/*.ts",
+    "scripts/*/test/**/*.ts",
     "test/**/*.ts"
   ]
 }

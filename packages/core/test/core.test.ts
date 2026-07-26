@@ -145,6 +145,17 @@ describe("EventBus", () => {
     expect(n).toBe(1);
   });
 
+  it("systemRng produces values in [0,1) without throwing (regression: randomInt 2^48 越界)", async () => {
+    const { systemRng } = await import("@voxmind/core");
+    const rng = systemRng();
+    for (let i = 0; i < 200; i++) {
+      const v = rng.next();
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThan(1);
+    }
+    expect(rng.int(10)).toBeGreaterThanOrEqual(0);
+  });
+
   it("id generator is monotonic within same ms", () => {
     const clock = new ManualClock();
     const gen = createIdGenerator(clock, seededRng(2));

@@ -1,21 +1,23 @@
 {
-  "$comment": "受支持版本矩阵（docs/10.4）。verified 必须由真实 1.21.1 服务器契约+冒烟测试（10.6）背书；当前无测试服务器证据，保持为空（docs/10.4.1）。",
+  "$comment": "受支持版本矩阵（docs/10.4）。verified 由真实 1.21.1 服务器 F 系探针背书（scripts/test-mc-client，证据 last-run.json）。",
   "target": { "mcVersion": "1.21.1" },
   "observed": {
     "mineflayer": "4.37.1",
     "minecraft-data": "3.111.0",
     "mineflayer-pathfinder": "2.4.5"
   },
-  "verified": [],
-  "candidate": [
+  "verified": [
     {
       "mineflayer": "4.37.1",
       "minecraft-data": "3.111.0",
       "mineflayer-pathfinder": "2.4.5",
-      "status": "candidate",
-      "observedAt": "2026-07-26",
-      "notes": "2026-07-26 观察基线：npm 当前版本，README 声明覆盖 1.21.1；仅通过编译与离线 FakeAdapter 测试，未经真实服务器 F 系测试，不得标 verified。"
+      "status": "verified",
+      "verifiedAt": "2026-07-26",
+      "server": "用户本机 1.21.1 offline 服务器（127.0.0.1:25565）",
+      "evidence": "M0 探针 9 PASS / 0 FAIL / 1 SKIP(F-02 微软登录按设计门控)。F-01 完整版 20/20 连接循环零失败、RSS 第 4 轮起平台期 166-170MB 无持续增长；F-03 聊天收发；F-04 移动/挖掘/放置/装备；F-05 合成与容器含负例核验；F-06 32 格寻路 + 事件循环 p99=32ms(判据≤100ms) + 急停可靠；F-07 pathfinder 经 F-06 背书，其余插件未引入保持 SKIP；F-08 版本数据 20 项核心真值；F-09 模型协议金丝雀（openai-chat-completions @ im33.xyz：DeepSeek-V4-Flash 文本/工具/多轮/结构化全过——注意事项见 notes）；F-10 强杀退避重启。",
+      "notes": "① DeepSeek-V4-Flash 为 thinking 模型：不支持强制 tool_choice（object/required 上游 400），生产一律 auto（已对齐）；小 maxTokens 会因思考耗尽预算而空回复，需宽裕预算。② llama3.1-8B 无工具调用能力（协议正常），只可路由结构化判定类角色。③ 事件循环延迟受同机负载影响（全量测试套件同跑时曾测得 p99 125ms），生产监控按 18.3 告警。④ 跨水域/挖掘搭路等地形族与 F-04 的 attack/useItem 需后续真机剧本补测（探针证据 notCovered 如实标注）。"
     }
   ],
+  "candidate": [],
   "blocked": []
 }

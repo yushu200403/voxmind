@@ -3,7 +3,7 @@
  * @doc docs/06-memory-context.md#67-关键接口汇总
  */
 import type { Vec3 } from "@voxmind/core";
-import type { MemoryRow, MemorySource, MemoryType } from "@voxmind/persistence";
+import type { MemorySource, MemoryType } from "@voxmind/persistence";
 
 // ── 召回（6.3.3）──────────────────────────────────────
 export interface RecallQuery {

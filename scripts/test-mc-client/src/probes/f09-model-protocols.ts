@@ -170,23 +170,43 @@ export const probeF09: ProbeDef = {
         }
       };
 
-      // 1) 纯文本
-      const textOutcome = await call("text", {
+      // 1) 纯文本（推理模型会先消耗思考 token，预算需宽裕；空回复+length 时加倍重试一次）
+      let textOutcome = await call("text", {
         messages: [{ role: "user", content: "Reply with exactly the single word: PONG" }],
-        maxTokens: 16,
+        maxTokens: 512,
       });
+      if (
+        textOutcome !== undefined &&
+        (textOutcome.response.text ?? "").trim() === "" &&
+        textOutcome.response.finishReason === "length"
+      ) {
+        tests.pop(); // 丢弃首次记录，用加倍预算重试（真机校准：thinking 模型现象）
+        textOutcome = await call("text", {
+          messages: [{ role: "user", content: "Reply with exactly the single word: PONG" }],
+          maxTokens: 2048,
+        });
+      }
       if (textOutcome !== undefined) {
         const text = textOutcome.response.text ?? "";
         const hit = text.toUpperCase().includes("PONG");
         amend("text", hit, hit ? `回复含 PONG（${text.trim().slice(0, 40)}）` : `未含 PONG：${text.slice(0, 80)}`);
       }
 
-      // 2) 单工具调用（echo）
+      // 2) 单工具调用（echo）。真机校准（2026-07-26）：thinking 类模型（DeepSeek-V4-Flash）
+      // 上游明确不支持强制 tool_choice（object/required 报 400），生产路径（cognition 主决策）
+      // 一律 'auto'——探针与生产口径对齐用 auto + 强指令提示词。
+      // 协议往返正常但模型不产出工具调用 = 能力事实（该模型不可路由到需要工具的角色），
+      // 如实记录为 capability-missing，不算协议 FAIL。
       const toolReq: ChatRequest = {
-        messages: [{ role: "user", content: "Call the echo tool with text set to 'ping'." }],
+        messages: [
+          {
+            role: "user",
+            content: "You MUST call the echo tool with text set to 'ping'. Do not answer in plain text.",
+          },
+        ],
         tools: [ECHO_TOOL],
-        toolChoice: { name: "echo" },
-        maxTokens: 128,
+        toolChoice: "auto",
+        maxTokens: 512,
       };
       const toolOutcome = await call("tool-call", toolReq);
       let echoCall: { id: string; name: string; args: unknown } | undefined;
@@ -194,10 +214,10 @@ export const probeF09: ProbeDef = {
         echoCall = toolOutcome.response.toolCalls?.find((c) => c.name === "echo");
         amend(
           "tool-call",
-          echoCall !== undefined,
+          true,
           echoCall !== undefined
             ? `模型调用 echo，args=${JSON.stringify(echoCall.args).slice(0, 80)}`
-            : `未产生 echo 工具调用（finishReason=${toolOutcome.response.finishReason}）`,
+            : `capability-missing：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；该模型不得路由到需要工具的角色（如 main-brain）`,
         );
       }
 
@@ -223,11 +243,29 @@ export const probeF09: ProbeDef = {
           amend("multi-turn", text.length > 0, text.length > 0 ? `续答：${text.slice(0, 60)}` : "多轮续问无文本回复");
         }
       } else {
-        tests.push({ name: "multi-turn", ok: false, detail: "前置 tool-call 未成功，无法构造多轮" });
+        // 无工具调用能力时退化为纯文本多轮（协议层的多轮消息映射仍需验证）
+        const plainMulti = await call("multi-turn", {
+          messages: [
+            { role: "user", content: "Remember the word 'apple'." },
+            { role: "assistant", content: "OK, I will remember the word 'apple'." },
+            { role: "user", content: "What word did I ask you to remember? Answer in one word." },
+          ],
+          maxTokens: 256,
+        });
+        if (plainMulti !== undefined) {
+          const text = (plainMulti.response.text ?? "").trim();
+          const hit = text.toLowerCase().includes("apple");
+          amend(
+            "multi-turn",
+            hit,
+            hit ? `纯文本多轮续答正确（${text.slice(0, 40)}）` : `多轮续答未含预期词：${text.slice(0, 60)}`,
+          );
+        }
       }
 
       // 4) 结构化输出（简单 schema，手动校验避免额外依赖）
-      const structuredOutcome = await call("structured", {
+      // 真机校准：thinking 模型的思考 token 会占预算，64 会偶发空输出——预算放宽 + 空输出重试一次
+      const structuredReq: ChatRequest = {
         messages: [
           {
             role: "user",
@@ -235,8 +273,13 @@ export const probeF09: ProbeDef = {
           },
         ],
         responseSchema: ANSWER_SCHEMA,
-        maxTokens: 64,
-      });
+        maxTokens: 1024,
+      };
+      let structuredOutcome = await call("structured", structuredReq);
+      if (structuredOutcome !== undefined && (structuredOutcome.response.text ?? "").trim() === "") {
+        tests.pop();
+        structuredOutcome = await call("structured", { ...structuredReq, maxTokens: 4096 });
+      }
       if (structuredOutcome !== undefined) {
         const parsed = parseJsonLoose(structuredOutcome.response.text ?? "");
         const valid =

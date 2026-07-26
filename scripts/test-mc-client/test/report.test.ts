@@ -8,7 +8,6 @@ import {
   buildReport,
   buildSupportMatrixAdvice,
   renderTable,
-  summarize,
   writeReportJson,
 } from "../src/report";
 

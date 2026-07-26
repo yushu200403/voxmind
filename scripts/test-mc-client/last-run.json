@@ -1,19 +1,186 @@
 {
-  "ranAt": "2026-07-26T14:02:04.335Z",
-  "full": false,
+  "ranAt": "2026-07-26T14:52:22.866Z",
+  "full": true,
   "results": [
     {
       "id": "F-01",
-      "status": "FAIL",
+      "status": "PASS",
       "evidence": {
-        "uncaughtError": "SyntaxError: The requested module 'mineflayer-pathfinder' does not provide an export named 'goals'"
+        "cycles": 20,
+        "okCycles": 20,
+        "failures": [],
+        "rssStartMB": 83,
+        "rssEndMB": 170,
+        "rssGrowthMB": 87,
+        "perCycle": [
+          {
+            "cycle": 1,
+            "connectMs": 687,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 151
+          },
+          {
+            "cycle": 2,
+            "connectMs": 230,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 162
+          },
+          {
+            "cycle": 3,
+            "connectMs": 250,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 165
+          },
+          {
+            "cycle": 4,
+            "connectMs": 291,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 167
+          },
+          {
+            "cycle": 5,
+            "connectMs": 241,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 169
+          },
+          {
+            "cycle": 6,
+            "connectMs": 264,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 163
+          },
+          {
+            "cycle": 7,
+            "connectMs": 278,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 165
+          },
+          {
+            "cycle": 8,
+            "connectMs": 293,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 167
+          },
+          {
+            "cycle": 9,
+            "connectMs": 310,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 164
+          },
+          {
+            "cycle": 10,
+            "connectMs": 278,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 166
+          },
+          {
+            "cycle": 11,
+            "connectMs": 316,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 168
+          },
+          {
+            "cycle": 12,
+            "connectMs": 298,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 170
+          },
+          {
+            "cycle": 13,
+            "connectMs": 259,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 166
+          },
+          {
+            "cycle": 14,
+            "connectMs": 326,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 168
+          },
+          {
+            "cycle": 15,
+            "connectMs": 281,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 169
+          },
+          {
+            "cycle": 16,
+            "connectMs": 268,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 171
+          },
+          {
+            "cycle": 17,
+            "connectMs": 305,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 166
+          },
+          {
+            "cycle": 18,
+            "connectMs": 313,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 169
+          },
+          {
+            "cycle": 19,
+            "connectMs": 255,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 170
+          },
+          {
+            "cycle": 20,
+            "connectMs": 267,
+            "spawned": true,
+            "statusAfterConnect": "connected",
+            "statusAfterDisconnect": "disconnected",
+            "rssMB": 169
+          }
+        ]
       },
-      "durationMs": 150
+      "durationMs": 27027
     }
   ],
   "summary": {
-    "pass": 0,
-    "fail": 1,
+    "pass": 1,
+    "fail": 0,
     "skip": 0,
     "total": 1
   }

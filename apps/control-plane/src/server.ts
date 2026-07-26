@@ -44,14 +44,14 @@ export function createControlPlane(deps: ControlPlaneDeps): ControlPlaneHandle {
   const cfs = deps.fs ?? nodeFs;
 
   // hub 需要 orchestrator 提供 resync 快照，二者相互引用 → 先建 hub，用可变引用取快照
-  let orchestratorRef: Orchestrator | undefined;
+  const orchestratorRef: { current?: Orchestrator } = {};
   const hub = createWsHub({
     clock: deps.clock,
     logger,
     snapshotFor: (channel) => {
       const m = STATE_CHANNEL_RE.exec(channel);
-      if (m !== null && m[1] !== undefined && orchestratorRef !== undefined) {
-        return orchestratorRef.runtimeInfo(m[1]) ?? null;
+      if (m !== null && m[1] !== undefined && orchestratorRef.current !== undefined) {
+        return orchestratorRef.current.runtimeInfo(m[1]) ?? null;
       }
       return null;
     },
@@ -66,7 +66,7 @@ export function createControlPlane(deps: ControlPlaneDeps): ControlPlaneHandle {
     idGen: deps.idGen,
     logger,
   });
-  orchestratorRef = orchestrator;
+  orchestratorRef.current = orchestrator;
   deps.hostLink.onMessage((raw) => {
     orchestrator.handleHostMessage(raw);
   });

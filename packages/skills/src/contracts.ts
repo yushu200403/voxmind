@@ -9,7 +9,6 @@ import type {
   ILogger,
   ItemReq,
   Result,
-  Unsub,
 } from "@voxmind/core";
 import type { IActuator } from "@voxmind/mc-adapter";
 import type { IPerceptionQuery, LandmarkRef } from "@voxmind/perception";

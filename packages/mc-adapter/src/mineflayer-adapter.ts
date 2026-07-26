@@ -851,7 +851,8 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     },
     blockAt: (pos) => {
       const b = bot;
-      if (b == null) return null;
+      // 未完成握手的 bot 尚未注入完整插件方法（e2e 冒烟实测）：必须判连接状态
+      if (b == null || status !== "connected") return null;
       const block = b.blockAt(toMf(pos));
       return block != null
         ? { name: block.name, position: { x: block.position.x, y: block.position.y, z: block.position.z } }
@@ -859,7 +860,8 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     },
     findBlocks: (names, o) => {
       const b = bot;
-      if (b == null) return [];
+      // 断线/未握手时诚实返回空（否则 b.findBlocks 未注入会抛错，冒烟实测缺陷）
+      if (b == null || status !== "connected") return [];
       const ids: number[] = [];
       for (const n of names) {
         const info = b.registry.blocksByName[n];
@@ -877,7 +879,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     // blockAt 为 null ⇔ 区块未加载：诚实代理，不猜测
     isChunkLoaded: (pos) => {
       const b = bot;
-      return b != null && b.blockAt(toMf(pos)) !== null;
+      return b != null && status === "connected" && b.blockAt(toMf(pos)) !== null;
     },
     // 10.3.1：预算内同步探测；getPathTo 内部受 tickTimeout/timeout 限制，
     // 超预算返回 status='timeout' → 'unknown'。[M0-VERIFY] 预算达标情况需真机校准
