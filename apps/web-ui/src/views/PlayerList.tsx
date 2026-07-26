@@ -18,6 +18,7 @@ import {
 import { useToast } from "./Toast";
 import { CreatePlayerModal } from "./CreatePlayerModal";
 import { StatBar, StatusBadge } from "./widgets";
+import { HeroBanner } from "../three/lazy";
 
 interface Props {
   ws: WsClient;
@@ -108,6 +109,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
 
   return (
     <main className="page">
+      <HeroBanner />
       <div className="page-head">
         <h1>{t("players.title")}</h1>
         <button

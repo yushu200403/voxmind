@@ -91,6 +91,9 @@ export const zhCN = {
   "detail.chatPlaceholder": "以玩家身份和它说话…",
   "detail.chatSend": "发送聊天",
 
+  "three.title": "3D 实时视图",
+  "three.unavailable": "当前环境不支持 WebGL，3D 视图已停用（其余面板不受影响）。",
+
   "toast.fetchError": "请求失败：{{message}}",
   "toast.created": "玩家已创建",
   "toast.started": "已发送启动请求",

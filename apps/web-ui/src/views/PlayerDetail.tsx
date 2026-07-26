@@ -25,6 +25,7 @@ import {
 } from "../api";
 import { useToast } from "./Toast";
 import { StatBar, StatusBadge } from "./widgets";
+import { PlayerScene3DCard } from "../three/lazy";
 
 const MAX_TRACES = 200;
 const TOP_ITEMS = 10;
@@ -149,6 +150,8 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         <h1>{player?.name ?? playerId}</h1>
         {player !== null ? <StatusBadge status={player.status} /> : null}
       </div>
+
+      <PlayerScene3DCard key={playerId} playerId={playerId} player={player} stats={stats} />
 
       <ControlBar
         status={player?.status}

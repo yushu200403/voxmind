@@ -53,6 +53,8 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: "node_modules" },
+    // 构建产物不参与架构检查（打包分片间的循环是 code-splitting 正常形态）
+    exclude: { path: "(^|/)dist/" },
     tsPreCompilationDeps: true,
     tsConfig: { fileName: "tsconfig.json" },
   },

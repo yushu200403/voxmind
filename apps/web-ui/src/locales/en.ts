@@ -93,6 +93,9 @@ export const en: UiMessages = {
   "detail.chatPlaceholder": "Talk to it as a player…",
   "detail.chatSend": "Send Chat",
 
+  "three.title": "3D Live View",
+  "three.unavailable": "WebGL is unavailable here; the 3D view is disabled (other panels are unaffected).",
+
   "toast.fetchError": "Request failed: {{message}}",
   "toast.created": "Player created",
   "toast.started": "Start requested",

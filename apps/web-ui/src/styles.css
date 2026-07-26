@@ -660,6 +660,110 @@ select:focus {
   overflow-y: auto;
 }
 
+/* ── 3D 场景（详情页通栏卡片 / 列表页横幅）── */
+.scene3d-card {
+  position: relative;
+  height: 320px;
+  padding: 0;
+  overflow: hidden;
+  margin-bottom: 14px;
+  background: linear-gradient(180deg, var(--bg-inset), var(--bg-raised));
+}
+
+.scene3d-fallback {
+  height: auto;
+  padding: 14px;
+}
+
+.scene3d-host {
+  position: absolute;
+  inset: 0;
+}
+
+.scene3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transition: filter 0.5s ease;
+}
+
+.scene3d-label {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  font-size: 12px;
+  color: rgb(230 233 239 / 80%);
+  background: rgb(15 17 21 / 45%);
+  padding: 2px 10px;
+  border-radius: 999px;
+  pointer-events: none;
+  letter-spacing: 0.3px;
+  backdrop-filter: blur(4px);
+}
+
+/* 世界连接断开：去饱和 + 雪花噪点覆盖（重连自动恢复） */
+.scene3d-degraded .scene3d-canvas {
+  filter: grayscale(0.85) brightness(0.75);
+}
+
+.scene3d-noise {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+
+.scene3d-degraded .scene3d-noise {
+  opacity: 0.13;
+  animation: scene3d-static 0.4s steps(3) infinite;
+}
+
+@keyframes scene3d-static {
+  to {
+    background-position: 70px 45px;
+  }
+}
+
+/* 死亡瞬间：屏幕短暂暗角 */
+.scene3d-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 42%, rgb(110 0 0 / 60%) 100%);
+  animation: scene3d-vignette-fade 0.85s ease-out forwards;
+}
+
+@keyframes scene3d-vignette-fade {
+  0% {
+    opacity: 0;
+  }
+
+  12% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 列表页星野横幅（canvas 透明，渐变底与 --bg 色系衔接；空列表时作为 hero 区） */
+.hero3d {
+  position: relative;
+  height: 140px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin-bottom: 16px;
+  background:
+    radial-gradient(120% 170% at 18% 0%, #182342 0%, transparent 55%),
+    radial-gradient(110% 150% at 85% 100%, #131d33 0%, transparent 60%),
+    var(--bg-inset);
+}
+
 /* ── Toast ────────────────────────────── */
 .toast-host {
   position: fixed;

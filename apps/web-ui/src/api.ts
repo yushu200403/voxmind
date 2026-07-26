@@ -37,6 +37,8 @@ export interface PlayerSummary {
   health?: number;
   food?: number;
   position?: Vec3;
+  /** 朝向（弧度；后端暂未上报时缺省，3D 视图回退为移动方向推导）。 */
+  yaw?: number;
   dimension?: string;
   currentGoal?: string;
   currentSkill?: string;
@@ -50,6 +52,7 @@ export interface StateSummaryLite {
   health?: number;
   food?: number;
   position?: Vec3;
+  yaw?: number;
   dimension?: string;
   currentGoal?: string;
   currentSkill?: string;
@@ -164,6 +167,7 @@ export function normalizeStateSummary(raw: unknown): StateSummaryLite | null {
   const health = num(rec["health"]);
   const food = num(rec["food"]) ?? num(rec["hunger"]);
   const position = vec3(rec["position"]);
+  const yaw = num(rec["yaw"]);
   const dimension = str(rec["dimension"]);
   const currentGoal = str(rec["currentGoal"]) ?? str(rec["goal"]);
   const currentSkill = str(rec["currentSkill"]) ?? str(rec["skill"]);
@@ -172,6 +176,7 @@ export function normalizeStateSummary(raw: unknown): StateSummaryLite | null {
     ...(health !== undefined ? { health } : {}),
     ...(food !== undefined ? { food } : {}),
     ...(position !== undefined ? { position } : {}),
+    ...(yaw !== undefined ? { yaw } : {}),
     ...(dimension !== undefined ? { dimension } : {}),
     ...(currentGoal !== undefined ? { currentGoal } : {}),
     ...(currentSkill !== undefined ? { currentSkill } : {}),
@@ -214,6 +219,7 @@ export function normalizePlayer(raw: unknown): PlayerSummary | null {
     ...(state.health !== undefined ? { health: state.health } : {}),
     ...(state.food !== undefined ? { food: state.food } : {}),
     ...(state.position !== undefined ? { position: state.position } : {}),
+    ...(state.yaw !== undefined ? { yaw: state.yaw } : {}),
     ...(state.dimension !== undefined ? { dimension: state.dimension } : {}),
     ...(currentGoal !== undefined ? { currentGoal } : {}),
     ...(state.currentSkill !== undefined ? { currentSkill: state.currentSkill } : {}),
@@ -230,6 +236,7 @@ export function mergePlayerState(p: PlayerSummary, s: StateSummaryLite): PlayerS
     ...(s.health !== undefined ? { health: s.health } : {}),
     ...(s.food !== undefined ? { food: s.food } : {}),
     ...(s.position !== undefined ? { position: s.position } : {}),
+    ...(s.yaw !== undefined ? { yaw: s.yaw } : {}),
     ...(s.dimension !== undefined ? { dimension: s.dimension } : {}),
     ...(s.currentGoal !== undefined ? { currentGoal: s.currentGoal } : {}),
     ...(s.currentSkill !== undefined ? { currentSkill: s.currentSkill } : {}),
