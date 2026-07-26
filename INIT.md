@@ -1,17 +1,23 @@
 # INIT.md · VoxMind 开发进度快照
 
-> 更新时间：2026-07-26 22:10（本文件随开发推进滚动更新）
+> 更新时间：2026-07-26 23:20（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
 
 ## 一、总体状态
 
-**全部 15 个包 + 4 个应用 + M0 探针脚本已实现完毕并提交**（最新 commit `fbedec9`）。
-**全仓质量基线（2026-07-26 22:08 实测）**：TypeScript 严格类型检查通过；**616 个自动化测试全绿**（599 主套件 + 17 探针套件）；eslint / dependency-cruiser 零违规。
+**全部代码完成 + 收尾回归通过 + 真机 M0 闸门通过**（最新 commit `90287e0` 后仍有少量真机调优未提交）。
 
-**剩余工作**（重要性排序）：
-1. **收尾回归**（半小时级）：把 scripts/*/test 并入根测试配置、修根 lint 脚本对不存在目录的引用、可选加一个"控制面→host→玩家进程"三进程离线 IPC 冒烟测试。
-2. **真机 M0 测试**：需要用户开 Minecraft 1.21.1 服务器（见下"真机测试操作指引"）。
-3. M2+ 里程碑按 docs/17 路线图推进。
+- **全仓质量基线（2026-07-26 22:44 实测）**：类型检查通过；**622 个自动化测试全绿**（45 文件，含三进程真实 fork 链 e2e）；eslint / depcruise 零违规；web 构建通过。
+- **真机 M0（用户本机 1.21.1 offline 服务器，127.0.0.1:25565）**：**9 PASS / 0 FAIL / 1 SKIP**（F-02 微软登录按设计门控）。F-01 完整版 20/20 连接循环、RSS 平台期无泄漏；F-06 事件循环 p99=32ms（判据 100ms）；F-09 模型金丝雀全过。依赖组合已晋升 `support-matrix.json` **verified**（完整证据入档）。
+- **整套系统真机试运行（M1 验收路径）**：控制面+runtime-host+player-runtime 三进程真实拉起，AI 玩家 VoxBot 成功连入用户服务器（connected/满血/坐标实时上报），模型经集中网关真实决策（工具调用感知查询已闭环）。截至本次更新：主决策的 JSON 输出格式已按真机表现补充精确示例（prompts/main-brain.md v1 增补），正在验证首个完整"决策→技能执行"闭环。
+
+**真机试运行中发现并处理的问题**：
+1. `.env` 被 PowerShell 写成 UTF-8 BOM → `--env-file` 解析出带隐形前缀的变量名 → 网关 auth 失败。已改 LF 无 BOM 写法（教训：Windows 下生成 env 文件必须无 BOM）。
+2. DeepSeek-V4-Flash 首轮决策输出字段名不合 schema → prompts/main-brain.md 增补精确 JSON 示例与字段说明。
+3. runtime-host 启动时不主动发 handshake → 控制面 `/ready` 在首个玩家事件前一直 503（不阻塞功能，待一行级修复：host 启动即发 handshake envelope）。
+4. fastify 对无 Content-Type 的空 POST 返回 415（REST 客户端需始终带 `Content-Type: application/json`，web-ui 本来就带，curl 脚本注意）。
+
+**剩余工作**：① 验证完整决策→技能闭环并观察数轮（进行中）；② runtime-host 握手一行修复；③ M1 验收剧本（自主做木镐+杀进程恢复）与成本实测校准；④ M2+ 按 docs/17 推进。
 
 ## 二、已完成清单（全部有测试钉死）
 
@@ -64,19 +70,13 @@
 3. web-ui 删除玩家的数据清理参数被服务端静默忽略（confirm→purge，弹窗文案同步改）。
 4. memory 召回时 touch 写失败会吞掉整次召回结果（修复：副作用降级不砸主流程）。
 
-## 三、剩余工作细节（给下一个会话）
+## 三、运行手册与剩余细节（给下一个会话）
 
-1. **收尾回归**：
-   - 根 `vitest.config.ts` include 加 `"scripts/*/test/**/*.test.ts"`；根 `tsconfig.json` include 加 `"scripts/*/test/**/*.ts"`（探针测试目前用自带 config 跑）。
-   - 根 `package.json` 的 lint 脚本引用了不存在的根 `test/` 目录会报错——去掉该路径或建目录。
-   - 可选：三进程离线 IPC 冒烟（control-plane 真 fork host→player，无 MC 服务器时玩家进程保持存活等指令，验证握手/心跳/WS 链路）。
-2. **真机 M0 测试操作指引**（届时告诉用户）：
-   - 用户开服务器：Minecraft Java 1.21.1，`server.properties` 设 `online-mode=false`，本机 25565 端口。
-   - 跑探针：设 `TEST_MC_HOST=127.0.0.1` 后 `--probe all --full`；建议给测试账户预置 4 块木板+附近一个箱子（F-05 全子项可测）；`TEST_MC_OP=1` 可测命令反馈。
-   - 模型金丝雀：`VOXMIND_E2E_LLM=1`（读 config/local.json + .env，已配 im33.xyz）。
-   - 全过后把结果写入 `packages/mc-adapter/support-matrix.json` 的 verified。
-   - 整套系统试运行：`node --env-file=.env --import tsx apps/control-plane/src/main.ts` → 浏览器 `http://127.0.0.1:7860` → 创建玩家 → 观察连服与决策。
-3. **已知边界**（诚实清单）：Mineflayer 真实适配器行为标注 `[M0-VERIFY]` 待真机；Gemini/Responses/Anthropic 适配器标注 `[CANARY-VERIFY]` 待金丝雀；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置；DeepSeek-V4-Flash 是推理模型，Gatekeeper 1.5s 档若实测超时则换 llama3.1-8B（config/local.json 已按此配）。
+1. **已完成的收尾**（2026-07-26 深夜）：scripts/*/test 已并入根 vitest/tsconfig；lint 全仓清零；三进程真实 fork 链 e2e 已入 `test/e2e/`（5 用例，含模型代理往返）；M0 真机全过、support-matrix 晋升 verified。
+2. **运行整套系统**：`node --env-file=.env --import tsx apps/control-plane/src/main.ts`（node 用 D:\MainProgram\NodeJS 绝对路径）→ 浏览器 `http://127.0.0.1:7860`（web-ui 已构建于 apps/web-ui/dist，控制面自动托管）→ 创建/启动玩家。REST 调试注意始终带 `Content-Type: application/json`。
+3. **重跑探针**：`TEST_MC_HOST=127.0.0.1` + `tsx scripts/test-mc-client/src/main.ts --probe all [--full]`；模型金丝雀加 `VOXMIND_E2E_LLM=1`（.env 必须无 BOM）。
+4. **真机已知事实**（模型侧）：DeepSeek-V4-Flash 是 thinking 模型——不支持强制 tool_choice（生产已全 auto）、maxTokens 预算要宽裕（思考占额度）、决策延迟 20-50s/轮；llama3.1-8B 无工具调用能力，只可用于结构化判定档。Gatekeeper 1.5s 档实测延迟 llama≈1.1s 可用。
+5. **已知边界**（诚实清单）：F-04 的 attack/useItem 与跨水域/挖掘搭路地形族需真机剧本补测（探针 notCovered 已标注）；Gemini/Responses/Anthropic 适配器 `[CANARY-VERIFY]` 待对应真实端点；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置。
 
 ## 四、工程入口（新会话必读顺序）
 

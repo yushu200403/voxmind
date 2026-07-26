@@ -14,4 +14,20 @@
 
 ## 输出
 
-严格输出 JSON（DecisionOutput schema）：`reasoningDigest`（≤120 字中文决策理由）、`goalOps`（目标栈结构化变更，可为空数组）、`nextAction`、`sayToPlayer`（想对玩家说话时给一句话意图，否则 null）。工具与物品一律用 canonical 英文 id（如 `iron_pickaxe`）；`reasoningDigest` 与 `sayToPlayer` 用中文。
+严格输出 JSON（DecisionOutput schema），**字段名与嵌套结构必须与下例完全一致**，不得增删改名：
+
+```json
+{
+  "reasoningDigest": "附近有橡树，先采集木头制作工作台，开始基础工具链。",
+  "goalOps": [
+    { "op": "push", "node": { "id": "task-gather-wood", "kind": "task", "desc": "采集 8 个橡木原木", "successCriteria": "背包中原木数量≥8" } }
+  ],
+  "nextAction": { "kind": "skill", "skill": { "name": "gather.wood", "args": { "count": 8 } } },
+  "sayToPlayer": null
+}
+```
+
+要点：
+- `goalOps` 每项必含 `op`（push/update/complete/abandon/reprioritize）与完整 `node`（`id` 字符串自拟、`kind` 只能是 goal/milestone/task/step、`desc` 必填）；无变更给空数组 `[]`。
+- `nextAction.kind` 决定哪个子对象必填：`skill`→`skill:{name,args}`；`server_command`→`serverCommand:{text}`；`delegate`→`delegate:{agent,brief}`；`wait`→`wait:{reason,timeoutSec}`。
+- `reasoningDigest`（≤120 字中文）、`sayToPlayer`（想说话给一句话意图，否则 null）。工具与物品一律 canonical 英文 id（如 `iron_pickaxe`）；只输出 JSON 本体，不要代码块围栏、不要多余文字。

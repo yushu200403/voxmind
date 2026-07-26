@@ -10,6 +10,7 @@
 import process from "node:process";
 import { createIdGenerator, systemClock, systemRng } from "@voxmind/core";
 import type { Envelope } from "@voxmind/protocol";
+import { PROTOCOL_VERSION, makeEnvelope } from "@voxmind/protocol";
 import { createTelemetry } from "@voxmind/telemetry";
 import type { ParentLink } from "./host";
 import { createRuntimeHost } from "./host";
@@ -45,13 +46,23 @@ function main(): void {
     },
   };
 
+  const idGen = createIdGenerator(clock, systemRng(), "host-");
   const host = createRuntimeHost({
     parentLink,
     spawnPlayer: createRealSpawnPlayer(),
     clock,
     logger,
-    idGen: createIdGenerator(clock, systemRng(), "host-"),
+    idGen,
   });
+
+  // 启动即向控制面握手：/ready 以收到首条合法 envelope 为准翻绿（真机试运行发现的缺口）
+  parentLink.send(
+    makeEnvelope(
+      "handshake",
+      { op: "handshake", v: PROTOCOL_VERSION, role: "runtime-host", appVersion: "0.1.0" },
+      { clock, idGen },
+    ),
+  );
 
   const interval = setInterval(() => host.tick(), TICK_INTERVAL_MS);
 
