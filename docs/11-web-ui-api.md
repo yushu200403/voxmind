@@ -1,0 +1,179 @@
+# 11 · Web UI 与后端 API
+
+> 通过 Web UI 管理玩家：创建多名玩家、启停、实时监控、查看最近 200 条决策追踪/目标树/记忆、下发指令、配置模型路由与行为、切换语言。本章定义前后端分离边界与通信协议。
+
+对应架构层：`02-architecture.md` 的 **Control Plane**（API Gateway + Orchestrator）与 **web-ui**。
+
+---
+
+## 11.1 控制面组成
+
+```
+┌──────────────────────── Control Plane ────────────────────────┐
+│  Web UI (SPA, TS)  ──HTTPS/WSS──▶  API Gateway (REST + WS)      │
+│                                        │                        │
+│                                        ▼                        │
+│                                   Orchestrator/Supervisor       │
+│                                   · 玩家生命周期 spawn/stop/restart
+│                                   · 心跳/健康/重启风暴熔断(09)   │
+│                                   · 控制通道: 指令下发/遥测收集   │
+│                                   · Control DB(players/users/audit/costs/decision_traces)
+│                                        │                        │
+│                    IPC(本机) / WS(分布式)                       │
+│                                        ▼                        │
+│                        Player Runtime #1..N（数据面）           │
+└────────────────────────────────────────────────────────────────┘
+```
+- **UI 只连 API Gateway**，不直连 Runtime（安全 + 简化）。
+- **Orchestrator** 既管生命周期（09），又是 UI 指令到 Runtime 的**中继**与 Runtime 遥测的**聚合**。
+- **技术基线**：后端 Fastify + TypeScript，实时通道 WebSocket；前端 React + Vite + TypeScript + i18next。前后端代码、构建和部署边界分离；一键包可以由控制面托管已构建静态文件，但前端仍只访问公开 API/WS，不 import 后端模块。
+
+---
+
+## 11.2 后端 API（REST）
+
+版本化前缀 `/api/v1`。资源化设计，全部 schema 校验（zod）。核心端点：
+
+### 玩家管理
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `POST` | `/players` | 创建玩家（名称、目标模式=自主/帮手、服务器连接、人设、语言、模型路由覆盖…） |
+| `GET` | `/players` | 列表（状态、当前目标摘要、健康、成本） |
+| `GET` | `/players/:id` | 详情（完整状态快照） |
+| `PATCH` | `/players/:id` | 改配置（人设、行为参数、模型路由、语言…，热更） |
+| `DELETE` | `/players/:id` | 删除（含数据清理策略选项） |
+| `POST` | `/players/:id/start` `/stop` `/pause` `/resume` `/restart` | 生命周期控制（09） |
+
+### 交互与观测
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `POST` | `/players/:id/command` | 下发自然语言指令/任务（→ `control.command` 事件，03） |
+| `POST` | `/players/:id/chat` | 以「玩家」身份对其说话（进游戏内/直连对话） |
+| `GET` | `/players/:id/goals` | 目标/任务栈（树，03.7） |
+| `GET` | `/players/:id/traces` | 即决策追踪（每玩家最近 200 条，见 03.13/12.3）；默认返回摘要，可按 id 读取完整可观察详情 |
+| `GET` | `/players/:id/memory` | 记忆浏览（检索/分类/时间线，06） |
+| `POST` | `/players/:id/memory/search` | 记忆检索 |
+| `GET` | `/players/:id/logs` | 日志（按 correlationId/级别过滤，16） |
+| `GET` | `/players/:id/metrics` | 指标（存活时长、恢复次数、Token/成本、MTBF，09/08） |
+| `GET` | `/players/:id/inventory` `/state` | 背包/世界状态快照（04 投影） |
+| `GET` | `/players/:id/audit` | 审计（委派/配置变更/越权尝试，03.14） |
+
+### 知识库
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `POST` | `/kb/search` | 人工检索知识库（复用 07 检索，便于调试/查证） |
+| `GET` | `/kb/status` | KB 版本/来源/许可信息（07.8） |
+
+### 平台与配置
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET/PATCH` | `/config` | 全局配置（默认路由、预算、节流…，12） |
+| `GET` | `/model-endpoints` · `PATCH /routes` | 四协议端点、能力与路由表（08，热更） |
+| `GET` | `/health` `/ready` | 控制面健康（部署探针，13） |
+| `GET` | `/i18n/locales` | 可用语言与资源（14） |
+
+> 所有写操作经**校验 + 审计**；危险操作（删除、批量停机）需二次确认标志。
+
+---
+
+## 11.3 实时通信（WebSocket）
+
+UI 订阅 Runtime 的实时流，避免轮询：
+
+```jsonc
+// 客户端订阅
+{ "type": "subscribe", "channels": ["player:PID:traces", "player:PID:state",
+                                     "player:PID:events", "player:PID:logs", "system:health"] }
+// 服务端推送（信封）
+{ "type": "event", "channel": "player:PID:traces", "ts": 0, "seq": 42,
+  "payload": { "kind": "decision", "reasoningDigest": "先去挖铁…", "toolCalls": ["kb.getRecipe(iron_pickaxe)"],
+               "nextAction": { "kind": "skill", "skill": "mine.vein", "args": {"block":"iron_ore","count":8} } } }
+```
+- **频道**：`traces`（决策追踪）、`state`（生命/背包/位置/目标概览）、`events`（里程碑/威胁/死亡/恢复）、`logs`、`cost`、`system:health`。
+- **可靠性**：客户端保存最后 `seq`，重连时请求补投。服务器只保证最近 200 条追踪；请求序号已被淘汰时返回 `resync_required` 和最新状态快照，不能假装无缺口续传。高频 state 只保留最新值并节流。
+- **多路复用**：一条 WS 订阅多玩家多频道；权限校验按玩家。
+
+---
+
+## 11.4 前端 SPA 功能
+
+| 视图 | 内容 |
+|------|------|
+| **总览 Dashboard** | 所有玩家卡片：状态、当前目标、健康、每小时成本、告警 |
+| **玩家详情** | 实时状态（生命/饥饿/背包/坐标/维度）、当前技能与进度 |
+| **决策追踪** | 只保留最近 200 条。列表默认展示触发原因、决策要点、目标变化、下一动作和结果；展开后显示完整可观察输入/输出、工具调用、错误、耗时与用量。不得声称展示模型未返回的隐藏思维 |
+| **目标树** | 长期目标→里程碑→任务→步骤，完成度、失败/重试标记（03.7） |
+| **2D 地图/小地图** `[后续]` | 只渲染已加载/已记忆且带新鲜度的数据；不是 M1 必需项，不得为了地图复制完整世界或阻塞玩家 Runtime |
+| **记忆浏览器** | 情节/语义/程序/反思分类，检索、时间线、地标坐标（06） |
+| **知识检索台** | 手动 `kb.search`，查证 AI 所依据的知识（07，便于调试幻觉） |
+| **控制台** | 对话/下发指令、暂停/继续、插入优先任务 |
+| **配置面板** | 人设、行为参数（节流/激进度）、语言、**模型路由表**（按 Agent 选型 UI，08）、预算 |
+| **可观测** | 日志（按 correlationId 追一次决策）、指标图、成本报表、恢复/重启历史（09） |
+| **审计** | 配置变更、委派、越权拦截记录 |
+| **语言切换** | UI 语言即时切换（14），并可设玩家默认应答语言 |
+
+**设计要点**：首期优先 Dashboard、玩家详情、决策追踪、目标树、控制台和健康告警。地图与高级记忆浏览在核心闭环稳定后交付；出问题可沿 correlationId 从追踪定位到日志。
+
+---
+
+## 11.5 通信协议（`protocol` 包）`[必须]`
+
+Runtime↔控制面↔UI 的消息是**跨进程契约**，集中在 `protocol` 包，schema 校验 + 版本协商：
+
+```ts
+// 统一信封
+interface Envelope<T> {
+  v: number;                 // 协议版本(协商)
+  id: string; ts: number;
+  kind: 'command'|'telemetry'|'event'|'ack'|'error';
+  correlationId?: string;
+  payload: T;                // 按 kind 的具体 schema
+}
+// 控制面→Runtime
+type ControlCommand =
+  | { op: 'lifecycle'; action: 'stop'|'pause'|'resume' }
+  | { op: 'command'; nl: string }               // 玩家自然语言指令
+  | { op: 'chat'; text: string }
+  | { op: 'config.update'; patch: ConfigPatch }
+  | { op: 'route.update'; routes: RouteTable };
+// Runtime→控制面
+type Telemetry =
+  | { op: 'heartbeat'; health: HealthStatus }
+  | { op: 'state'; snapshot: StateSummary }
+  | { op: 'trace'; item: DecisionTrace }
+  | { op: 'event'; milestone: Milestone }
+  | { op: 'cost'; usage: CostDelta }
+  | { op: 'log'; entry: LogEntry };
+```
+- **版本协商 `[必须]`**：Runtime 与控制面握手时协商 `v`；不兼容则拒绝并告警（防止新旧混部错乱）。这是分布式部署（13）稳定的前提。
+- **schema 校验**：收发两端都校验，非法消息拒绝 + 审计。
+- **传输无关**：本机 IPC 或 WS(分布式) 承载同一套 `Envelope`（02.9，首期不引入 MQ/Redis），便于从一键包平滑扩展到分布式；MQ 属未来扩展选项，引入需另行评审。
+
+---
+
+## 11.6 安全 `[必须]`
+
+- **认证/授权**：本地一键包可单用户免登但必须绑定 `127.0.0.1`；Docker/Web 默认启用单管理员登录、HttpOnly/SameSite 会话 Cookie 和 CSRF 防护。多租户 RBAC 不在首期范围。
+- **密钥不外泄**：LLM API Key 只在控制面/Model Gateway，**绝不下发到 UI**；UI 只看用量与成本，不看密钥（12）。
+- **传输加密**：Web 部署强制 HTTPS/WSS；反向代理层可加（13）。
+- **审计**：所有敏感操作留痕。
+- **速率限制**：API 限流，防误操作风暴。
+- **单租户边界**：当前版本是单部署者管理多个 AI，不宣称多租户隔离。未来多租户必须另做租户键、授权矩阵和数据隔离审计。
+
+### 11.6.1 追踪详情与脱敏
+
+完整可观察详情包括触发事件、上下文块及其来源、实际发送给模型的 API 可见内容、模型返回内容、工具调用/结果、最终动作、技能终态、错误、用量和耗时。认证头、API Key、Microsoft token、Cookie 和配置密钥必须在写入前脱敏。原始 HTTP 载荷若无法安全脱敏则不落盘；可保存规范化等价结构。每名玩家插入第 201 条时在同一事务删除最旧记录。
+
+---
+
+## 11.7 对接清单
+| 交互 | 对端 | 章节 |
+|------|------|------|
+| 指令→决策入口（`control.command`） | 认知 | 03 |
+| 状态/决策追踪/目标/记忆来源 | 感知/认知/记忆 | 04/03/06 |
+| 生命周期/健康/重启/告警 | 稳定性/Orchestrator | 09 |
+| 模型路由/成本可视化与热配 | 模型层 | 08 |
+| 跨进程协议 | protocol 包 | 15 |
+| 配置读写/密钥边界 | 配置 | 12 |
+| UI/内容多语言 | i18n | 14 |
+| 部署形态/探针/反代 | 部署 | 13 |

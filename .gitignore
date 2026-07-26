@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+data/players/
+*.log
+.DS_Store
+%SystemDrive%/
+.claude/
+开工准备清单-回复.md

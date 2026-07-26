@@ -1,0 +1,236 @@
+# 05 · 技能 / 行为系统
+
+> 技能（Skill）是 AI「能做的事」，也是暴露给 Agent 的**工具**。本章定义技能契约、执行引擎（调度/超时/中断/幂等）、基于 Mineflayer 生态的封装策略、我们自研的高阶技能，以及安全护栏。
+
+对应架构层：`02-architecture.md` 的 **L2 技能执行引擎** 与 **L6 能力供给**。技能建立在 L1 Adapter（10）之上，被 L7 认知（03）调用。
+
+---
+
+## 5.1 概念模型
+
+- **动作原语（Primitive）**：不可再分的底层动作，直接对应 Adapter 能力（移动到、挖某方块、放置、攻击、使用物品、装备、丢弃、打开容器…）。
+- **技能（Skill）**：参数化、有明确成功判据的**能力单元**，可由原语与其他技能组合。技能是 Agent 眼中的「工具」。
+- **技能库（Skill Library）**：全部技能的注册集合，声明式、可扩展。
+- **执行引擎（Skill Engine）**：负责技能的调度、生命周期、超时、中断、重试、幂等与事件广播。
+
+**关键区分**：技能**只管「怎么做一件具体的事」**（如「采集 8 个铁矿」），**不做**「该不该做、先做哪个」的决策——那是认知层（03）的职责。技能失败时**如实上报**，不自作主张改目标。
+
+---
+
+## 5.2 技能契约（ISkill）`[必须]`
+
+所有技能实现统一接口，保证可被引擎一致调度：
+
+```ts
+interface SkillContext {
+  world: IPerceptionQuery;     // 只读感知(04)
+  act: IActuator;              // 动作执行(经 Adapter, 10)
+  kb: IKnowledgeQuery;         // 知识只读(07)，用于取真实配方/数值
+  log: ILogger;
+  signal: AbortSignal;         // 中断信号(可抢占)
+  i18n: II18n;
+  reportProgress(p: SkillProgress): void;
+  checkpoint(state: unknown): void;   // 可选：内部进度注记，仅供重入时以目标状态重算剩余工作的参考提示，不构成引擎级 resume 契约
+}
+
+interface ISkill<A = unknown, R = unknown> {
+  name: string;                       // 唯一，命名空间化: 'mine.block' / 'craft.item' / 'build.wall'
+  description: string;                 // 供 LLM 理解的用途(会进工具 schema)
+  argsSchema: JsonSchema;              // 参数 schema（08 结构化校验）
+  resultSchema?: JsonSchema;
+  tags: SkillTag[];                    // 'reflex'|'reactive'|'longrunning'|'interruptible'|'dangerous'
+  estimateCost?(args: A, ctx): SkillEstimate;      // 预估时长/风险/资源（供决策与接地）
+  preconditions(args: A, ctx): Precheck;           // 前置校验（资源/位置/可行性）
+  run(args: A, ctx: SkillContext): Promise<SkillResult<R>>;
+  onAbort?(ctx): Promise<void>;                    // 优雅中断清理
+}
+
+type SkillResult<R> =
+  | { status: 'success'; value: R; observations?: string }
+  | { status: 'failed'; reason: FailureReason; recoverable: boolean; observations?: string }
+  | { status: 'aborted'; abortReason: 'preempted' | 'cancelled' | 'timeout' };  // 供 digest 与记忆区分中止来源
+```
+
+**契约要求：**
+- **前置校验（preconditions）先行**：执行前核对资源/位置/工具/可行性，早失败早返回（避免半途卡死）。这也是**接地**的一环——决策承诺任务前可先 `estimateCost`/`preconditions` 预检。
+- **可中断（interruptible）**：长时技能必须响应 `signal`，在安全点让出并 `onAbort` 清理（03 的抢占依赖此）。
+- **可重入而非伪幂等**：挖掘、放置、攻击和容器操作都可能产生不可回滚副作用。重试前必须重新观测世界，以目标状态计算剩余工作；每一步执行后核验，失败时使用补偿或明确交回主决策。
+- **进度上报**：长时技能周期 `reportProgress`，驱动 `skill.progress` 事件与 Web UI 展示。
+- **如实上报**：失败给**结构化原因**（见 5.6），不吞异常、不假装成功。
+- **无决策**：技能内不调用 LLM、不改目标栈（保持确定性、可测试、廉价）。少数「复合技能」若需局部规划，走**受限的确定性规划器**（如寻路、建造布局算法），仍不引入自由 LLM。
+
+---
+
+## 5.3 执行引擎（Skill Engine）
+
+```ts
+interface ISkillEngine {
+  invoke<A,R>(name: string, args: A, opts?: InvokeOpts): Promise<SkillResult<R>>;
+  current(): RunningSkill | null;
+  abortCurrent(reason: string): Promise<void>;
+  onEvent(cb: (e: SkillLifecycleEvent) => void): void;
+}
+interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Priority; idempotencyKey?: string; }
+```
+
+**引擎职责 `[必须]`：**
+1. **单主技能**：同一时刻只运行一个「主技能」；新调用需先优雅中断当前（03 并发规则）。反射技能可**抢占**。
+2. **生命周期事件**：`started/progress/completed/failed/aborted` 广播到 Event Bus（供决策续跑、Web UI 展示、记忆记录）。
+3. **超时与预算**：每技能带超时；超时→中断→上报 `failed(timeout)`，绝不无限挂起（无人值守关键）。
+4. **重试策略**：对 `recoverable` 失败按策略重试（退避 + 上限）；不可恢复直接上报。
+5. **调用去重**：`idempotencyKey` 只防止同一提交在引擎队列中重复入队，不能把世界动作变成严格幂等；进程重启后仍须按实际世界状态重算。
+6. **卡死检测联动**：技能长时间无 `progress` → 触发卡死信号（09），引擎中断并上报。
+7. **本进程互斥**：同一 AI 同时只持有一个容器窗口或主交互；不实现跨 AI 资源锁，服务器上的其他玩家仍可能并发修改对象。
+
+---
+
+## 5.4 基于 Mineflayer 生态的封装
+
+我们**不**让技能直接 `import mineflayer`，而是经 **L1 Adapter 的 `IActuator`/`IWorldSource`**（10）。下表插件均为候选而非已验证依赖；只有进入支持矩阵 `verified` 后才能用于生产：
+
+| Mineflayer 生态能力 | 封装为我们的原语/技能 | 备注 |
+|---------------------|------------------------|------|
+| `mineflayer-pathfinder` | `nav.goto(pos/goal)`, `nav.follow(entity)`, `nav.flee(from)` | 核心候选；必须测事件循环阻塞、停止语义和 1.21.1 地形 |
+| `mineflayer-collectblock` | `mine.block`, `mine.vein`（矿脉） | 组合候选；其依赖 pathfinder/tool，失败面叠加 |
+| `mineflayer-pvp` | `combat.attack`, `combat.retreat` | 仅基础战斗候选，不直接承诺末影龙战斗 |
+| `minecrafthawkeye`（第三方） | `combat.ranged(target)` | 远程瞄准无成熟 PrismarineJS 官方插件；自研弹道计算为首选实现路径，该库仅为候选（00/10），未进入支持矩阵 `verified` 前不得依赖 |
+| `mineflayer-tool` | `tool.equipBest(target)` | 候选；必须核验 1.21.1、附魔、耐久与不可采集方块 |
+| `mineflayer-auto-eat` | `survive.eat`（含反射版） | 第三方候选；不可用时回退到 Mineflayer 原生装备/使用物品 |
+| `mineflayer-armor-manager` | `equip.bestArmor` | 第三方候选；不可用时由确定性装备评分替代 |
+| 原生 API（dig/placeBlock/craft/openContainer/…） | 对应原语 | 由 Adapter 收敛版本差异 |
+
+**封装目标 `[必须]`：** 优先把升级影响收敛在 Adapter。若稳定内部契约足以表达新行为，业务无需改动；若契约本身需要演进，则必须版本化、迁移并通过全量契约测试，不能承诺永远“零改动”。
+
+---
+
+## 5.5 技能分类目录（首期规划）
+
+按能力域组织；标 `[核心]` 为通关闭环必需，`[帮手]` 偏玩家协助，`[高阶]` 为自研复杂技能。
+
+### 生存与自保（reflex/reactive）
+- `survive.eat` `[核心]`：饥饿/回血进食（含反射版，不经 LLM）。
+- `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻。
+- `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
+- `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
+- `survive.shelter` `[核心]`：紧急筑墙/挖洞过夜。
+- `survive.sleep` / `survive.setSpawn` `[核心]`：睡床过夜并设置重生点；供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程（未设床时复活于世界出生点，回取可能不可行，决策须据此权衡）。
+
+### 采集与资源
+- `mine.block` / `mine.vein` `[核心]`：定向采集/矿脉追挖。
+- `mine.stripMine(y, dir)` `[高阶]`：分支挖矿策略（钻石层 Y≈-59）。
+- `gather.wood` / `gather.food`（狩猎/采摘/钓鱼） `[核心]`。
+- `collect.drops` `[核心]`：拾取掉落物（含死亡找回，见下）。
+
+### 合成与冶炼
+- `craft.item(item, count)` `[核心]`：**用 KB 真实配方**合成；缺料自动回溯需求（见 5.8 接地）。
+- `smelt.item` `[核心]`：熔炼（管理燃料/熔炉）。
+- `craft.toolchain(target)` `[高阶]`：从现有资源推导「补齐工具链到目标装备」的步骤序列（确定性规划）。
+
+### 建造与营地
+- `build.wall/pillar/platform/roof` `[帮手]`：结构化建造原语。
+- `build.blueprint(bp)` `[高阶]`：按蓝图（相对坐标+方块表）建造，带材料核算与放置顺序规划。
+- `base.establish` `[高阶]`：选址 + 放置床/箱子/工作台/熔炉，登记为地标（04/06）。
+- `store.deposit/withdraw` `[核心]`：容器存取；同一 AI 内互斥，操作后重新读取窗口核验。
+
+### 导航与探索
+- `nav.goto/follow/flee` `[核心]`。
+- `explore.search(target)` `[高阶]`：为找特定资源/结构（村庄、要塞、生物群系）的探索策略，带已探区域记忆（避免绕圈）。
+- `nav.returnHome` `[核心]`：回营（用地标）。
+
+### 维度与通关流程（`[高阶]`，通关闭环）
+- `nether.buildPortal` / `nether.enter` / `nether.getBlazeRods` / `nether.tradePiglin`（换末影珍珠路径）。
+- `end.findStronghold`（用末影之眼）/ `end.openPortal`。
+- `end.fightDragon` 拆为可独立验收的子技能，各自标注独立成功判据并逐个进入 F-07 式真实服务器验证（00/10），与 17 章 M7 阶段测试一一对应：
+  - `end.destroyCrystals`：清末地水晶（含打龙塔/搭柱，远程依赖 `combat.ranged`）。
+  - `end.dodgeDragon`：躲避龙息与俯冲。
+  - `end.attackDragon`：把握龙落地的地面输出窗口。
+  - `end.avoidEndermen`：回避末影人仇恨（不对视等走位策略）。
+- 失败降级路径：龙战失败 → 撤回主世界补给/重铺装备 → 多次尝试（依托 09.6 死亡恢复）；策略不可行时如实上报主决策改用备选战术（如床爆炸战术，见 07 攻略语料；风险登记见 17.5 R18）。
+> 这些由**科技树/进程图**（07）驱动的多步流程，技能负责**执行**其中的具体环节，编排由认知层（03）+ 确定性编排器完成。
+
+### 玩家协助（`[帮手]`）
+- `assist.follow(player)` / `assist.comeHere` / `assist.deliver(items, player)`。
+- 玩家自然语言任务由主决策转化为目标栈，不伪装成一个“万能技能”。
+- `chat.say`：面向玩家发声（由 Chat Agent 生成内容，见 03/14）。
+- `server.command`：把以 `/` 开头的命令发到服务器。VoxMind 不添加命令白名单；能否执行由账户权限和服务器决定。结果必须根据服务器反馈或世界状态核验，完整写入决策追踪与审计。
+
+---
+
+## 5.6 失败原因模型（FailureReason）
+
+结构化、可被决策/恢复 Agent 机械消费（09）：
+
+```ts
+type FailureReason =
+  | { kind: 'precondition'; missing: string }          // 前置不满足（缺料/缺工具/位置不符）
+  | { kind: 'unreachable'; target: Vec3 }              // 寻路失败
+  | { kind: 'interrupted-by-threat'; threat: string }  // 被威胁打断
+  | { kind: 'resource-depleted' }                      // 目标资源没了
+  | { kind: 'timeout' }
+  | { kind: 'blocked'; detail: string }                // 卡住（地形/门/岩浆阻隔）
+  | { kind: 'inventory-full' }
+  | { kind: 'tool-broke' }
+  | { kind: 'server-rejected'; detail: string }        // 服务器拒绝、踢出或权限不足；保留原始原因
+  | { kind: 'adapter-error'; detail: string }          // 底层库/协议错误
+  | { kind: 'unknown'; detail: string };
+```
+- 每类携带 `recoverable` 与 `observations`（自然语言线索，供 LLM 决策参考）。
+- 决策层据此选择：重试 / 换路 / 补料（回溯需求）/ 放弃并改目标 / 交恢复 Agent。
+
+---
+
+## 5.7 安全护栏（Guardrails）`[必须]`
+
+技能层是**现实约束**层，约束认知层的臆想：
+
+- **物理/规则可行性**：拒绝执行不可能动作（如合成不存在的物品、挖基岩、无梯无水从高处硬走）。校验优先于尝试。
+- **危险操作确认**：`dangerous` 标签技能（挖脚下方块、临岩浆作业、丢弃贵重物、跳伞）需满足额外安全条件或经更高确认。
+- **服务器策略可配置**：默认不增加 Mineflayer 之外的固定行为限制；部署者可按目标服务器规则配置攻击、聊天和交互频率。被踢或拒绝时记录原因并暂停自动重连风暴，不臆测一定是反作弊。
+- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占进入 `survive.fleeDanger`/`survive.eat`。
+- **越权拒绝**：技能只能用 `SkillContext` 暴露的能力；无法触达配置/网络/文件系统（最小权限）。
+- **资源保护**：高价值物品操作前做快照和意图记录，操作后复核。Minecraft 容器没有跨客户端事务与可靠回滚，失败时只能重新观测、补偿或报告人工处理。
+
+---
+
+## 5.8 接地：技能与知识库的耦合
+
+技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
+
+- `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。
+- `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
+- `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
+
+---
+
+## 5.9 技能注册与工具暴露
+
+```ts
+skillRegistry.register(new MineBlockSkill());
+// 认知层据 Agent 权限，把授权技能转为工具 schema 暴露给对应 Agent：
+const tools = toolRegistry.forAgent('main-brain'); // 仅含该 Agent 被授权的技能+其它工具
+```
+- 技能 `argsSchema`/`description` 自动转为 LLM **工具定义**（08），描述须清晰（LLM 靠它选对工具）。
+- **可见性按 Agent 裁剪**：如 `dangerous` 技能可仅对特定 Agent 开放。
+- 新增技能：实现 `ISkill` + 注册 + 写测试，**无需改动核心**（可扩展性）。
+
+---
+
+## 5.10 测试策略
+
+- **单元**：mock `IActuator`/`IWorldSource`，验证前置校验、幂等、中断、失败分类。
+- **集成/契约**：连接由开发者或 CI 环境预先提供的真实 1.21.1 测试服务器，运行挖矿/合成/寻路/建造等关键技能。VoxMind 测试程序不负责下载、启动或管理服务器。
+- **混沌测试**：注入掉线/怪物打断/资源耗尽/超时，验证技能优雅失败与可恢复。
+- **回放**：结合 04 的状态流录制，回归验证技能行为稳定。
+
+---
+
+## 5.11 对接清单
+
+| 交互 | 对端 | 章节 |
+|------|------|------|
+| 动作执行 / 世界读 | `IActuator` / `IWorldSource` | 10 |
+| 被调用 / 生命周期事件 / 抢占 | 认知层 | 03 |
+| 真实配方 / 数值接地 | 知识库 | 07 |
+| 参数 schema / 工具定义 | 模型层结构化 | 08 |
+| 超时 / 卡死 / 恢复 | 稳定性 | 09 |
+| 进度 / 状态展示 | Web UI | 11 |
