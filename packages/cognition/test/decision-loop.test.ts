@@ -1,0 +1,473 @@
+/**
+ * 主决策循环端到端测试（FakeProvider 脚本驱动，ManualClock 全程确定性）：
+ * 工具循环/goalOps 落库/技能提交、结构化失败重试、连续失败 health.stuck、
+ * 合并窗口、接地否决、sayToPlayer 润色+节流、server_command 审计、
+ * wait 双出口、delegate 研究循环、REFLEX 抢占、缓冲阈值/防饿死、trace、stop。
+ */
+import { describe, expect, it } from "vitest";
+import { createRig, decision, flush, sleep, userTextOf } from "./helpers";
+
+describe("决策循环：工具循环与决策应用", () => {
+  it("toolCall→invoke→append→structured 决策：goalOps 落库、技能提交、trace 完整", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "toolCall", name: "kb.exists", args: { name: "iron_pickaxe" } },
+        {
+          kind: "structured",
+          value: decision({
+            reasoningDigest: "先从挖木头开始",
+            goalOps: [{ op: "push", node: { id: "g1", kind: "goal", desc: "获得铁镐" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+            sayToPlayer: null,
+          }),
+        },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "去做一把铁镐", origin: "ui" });
+    await flush();
+
+    // 两次模型调用：一次工具调用 + 一次最终决策
+    expect(rig.fpMain.calls.length).toBe(2);
+    // 第一轮请求带全量只读工具 schema
+    const toolNames = rig.fpMain.calls[0]?.req.tools?.map((t) => t.name) ?? [];
+    expect(toolNames).toContain("kb.exists");
+    expect(toolNames).toContain("perception.query");
+    expect(toolNames).toContain("goal.view");
+    // 上下文含玩家指令 digest 条目
+    expect(userTextOf(rig.fpMain, 0)).toContain("玩家指令：去做一把铁镐");
+    // 工具结果以 tool 消息回灌
+    const followUp = rig.fpMain.calls[1]?.req.messages ?? [];
+    expect(followUp.some((m) => m.role === "tool" && m.content.includes('"exists":true'))).toBe(true);
+
+    // goalOps 原子落库
+    const tree = await rig.stores.goals.tree();
+    expect(tree.find((n) => n.id === "g1")?.status).toBe("active");
+    // 技能经引擎提交（接地通过：oak_log 真实存在）
+    expect(rig.engine.invocations.length).toBe(1);
+    expect(rig.engine.invocations[0]?.name).toBe("mine.block");
+    expect(rig.engine.invocations[0]?.opts?.correlationId).toBeTruthy();
+
+    // trace：每决策一条，工具调用记录在内
+    expect(rig.traces.length).toBe(1);
+    const t = rig.traces[0];
+    expect(t?.trigger).toBe("player-command");
+    expect(t?.summary.nextAction).toBe("skill");
+    expect(t?.summary.goalChanged).toBe(true);
+    expect(t?.detail.toolCalls.length).toBe(1);
+    expect(t?.detail.toolCalls[0]?.name).toBe("kb.exists");
+    expect((t?.detail.toolCalls[0]?.resultPreview ?? "").length).toBeLessThanOrEqual(121);
+    expect(t?.detail.decision?.reasoningDigest).toBe("先从挖木头开始");
+    expect(t?.detail.usage?.inputTokens).toBeGreaterThan(0);
+    expect(t?.detail.modelUsed).toBe("m-test");
+    expect(t?.detail.contextBlocks).toContain("event-digest");
+    expect(t?.detail.modelInputChars).toBeGreaterThan(0);
+    expect(t?.correlationId).toBeTruthy();
+  });
+
+  it("结构化失败给一次重发机会：附校验错误重发后成功", async () => {
+    const rig = createRig({
+      main: [{ kind: "invalid-json", raw: "呃，这不是 JSON" }, { kind: "structured", value: decision() }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "随便", origin: "ui" });
+    await flush();
+
+    expect(rig.fpMain.calls.length).toBe(2);
+    const retryMsgs = rig.fpMain.calls[1]?.req.messages ?? [];
+    expect(retryMsgs.some((m) => m.role === "user" && m.content.includes("未通过 DecisionOutput 校验"))).toBe(true);
+    expect(rig.traces.length).toBe(1);
+    expect(rig.traces[0]?.detail.decision).not.toBeNull();
+    expect(rig.traces[0]?.detail.error).toBeUndefined();
+  });
+
+  it("连续 3 次决策失败 → health.stuck(model-layer)；digest 维持现状放回", async () => {
+    const rig = createRig({ main: [{ kind: "invalid-json", raw: "永远不是 JSON" }] });
+    rig.cognition.start();
+    for (let i = 1; i <= 3; i++) {
+      rig.bus.publish("test", "control.command", { text: `指令${i}`, origin: "ui" });
+      await flush();
+    }
+    expect(rig.traces.length).toBe(3);
+    expect(rig.traces.every((t) => t.detail.decision === null && t.detail.error !== undefined)).toBe(true);
+    expect(rig.healthStuck.length).toBeGreaterThanOrEqual(1);
+    expect(rig.healthStuck[0]?.class).toBe("model-layer");
+    // 失败轮的 digest 条目放回：第 3 轮上下文里能看到第 1 条指令
+    expect(userTextOf(rig.fpMain, 4)).toContain("指令1");
+  });
+
+  it("失败后成功一次即清零计数（不再发 health.stuck）", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "invalid-json", raw: "bad" }, // 轮1 第一次
+        { kind: "invalid-json", raw: "bad" }, // 轮1 重试 → 失败1
+        { kind: "invalid-json", raw: "bad" },
+        { kind: "invalid-json", raw: "bad" }, // 失败2
+        { kind: "structured", value: decision() }, // 轮3 成功 → 清零
+        { kind: "invalid-json", raw: "bad" },
+        { kind: "invalid-json", raw: "bad" }, // 失败（计数=1）
+      ],
+    });
+    rig.cognition.start();
+    for (let i = 1; i <= 4; i++) {
+      rig.bus.publish("test", "control.command", { text: `指令${i}`, origin: "ui" });
+      await flush();
+    }
+    expect(rig.healthStuck.length).toBe(0);
+  });
+});
+
+describe("决策循环：唤醒治理", () => {
+  it("合并窗口：窗口内多个 WAKE_NOW 合并为一轮（digest 合并提交）", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    // 第一轮
+    rig.bus.publish("test", "perception.chat.message", { username: "OwnerA", text: "在吗", isOwner: true });
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    // 决策刚结束，窗口(2000ms)内两个威胁唤醒 → 只挂一轮
+    rig.bus.publish("test", "perception.mob.hostileNear", {
+      entity: { id: 1, kind: "zombie", category: "hostile", position: { x: 3, y: 64, z: 3 }, distance: 5 },
+    });
+    rig.bus.publish("test", "perception.mob.hostileNear", {
+      entity: { id: 2, kind: "skeleton", category: "hostile", position: { x: 8, y: 64, z: 8 }, distance: 9 },
+    });
+    await flush();
+    expect(rig.traces.length).toBe(1); // 窗口未到，不新开轮
+    rig.clock.advance(2001);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces.length).toBe(2); // 两个唤醒合并为一轮
+    const ctx = userTextOf(rig.fpMain, rig.fpMain.calls.length - 1);
+    expect(ctx).toContain("zombie");
+    expect(ctx).toContain("skeleton");
+  });
+
+  it("单决策在途：deciding 期间新唤醒置 pending，本轮结束后立即续跑", async () => {
+    const rig = createRig({
+      main: [{ kind: "toolCall", name: "goal.view", args: {} }, { kind: "structured", value: decision() }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "先做这个", origin: "ui" });
+    rig.bus.publish("test", "perception.chat.message", { username: "OwnerA", text: "顺便那个", isOwner: true });
+    await flush(10);
+    expect(rig.traces.length).toBe(2); // pending 续跑，且不受合并窗口约束
+  });
+
+  it("缓冲阈值：digest 条数达 bufferMaxEvents 触发决策", async () => {
+    const rig = createRig({ gatekeeperCfg: { bufferMaxEvents: 2 } });
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.time.nightFalling", {});
+    await flush();
+    expect(rig.traces.length).toBe(0); // 1 条不够
+    rig.bus.publish("test", "perception.inventory.full", {});
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    expect(rig.traces[0]?.trigger).toBe("buffer-threshold");
+    const ctx = userTextOf(rig.fpMain, 0);
+    expect(ctx).toContain("夜幕将至");
+    expect(ctx).toContain("背包已满");
+  });
+
+  it("防饿死：digest 非空且距上次决策超 bufferMaxSec，由 timer.tick 触发", async () => {
+    const rig = createRig({ gatekeeperCfg: { bufferMaxSec: 10, bufferMaxEvents: 99 } });
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.time.nightFalling", {});
+    await flush();
+    expect(rig.traces.length).toBe(0);
+    rig.clock.advance(11_000);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    expect(rig.traces[0]?.trigger).toBe("periodic");
+  });
+
+  it("deciding() 在途可观测；stop 等在途决策落定后不再接新唤醒", async () => {
+    const rig = createRig({
+      main: [{ kind: "hang", ms: 30 }, { kind: "structured", value: decision() }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "干活", origin: "ui" });
+    await flush(1);
+    expect(rig.cognition.deciding()).toBe(true);
+    await sleep(50);
+    await flush();
+    expect(rig.cognition.deciding()).toBe(false);
+    expect(rig.traces.length).toBe(1);
+
+    await rig.cognition.stop();
+    rig.bus.publish("test", "control.command", { text: "还在吗", origin: "ui" });
+    await flush();
+    expect(rig.traces.length).toBe(1); // stop 后不再决策
+  });
+});
+
+describe("决策应用：接地闸与动作分发", () => {
+  it("接地否决：craft.item(generator) 不执行，否决反馈入 digest 并立即续跑下一轮", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "bad", kind: "task", desc: "造发电机" } }],
+            nextAction: { kind: "skill", skill: { name: "craft.item", args: { item: "generator" } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "造个发电机", origin: "ui" });
+    await flush(10);
+
+    expect(rig.engine.invocations.length).toBe(0); // 从未提交引擎
+    expect(rig.traces.length).toBe(2); // 否决后立即安排了下一轮
+    expect(rig.traces[0]?.summary.outcome).toBe("grounding-vetoed");
+    const ctx2 = userTextOf(rig.fpMain, 1);
+    expect(ctx2).toContain("接地否决");
+    expect(ctx2).toContain("generator");
+    expect(ctx2).toContain("不存在");
+  });
+
+  it("接地通过 + 引擎在途时先优雅中断当前技能再提交", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "skill", skill: { name: "craft.item", args: { item: "crafting_table" } } } }),
+        },
+      ],
+    });
+    rig.engine.runningName = "gather.wood"; // 引擎里有在途主技能
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "做个工作台", origin: "ui" });
+    await flush();
+    expect(rig.engine.aborts).toEqual(["cancelled"]);
+    expect(rig.engine.invocations[0]?.name).toBe("craft.item");
+  });
+
+  it("server_command：回调 + 审计 + 回执入 digest", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "server_command", serverCommand: { text: "/time set day" } } }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "调成白天", origin: "ui" });
+    await flush();
+    expect(rig.serverCommands).toEqual(["/time set day"]);
+    const audit = rig.audits.find((a) => a.action === "server_command");
+    expect(audit?.detail["text"]).toBe("/time set day");
+    expect(audit?.detail["reply"]).toBe("ok: 已执行");
+    expect(rig.traces[0]?.summary.outcome).toBe("server-command-sent");
+    // 回执写 digest：下一轮上下文可见
+    rig.clock.advance(2001);
+    rig.bus.publish("test", "perception.chat.message", { username: "OwnerA", text: "好了吗", isOwner: true });
+    await flush();
+    expect(userTextOf(rig.fpMain, rig.fpMain.calls.length - 1)).toContain("回执");
+  });
+
+  it("wait untilEvent：事件到达即唤醒（一次性订阅）", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "wait", wait: { reason: "等天亮", untilEvent: "perception.time.dawn", timeoutSec: 600 } },
+          }),
+        },
+      ],
+      gate: [{ kind: "structured", value: { disposition: "IGNORE", priority: "low", importance: 0, reason: "无关" } }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "等到天亮再说", origin: "ui" });
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    expect(rig.traces[0]?.summary.outcome).toBe("waiting");
+    rig.clock.advance(2001); // 出合并窗口
+    rig.bus.publish("test", "perception.time.dawn", {});
+    await flush();
+    expect(rig.traces.length).toBe(2);
+    expect(rig.traces[1]?.trigger).toBe("event");
+  });
+
+  it("wait timeout：clock 定时器到点唤醒", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "wait", wait: { reason: "等熔炼", timeoutSec: 5 } } }),
+        },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "等一下", origin: "ui" });
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    rig.clock.advance(5001);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces.length).toBe(2);
+    expect(rig.traces[1]?.trigger).toBe("periodic");
+  });
+
+  it("delegate：受限研究循环（仅 kb.*+memory.recall），结论入 digest 并续跑下一轮", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "delegate", delegate: { agent: "research", brief: "确认铁镐的合成路径与所需材料" } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+      research: [
+        { kind: "toolCall", name: "kb.getRecipe", args: { item: "iron_pickaxe" } },
+        { kind: "structured", value: { summary: "铁镐=3铁锭+2木棍，需要工作台", confidence: 0.9, sources: ["kb:recipe"] } },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "研究下铁镐怎么做", origin: "ui" });
+    await flush(10);
+
+    expect(rig.fpResearch.calls.length).toBe(2);
+    // 研究代理工具面裁剪：无感知/无 server 预览
+    const researchTools = rig.fpResearch.calls[0]?.req.tools?.map((t) => t.name) ?? [];
+    expect(researchTools).toContain("kb.getRecipe");
+    expect(researchTools).not.toContain("perception.query");
+    expect(researchTools).not.toContain("server.commandPreview");
+    // 结论进下一轮上下文
+    expect(rig.traces.length).toBe(2);
+    expect(rig.traces[0]?.summary.outcome).toBe("delegation-ok");
+    const ctx2 = userTextOf(rig.fpMain, 1);
+    expect(ctx2).toContain("研究结论");
+    expect(ctx2).toContain("铁镐=3铁锭+2木棍");
+  });
+
+  it("delegate 失败 → 「无结论 + 原因」入 digest", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "delegate", delegate: { agent: "research", brief: "问点什么" } } }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+      research: [{ kind: "server-error", status: 500 }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "去研究", origin: "ui" });
+    await flush(10);
+    expect(rig.traces[0]?.summary.outcome).toBe("delegation-failed");
+    expect(userTextOf(rig.fpMain, 1)).toContain("研究无结论");
+  });
+});
+
+describe("sayToPlayer 与人设润色", () => {
+  it("sayToPlayer 经 chat-persona 润色后发出，system 带人设与 targetLang", async () => {
+    const rig = createRig({
+      main: [{ kind: "structured", value: decision({ sayToPlayer: "我去砍树了" }) }],
+      persona: [{ kind: "text", text: "好嘞，这就去砍树~" }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "去砍树", origin: "ui" });
+    await flush();
+    expect(rig.says).toEqual(["好嘞，这就去砍树~"]);
+    const sys = rig.fpPersona.calls[0]?.req.system ?? "";
+    expect(sys).toContain("发言意图");
+    expect(sys).toContain("小黑");
+    expect(sys).toContain("targetLang：zh-CN");
+  });
+
+  it("发声节流：3s 内第二次 sayToPlayer 丢弃；3s 后恢复", async () => {
+    const rig = createRig({
+      main: [{ kind: "structured", value: decision({ sayToPlayer: "说话" }) }],
+      persona: [{ kind: "text", text: "润色后的话" }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "一", origin: "ui" });
+    await flush();
+    rig.bus.publish("test", "control.command", { text: "二", origin: "ui" });
+    await flush();
+    expect(rig.says.length).toBe(1); // 第二次被节流丢弃
+    expect(rig.logs.some((l) => l.event === "say.throttled")).toBe(true);
+    rig.clock.advance(3001);
+    rig.bus.publish("test", "control.command", { text: "三", origin: "ui" });
+    await flush();
+    expect(rig.says.length).toBe(2);
+  });
+
+  it("润色失败降级用原文", async () => {
+    const rig = createRig({
+      main: [{ kind: "structured", value: decision({ sayToPlayer: "我去砍树了" }) }],
+      persona: [{ kind: "server-error", status: 500 }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "去", origin: "ui" });
+    await flush();
+    expect(rig.says).toEqual(["我去砍树了"]);
+  });
+});
+
+describe("反射层集成（REFLEX）", () => {
+  it("criticalDrop → 引擎 reflex 优先级执行 survive.eat，完成后必触发一轮决策", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.health.criticalDrop", { health: 3 });
+    await flush();
+    expect(rig.engine.invocations.length).toBe(1);
+    expect(rig.engine.invocations[0]?.name).toBe("survive.eat");
+    expect(rig.engine.invocations[0]?.opts?.priority).toBe("reflex");
+    // 反射结束触发新决策，digest 里有反射记录
+    expect(rig.traces.length).toBe(1);
+    expect(rig.traces[0]?.trigger).toBe("skill-finished");
+    expect(userTextOf(rig.fpMain, 0)).toContain("反射触发 survive.eat");
+  });
+
+  it("决策在途被反射抢占：本轮 goalOps 整体作废", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "toolCall", name: "goal.view", args: {} },
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "doomed", kind: "task", desc: "被作废的目标" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "去挖木头", origin: "ui" });
+    rig.bus.publish("test", "perception.health.criticalDrop", { health: 2 }); // 决策在途时抢占
+    await flush(10);
+
+    // goalOps 整体作废：目标未落库
+    const tree = await rig.stores.goals.tree();
+    expect(tree.find((n) => n.id === "doomed")).toBeUndefined();
+    const first = rig.traces[0];
+    expect(first?.summary.outcome).toBe("preempted");
+    expect(first?.summary.goalChanged).toBe(false);
+    // 引擎只收到反射技能，被抢占轮的 mine.block 未提交
+    expect(rig.engine.invocations.map((i) => i.name)).toEqual(["survive.eat"]);
+    // 反射完成续跑了新一轮决策
+    expect(rig.traces.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("显式唤醒", () => {
+  it("cognition.wake(player-command) 立即决策并携带指令上下文", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    rig.cognition.wake({ kind: "player-command", text: "回基地" });
+    await flush();
+    expect(rig.traces.length).toBe(1);
+    expect(userTextOf(rig.fpMain, 0)).toContain("玩家指令：回基地");
+  });
+});
