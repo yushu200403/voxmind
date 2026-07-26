@@ -1,0 +1,35 @@
+{
+  "player": {
+    "status": {
+      "idle": "Standing by",
+      "mining": "Mining {block}",
+      "moving": "Heading to {destination}",
+      "combat": "Fighting {target}",
+      "gathering": "Gathering {resource}",
+      "crafting": "Crafting {item}",
+      "eating": "Eating (hunger {hunger}/20)",
+      "fleeing": "Retreating from danger",
+      "sleeping": "Sleeping, see you at dawn",
+      "following": "Following {player}"
+    }
+  },
+  "skill": {
+    "progress": {
+      "started": "Started skill {skill}",
+      "step": "Skill {skill} in progress: step {step}/{total}",
+      "completed": "Skill {skill} completed in {seconds}s",
+      "failed": "Skill {skill} failed: {reason}",
+      "retrying": "Skill {skill} retry attempt {attempt}"
+    }
+  },
+  "diagnostic": {
+    "firstRun": {
+      "checkingConfig": "First launch: checking configuration",
+      "configOk": "Configuration check passed",
+      "missingApiKey": "Model API key not found, please set {envVar} in the config",
+      "connectingServer": "Connecting to Minecraft server {host}:{port}",
+      "serverOk": "Server connected (version {version})",
+      "serverUnreachable": "Cannot reach server {host}:{port}, check the address and firewall"
+    }
+  }
+}

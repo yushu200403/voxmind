@@ -1,0 +1,35 @@
+{
+  "player": {
+    "status": {
+      "idle": "待命中",
+      "mining": "正在挖掘 {block}",
+      "moving": "正在前往 {destination}",
+      "combat": "正在与 {target} 战斗",
+      "gathering": "正在采集 {resource}",
+      "crafting": "正在合成 {item}",
+      "eating": "正在进食（饥饿值 {hunger}/20）",
+      "fleeing": "正在撤离危险区域",
+      "sleeping": "正在睡觉，天亮见",
+      "following": "正在跟随 {player}"
+    }
+  },
+  "skill": {
+    "progress": {
+      "started": "开始执行技能 {skill}",
+      "step": "技能 {skill} 进行中：第 {step}/{total} 步",
+      "completed": "技能 {skill} 已完成，耗时 {seconds} 秒",
+      "failed": "技能 {skill} 失败：{reason}",
+      "retrying": "技能 {skill} 第 {attempt} 次重试"
+    }
+  },
+  "diagnostic": {
+    "firstRun": {
+      "checkingConfig": "首次启动：正在检查配置文件",
+      "configOk": "配置检查通过",
+      "missingApiKey": "未找到模型 API 密钥，请在配置中填写 {envVar}",
+      "connectingServer": "正在连接 Minecraft 服务器 {host}:{port}",
+      "serverOk": "服务器连接成功（版本 {version}）",
+      "serverUnreachable": "无法连接服务器 {host}:{port}，请检查地址与防火墙"
+    }
+  }
+}

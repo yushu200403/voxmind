@@ -1,0 +1,62 @@
+{
+  "$comment": "全局配置示例：复制为 local.json（已 gitignore）按需修改。密钥只写环境变量名，真实密钥放 .env（VOXMIND_KEY_*），启动脚本用 --env-file 注入。",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 25565,
+    "auth": "offline",
+    "username": "VoxMind",
+    "version": "1.21.1"
+  },
+  "model": {
+    "endpoints": {
+      "im33": {
+        "baseUrl": "https://im33.xyz/v1",
+        "apiKeyEnv": "VOXMIND_KEY_IM33"
+      }
+    },
+    "routes": {
+      "main-brain": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "DeepSeek-V4-Flash",
+        "timeoutMs": 120000
+      },
+      "research": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "DeepSeek-V4-Flash",
+        "timeoutMs": 120000
+      },
+      "gatekeeper": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "llama3.1-8B",
+        "timeoutMs": 1500,
+        "retries": 0
+      },
+      "memory-extract": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "llama3.1-8B",
+        "fallbacks": [
+          { "adapter": "openai-chat-completions", "endpointId": "im33", "model": "DeepSeek-V4-Flash" }
+        ]
+      },
+      "reflection": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "DeepSeek-V4-Flash"
+      },
+      "chat-persona": {
+        "adapter": "openai-chat-completions",
+        "endpointId": "im33",
+        "model": "llama3.1-8B"
+      }
+    },
+    "budgets": { "perPlayerPerHourUsd": 2.0 }
+  },
+  "player": {
+    "owners": [],
+    "lang": "zh-CN"
+  }
+}
