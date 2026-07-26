@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "apps/control-plane/src/**/*.ts",
+    "apps/control-plane/test/**/*.ts",
+    "apps/runtime-host/src/**/*.ts",
+    "apps/runtime-host/test/**/*.ts",
+    "apps/player-runtime/src/**/*.ts",
+    "apps/player-runtime/test/**/*.ts",
+    "scripts/*/src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

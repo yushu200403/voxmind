@@ -1,0 +1,127 @@
+/**
+ * 分层加载：默认 → 全局文件 → 环境变量 → 覆盖层；热更走 IConfigStore.update。
+ * @doc docs/12-persistence-config.md#1241-分层合并
+ */
+import { existsSync, readFileSync } from "node:fs";
+import type { Result, Unsub } from "@voxmind/core";
+import { domainError, err, ok } from "@voxmind/core";
+import {
+  AppConfigSchema,
+  type AppConfig,
+  type IConfigStore,
+  type LoadConfigOptions,
+} from "./contracts";
+
+/** 环境变量别名表：VOXMIND_<别名> → 配置路径。 */
+const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" }> = {
+  SERVER_HOST: { path: ["server", "host"], kind: "string" },
+  SERVER_PORT: { path: ["server", "port"], kind: "number" },
+  SERVER_USERNAME: { path: ["server", "username"], kind: "string" },
+  SERVER_AUTH: { path: ["server", "auth"], kind: "string" },
+  API_PORT: { path: ["control", "apiPort"], kind: "number" },
+  BIND_HOST: { path: ["control", "bindHost"], kind: "string" },
+  DATA_DIR: { path: ["control", "dataDir"], kind: "string" },
+  LOG_LEVEL: { path: ["telemetry", "logLevel"], kind: "string" },
+  PLAYER_LANG: { path: ["player", "lang"], kind: "string" },
+};
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** 深合并：对象递归、数组与标量整体替换。 */
+export function deepMerge(base: unknown, patch: unknown): unknown {
+  if (!isPlainObject(base) || !isPlainObject(patch)) return patch === undefined ? base : patch;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    out[k] = isPlainObject(v) && isPlainObject(out[k]) ? deepMerge(out[k], v) : v;
+  }
+  return out;
+}
+
+function setPath(target: Record<string, unknown>, path: string[], value: unknown): void {
+  let cur = target;
+  for (let i = 0; i < path.length - 1; i++) {
+    const seg = path[i] as string;
+    if (!isPlainObject(cur[seg])) cur[seg] = {};
+    cur = cur[seg] as Record<string, unknown>;
+  }
+  cur[path[path.length - 1] as string] = value;
+}
+
+function envOverlay(env: Record<string, string | undefined>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [alias, spec] of Object.entries(ENV_ALIASES)) {
+    const raw = env[`VOXMIND_${alias}`];
+    if (raw === undefined || raw === "") continue;
+    const value = spec.kind === "number" ? Number(raw) : raw;
+    if (spec.kind === "number" && !Number.isFinite(value as number)) continue;
+    setPath(out, spec.path, value);
+  }
+  return out;
+}
+
+export function loadConfig(opts: LoadConfigOptions = {}): Result<IConfigStore> {
+  let merged: unknown = {};
+
+  if (opts.globalFile !== undefined) {
+    if (existsSync(opts.globalFile)) {
+      try {
+        merged = deepMerge(merged, JSON.parse(readFileSync(opts.globalFile, "utf8")));
+      } catch (e) {
+        return err(
+          domainError("config.bad-file", `cannot parse config file ${opts.globalFile}`, {
+            cause: e,
+          }),
+        );
+      }
+    }
+  }
+
+  merged = deepMerge(merged, envOverlay(opts.env ?? process.env));
+
+  for (const layer of opts.overrides ?? []) {
+    merged = deepMerge(merged, layer);
+  }
+
+  const parsed = AppConfigSchema.safeParse(merged);
+  if (!parsed.success) {
+    return err(
+      domainError("config.invalid", parsed.error.message, {
+        meta: { issues: parsed.error.issues },
+      }),
+    );
+  }
+
+  return ok(createConfigStore(parsed.data, merged));
+}
+
+function createConfigStore(initial: AppConfig, initialRaw: unknown): IConfigStore {
+  let cfg = initial;
+  let raw = initialRaw;
+  const subs = new Set<(c: AppConfig) => void>();
+
+  return {
+    current: () => cfg,
+    update(patch: unknown): Result<AppConfig> {
+      const candidateRaw = deepMerge(raw, patch);
+      const parsed = AppConfigSchema.safeParse(candidateRaw);
+      if (!parsed.success) {
+        return err(
+          domainError("config.invalid-patch", parsed.error.message, {
+            meta: { issues: parsed.error.issues },
+          }),
+        );
+      }
+      cfg = parsed.data;
+      raw = candidateRaw;
+      for (const cb of [...subs]) cb(cfg);
+      return ok(cfg);
+    },
+    subscribe(cb: (c: AppConfig) => void): Unsub {
+      subs.add(cb);
+      return () => subs.delete(cb);
+    },
+  };
+}

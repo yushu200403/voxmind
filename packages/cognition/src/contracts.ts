@@ -1,0 +1,177 @@
+/**
+ * 认知层契约：判定、决策输出、目标栈、工具注册、追踪。
+ * @doc docs/03-agents-orchestration.md#34-分层判定gatekeeper成本与响应的核心
+ * @doc docs/03-agents-orchestration.md#353-决策输出-schema节选
+ */
+import { z } from "zod";
+import type { VoxEvent } from "@voxmind/core";
+import type { GoalKind, GoalNodeRow, GoalStatus } from "@voxmind/persistence";
+
+// ── Gatekeeper（3.4）──────────────────────────────────
+export type Disposition = "REFLEX" | "WAKE_NOW" | "BUFFER" | "IGNORE";
+
+export interface GatekeeperVerdict {
+  disposition: Disposition;
+  priority: "reflex" | "high" | "normal" | "low";
+  importance: number;
+  reason: string;
+  reflexSkill?: string;
+  /** 判定出自哪一级（观测/测试用）。 */
+  tier: 0 | 1 | 2;
+}
+
+/** Tier2 结构化输出 schema（8.5 结构化经此校验）。 */
+export const Tier2OutputSchema = z.object({
+  disposition: z.enum(["WAKE_NOW", "BUFFER", "IGNORE"]),
+  priority: z.enum(["high", "normal", "low"]),
+  importance: z.number().min(0).max(1),
+  reason: z.string(),
+});
+
+export interface IGatekeeper {
+  judge(e: VoxEvent): Promise<GatekeeperVerdict>;
+}
+
+// ── 事件 digest 缓冲（3.4 [必须]）─────────────────────
+export interface DigestEntry {
+  eventType: string;
+  summary: string;
+  importance: number;
+  ts: number;
+  count: number;
+}
+
+export interface IDigestBuffer {
+  add(entry: DigestEntry): void;
+  /** 取出并清空（唤醒时注入决策上下文）。 */
+  drain(): DigestEntry[];
+  peek(): DigestEntry[];
+  size(): number;
+  totalImportance(): number;
+}
+
+// ── 决策输出（3.5.3）──────────────────────────────────
+export const GoalOpSchema = z.object({
+  op: z.enum(["push", "update", "complete", "abandon", "reprioritize"]),
+  node: z.object({
+    id: z.string(),
+    kind: z.enum(["goal", "milestone", "task", "step"]),
+    desc: z.string(),
+    parentId: z.string().nullable().optional(),
+    successCriteria: z.string().optional(),
+  }),
+});
+export type GoalOp = z.infer<typeof GoalOpSchema>;
+
+export const NextActionSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("skill"),
+    skill: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()) }),
+  }),
+  z.object({
+    kind: z.literal("server_command"),
+    serverCommand: z.object({ text: z.string().startsWith("/") }),
+  }),
+  z.object({
+    kind: z.literal("delegate"),
+    delegate: z.object({ agent: z.string(), brief: z.string() }),
+  }),
+  z.object({
+    kind: z.literal("wait"),
+    wait: z.object({
+      reason: z.string(),
+      untilEvent: z.string().optional(),
+      timeoutSec: z.number().positive(),
+    }),
+  }),
+]);
+export type NextAction = z.infer<typeof NextActionSchema>;
+
+export const DecisionOutputSchema = z.object({
+  reasoningDigest: z.string(),
+  goalOps: z.array(GoalOpSchema),
+  nextAction: NextActionSchema,
+  sayToPlayer: z.string().nullable(),
+});
+export type DecisionOutput = z.infer<typeof DecisionOutputSchema>;
+
+// ── 目标栈（3.7）──────────────────────────────────────
+export interface IGoalStack {
+  tree(): Promise<GoalNodeRow[]>;
+  /** 决策收束后一次性原子应用 goalOps（3.5.2）。 */
+  apply(ops: GoalOp[], ts: number): Promise<void>;
+  /** 当前活跃任务链（goal→…→当前叶子）。 */
+  activePath(): Promise<GoalNodeRow[]>;
+  markStatus(id: string, status: GoalStatus, lastError?: string): Promise<void>;
+  bumpAttempts(id: string): Promise<number>;
+  /** 文本投影（上下文装配用，精简）。 */
+  projectText(): Promise<string>;
+  /** 检查点恢复。 */
+  restore(nodes: GoalNodeRow[]): Promise<void>;
+}
+
+export type { GoalKind, GoalNodeRow, GoalStatus };
+
+// ── 工具注册与最小权限（3.9 / 3.14）────────────────────
+export interface CognitionToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  /** 执行器：返回注入回上下文的观察文本。抛错=工具失败（回灌错误文本）。 */
+  execute(args: unknown, ctx: { correlationId: string }): Promise<string>;
+  readonly_: true;
+}
+
+export interface IToolRegistry {
+  register(tool: CognitionToolDef): void;
+  /** 授权工具集（越权调用拒绝 + 审计）。 */
+  grant(agentId: string, toolNames: string[]): void;
+  forAgent(agentId: string): CognitionToolDef[];
+  invoke(agentId: string, name: string, args: unknown, ctx: { correlationId: string }): Promise<string>;
+}
+
+// ── Agent 定义（3.9）──────────────────────────────────
+export interface AgentDef {
+  id: string;
+  role: string;
+  systemPromptId: string;
+  tools: string[];
+  /** 模型路由键（8.3）。 */
+  model: string;
+  budgets: { steps: number; tokens: number; timeoutSec: number };
+}
+
+// ── 决策追踪（3.13）───────────────────────────────────
+export interface DecisionTrace {
+  id: string;
+  ts: number;
+  trigger: string;
+  correlationId: string;
+  summary: {
+    reasoningDigest: string;
+    nextAction: string;
+    goalChanged: boolean;
+    outcome?: string;
+  };
+  detail: {
+    contextBlocks: string[];
+    modelInputChars: number;
+    toolCalls: Array<{ name: string; args: unknown; resultPreview: string }>;
+    decision: DecisionOutput | null;
+    error?: string;
+    durationMs: number;
+    usage?: { inputTokens: number; outputTokens: number };
+    modelUsed?: string;
+  };
+}
+
+export type TraceSink = (t: DecisionTrace) => void;
+
+// ── 唤醒触发 ──────────────────────────────────────────
+export type WakeTrigger =
+  | { kind: "event"; event: VoxEvent }
+  | { kind: "skill-finished"; skill: string; ok: boolean }
+  | { kind: "buffer-threshold" }
+  | { kind: "periodic" }
+  | { kind: "player-command"; text: string }
+  | { kind: "recovery"; note: string };

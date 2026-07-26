@@ -1,0 +1,24 @@
+{
+  "name": "@voxmind/control-plane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@fastify/static": "10.1.2",
+    "@fastify/websocket": "11.3.0",
+    "@voxmind/config": "workspace:*",
+    "@voxmind/core": "workspace:*",
+    "@voxmind/knowledge": "workspace:*",
+    "@voxmind/game-data": "workspace:*",
+    "@voxmind/i18n": "workspace:*",
+    "@voxmind/model-gateway": "workspace:*",
+    "@voxmind/persistence": "workspace:*",
+    "@voxmind/protocol": "workspace:*",
+    "@voxmind/telemetry": "workspace:*",
+    "fastify": "5.10.0",
+    "zod": "4.4.3"
+  }
+}

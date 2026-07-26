@@ -1,0 +1,26 @@
+{
+  "name": "@voxmind/player-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/cognition": "workspace:*",
+    "@voxmind/config": "workspace:*",
+    "@voxmind/core": "workspace:*",
+    "@voxmind/knowledge": "workspace:*",
+    "@voxmind/game-data": "workspace:*",
+    "@voxmind/i18n": "workspace:*",
+    "@voxmind/mc-adapter": "workspace:*",
+    "@voxmind/memory": "workspace:*",
+    "@voxmind/model-gateway": "workspace:*",
+    "@voxmind/perception": "workspace:*",
+    "@voxmind/persistence": "workspace:*",
+    "@voxmind/protocol": "workspace:*",
+    "@voxmind/reliability": "workspace:*",
+    "@voxmind/skills": "workspace:*",
+    "@voxmind/telemetry": "workspace:*"
+  }
+}

@@ -1,0 +1,179 @@
+/**
+ * Adapter 对上暴露的稳定契约（业务只见这些，不见 mineflayer）。
+ * @doc docs/10-library-adaptation.md#102-稳定内部接口adapter-对上暴露的契约
+ */
+import type {
+  ActFailure,
+  ActResult,
+  BlockObs,
+  DomainError,
+  EntityObs,
+  EnvState,
+  InventoryState,
+  ItemStack,
+  NormalizedMcEvent,
+  Result,
+  SelfState,
+  Unsub,
+  Vec3,
+  WorldStateBatch,
+} from "@voxmind/core";
+
+// ── 连接配置 ──────────────────────────────────────────
+export interface McServerConfig {
+  host: string;
+  port: number;
+  username: string;
+  auth: "offline" | "microsoft";
+  version: "1.21.1";
+  /** Microsoft 模式的令牌缓存目录（每玩家隔离，12.5）。 */
+  profilesFolder?: string;
+}
+
+export type ConnStatus = "idle" | "connecting" | "connected" | "disconnected" | "kicked";
+
+// ── 世界状态（喂给感知层 04）──────────────────────────
+export interface WorldSourceView {
+  self(): SelfState | null;
+  inventory(): InventoryState | null;
+  env(): EnvState | null;
+  entities(): EntityObs[];
+  blockAt(pos: Vec3): BlockObs | null;
+  /** 按名称找最近方块（仅已加载区块；未加载返回空数组而非猜测）。 */
+  findBlocks(names: string[], opts: { maxDist: number; count: number }): BlockObs[];
+  isChunkLoaded(pos: Vec3): boolean;
+  /**
+   * 计算预算内的可达性探测；超预算立即返回 'unknown'（10.3.1）。
+   * 不得为填充快照同步计算完整长距离路径。
+   */
+  pathProbe(to: Vec3, budgetMs: number): Promise<"reachable" | "unreachable" | "unknown">;
+}
+
+export interface IWorldSource {
+  onState(cb: (batch: WorldStateBatch) => void): Unsub;
+  onEvent(cb: (e: NormalizedMcEvent) => void): Unsub;
+  view(): WorldSourceView;
+}
+
+// ── 动作执行（供技能层 05）────────────────────────────
+export type NavGoal =
+  | { kind: "pos"; pos: Vec3; range?: number }
+  | { kind: "follow"; entityId: number; range?: number }
+  | { kind: "flee"; from: Vec3; distance: number };
+
+export interface ActOpts {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export type EquipDest = "hand" | "off-hand" | "head" | "chest" | "legs" | "feet";
+
+export interface ContainerHandle {
+  list(): ItemStack[];
+  deposit(itemName: string, count: number): Promise<ActResult>;
+  withdraw(itemName: string, count: number): Promise<ActResult>;
+  close(): Promise<void>;
+}
+
+export interface IActuator {
+  moveTo(goal: NavGoal, opts?: ActOpts): Promise<ActResult>;
+  dig(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
+  /** 把 itemName 放置在 refPos 相邻面（refPos 为支撑方块）。 */
+  placeBlock(refPos: Vec3, face: Vec3, itemName: string, opts?: ActOpts): Promise<ActResult>;
+  attack(entityId: number, opts?: ActOpts): Promise<ActResult>;
+  useItem(opts?: ActOpts & { hand?: "hand" | "off-hand" }): Promise<ActResult>;
+  /** 吃/喝手上物品直至完成。 */
+  consume(itemName: string, opts?: ActOpts): Promise<ActResult>;
+  equip(itemName: string, dest: EquipDest, opts?: ActOpts): Promise<ActResult>;
+  /** 用真实配方合成（内部经 minecraft-data 解析；不存在返回 precondition 失败）。 */
+  craft(itemName: string, count: number, opts?: ActOpts & { craftingTable?: Vec3 }): Promise<ActResult>;
+  smelt(
+    inputItem: string,
+    count: number,
+    furnacePos: Vec3,
+    fuelItem: string,
+    opts?: ActOpts,
+  ): Promise<ActResult>;
+  openContainer(pos: Vec3, opts?: ActOpts): Promise<Result<ContainerHandle, ActFailure>>;
+  dropItem(itemName: string, count?: number, opts?: ActOpts): Promise<ActResult>;
+  sleep(bedPos: Vec3, opts?: ActOpts): Promise<ActResult>;
+  wake(opts?: ActOpts): Promise<ActResult>;
+  lookAt(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
+  activateBlock(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
+  /** 急停：中断寻路/挖掘/攻击等一切在途控制（抢占依赖此，必须可靠）。 */
+  stopAll(): Promise<void>;
+}
+
+// ── 聊天与命令 ────────────────────────────────────────
+export type ChatSendResult = Result<{ echoed?: string }, ActFailure>;
+
+export interface IChatIO {
+  say(text: string): Promise<ChatSendResult>;
+  /** 服务器命令（不设白名单；结果由服务器反馈与后续状态核验，须审计）。 */
+  command(text: `/${string}`): Promise<ChatSendResult>;
+  onMessage(cb: (m: { username: string; text: string; ts: number }) => void): Unsub;
+}
+
+// ── 生命周期 ──────────────────────────────────────────
+export interface ILifecycle {
+  connect(cfg: McServerConfig): Promise<Result<void, DomainError>>;
+  disconnect(): Promise<void>;
+  status(): ConnStatus;
+  onConnected(cb: () => void): Unsub;
+  onKicked(cb: (reason: string) => void): Unsub;
+  onEnd(cb: (reason?: string) => void): Unsub;
+  onError(cb: (e: DomainError) => void): Unsub;
+}
+
+// ── 能力探测 ──────────────────────────────────────────
+export interface ICapabilities {
+  has(feature: McFeature): boolean;
+  mcVersion(): string;
+  libVersions(): Record<string, string>;
+}
+
+export type McFeature = "pathfinder" | "offhand" | "recipe-book" | "villager-trade";
+
+// ── 聚合 ──────────────────────────────────────────────
+export interface McAdapter {
+  world: IWorldSource;
+  act: IActuator;
+  chat: IChatIO;
+  lifecycle: ILifecycle;
+  caps: ICapabilities;
+}
+
+// ── FakeAdapter（10.6.3：业务离线测试）─────────────────
+export interface FakeWorldSetup {
+  self?: Partial<SelfState>;
+  inventory?: ItemStack[];
+  blocks?: BlockObs[];
+  entities?: EntityObs[];
+  env?: Partial<EnvState>;
+}
+
+export interface FakeCtl {
+  /** 推进虚拟时间并触发状态批/事件分发。 */
+  tick(ms?: number): void;
+  setSelf(patch: Partial<SelfState>): void;
+  setInventory(items: ItemStack[]): void;
+  addBlock(b: BlockObs): void;
+  removeBlock(pos: Vec3): void;
+  spawnEntity(e: EntityObs): void;
+  despawnEntity(id: number): void;
+  setEnv(patch: Partial<EnvState>): void;
+  incomingChat(username: string, text: string): void;
+  forceDisconnect(reason?: string): void;
+  forceKick(reason: string): void;
+  /** 让下一次某动作失败（按动作名，如 'dig' / 'moveTo'）。 */
+  failNext(action: string, failure: ActFailure): void;
+  /** 让某动作耗时（模拟慢操作/超时）。 */
+  delayNext(action: string, ms: number): void;
+  /** 已执行动作的记录（断言用）。 */
+  actionLog(): Array<{ action: string; args: unknown }>;
+}
+
+export interface FakeAdapterHandle {
+  adapter: McAdapter;
+  ctl: FakeCtl;
+}

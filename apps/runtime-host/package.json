@@ -1,0 +1,16 @@
+{
+  "name": "@voxmind/runtime-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/config": "workspace:*",
+    "@voxmind/core": "workspace:*",
+    "@voxmind/protocol": "workspace:*",
+    "@voxmind/reliability": "workspace:*",
+    "@voxmind/telemetry": "workspace:*"
+  }
+}

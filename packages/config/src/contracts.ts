@@ -1,0 +1,196 @@
+/**
+ * 配置 schema（单一事实源）与配置存取契约。
+ * @doc docs/12-persistence-config.md#1242-关键配置项节选
+ * @doc docs/08-model-layer.md#83-路由imodelrouter按-agent-选型的核心
+ */
+import { z } from "zod";
+import type { Result, Unsub } from "@voxmind/core";
+
+// ── 模型端点与路由 ─────────────────────────────────────
+export const ModelAdapterIdSchema = z.enum([
+  "openai-chat-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "gemini-generate-content",
+]);
+export type ModelAdapterId = z.infer<typeof ModelAdapterIdSchema>;
+
+export const EmbeddingAdapterIdSchema = z.enum(["openai-embeddings", "gemini-embed-content"]);
+export type EmbeddingAdapterId = z.infer<typeof EmbeddingAdapterIdSchema>;
+
+export const EndpointSchema = z.object({
+  baseUrl: z.url(),
+  /** 密钥所在环境变量名（12.5：密钥绝不入配置明文）。 */
+  apiKeyEnv: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+});
+export type EndpointConfig = z.infer<typeof EndpointSchema>;
+
+export const FallbackRefSchema = z.object({
+  adapter: ModelAdapterIdSchema,
+  endpointId: z.string(),
+  model: z.string(),
+});
+export type FallbackRef = z.infer<typeof FallbackRefSchema>;
+
+export const RouteParamsSchema = z.object({
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().positive().optional(),
+});
+
+export const RouteEntrySchema = z.object({
+  adapter: ModelAdapterIdSchema,
+  endpointId: z.string(),
+  model: z.string(),
+  params: RouteParamsSchema.optional(),
+  timeoutMs: z.number().int().positive().optional(),
+  retries: z.number().int().min(0).optional(),
+  fallbacks: z.array(FallbackRefSchema).optional(),
+  budget: z
+    .object({
+      perCallTokens: z.number().positive().optional(),
+      perHourUsd: z.number().positive().optional(),
+    })
+    .optional(),
+});
+export type RouteEntry = z.infer<typeof RouteEntrySchema>;
+
+export const EmbeddingRouteSchema = z.object({
+  adapter: EmbeddingAdapterIdSchema,
+  endpointId: z.string(),
+  model: z.string(),
+});
+export type EmbeddingRoute = z.infer<typeof EmbeddingRouteSchema>;
+
+/** 单价表（部署者维护；无单价时只显示 Token、不猜金额，08.7）。 */
+export const ModelPriceSchema = z.object({
+  inPerMTok: z.number().min(0),
+  outPerMTok: z.number().min(0),
+  cachedInPerMTok: z.number().min(0).optional(),
+});
+
+// ── 全量配置 ──────────────────────────────────────────
+export const AppConfigSchema = z.object({
+  server: z
+    .object({
+      host: z.string().default("127.0.0.1"),
+      port: z.number().int().min(1).max(65535).default(25565),
+      auth: z.enum(["offline", "microsoft"]).default("offline"),
+      username: z.string().default("VoxMind"),
+      version: z.literal("1.21.1").default("1.21.1"),
+    })
+    .prefault({}),
+  player: z
+    .object({
+      mode: z.enum(["autonomous", "assistant"]).default("autonomous"),
+      /** 可指挥该 AI 的玩家名单（3.12.1 owner 制）。 */
+      owners: z.array(z.string()).default([]),
+      persona: z
+        .object({
+          name: z.string().optional(),
+          style: z.string().optional(),
+        })
+        .prefault({}),
+      lang: z.string().default("zh-CN"),
+      serverPolicy: z
+        .object({
+          attackHz: z.number().positive().nullable().default(null),
+          chatIntervalMs: z.number().positive().nullable().default(null),
+        })
+        .prefault({}),
+      aggressiveness: z.number().min(0).max(1).default(0.4),
+      nightPolicy: z.enum(["return-home", "shelter", "continue"]).default("return-home"),
+    })
+    .prefault({}),
+  model: z
+    .object({
+      endpoints: z.record(z.string(), EndpointSchema).default({}),
+      routes: z.record(z.string(), RouteEntrySchema).default({}),
+      embedding: EmbeddingRouteSchema.optional(),
+      defaults: z
+        .object({
+          timeoutMs: z.number().int().positive().default(60000),
+          retries: z.number().int().min(0).default(2),
+        })
+        .prefault({}),
+      budgets: z
+        .object({
+          perPlayerPerHourUsd: z.number().positive().default(2.0),
+        })
+        .prefault({}),
+      prices: z.record(z.string(), ModelPriceSchema).default({}),
+    })
+    .prefault({}),
+  gatekeeper: z
+    .object({
+      bufferMaxEvents: z.number().int().positive().default(8),
+      bufferMaxSec: z.number().positive().default(45),
+      tier2Enabled: z.boolean().default(true),
+      maxDigestEntries: z.number().int().positive().default(64),
+      minDecisionIntervalMs: z.number().int().min(0).default(2000),
+    })
+    .prefault({}),
+  cognition: z
+    .object({
+      maxToolSteps: z.number().int().positive().default(6),
+      decisionTimeoutSec: z.number().positive().default(90),
+      maxDecisionTokens: z.number().int().positive().default(24000),
+    })
+    .prefault({}),
+  memory: z
+    .object({
+      reflectEverySec: z.number().positive().default(600),
+      maxLongTermMB: z.number().positive().default(512),
+      persistPlayerChat: z.boolean().default(false),
+    })
+    .prefault({}),
+  knowledge: z
+    .object({
+      onlineFallback: z.boolean().default(true),
+      offlineOnly: z.boolean().default(false),
+      kbDir: z.string().default("data/kb"),
+    })
+    .prefault({}),
+  reliability: z
+    .object({
+      checkpointEverySec: z.number().positive().default(60),
+      healthRestartHours: z.number().positive().nullable().default(null),
+      maxRestartsPer10min: z.number().int().positive().default(5),
+      heartbeatIntervalMs: z.number().int().positive().default(5000),
+      heartbeatMissTimeoutMs: z.number().int().positive().default(15000),
+    })
+    .prefault({}),
+  telemetry: z
+    .object({
+      logLevel: z.enum(["error", "warn", "info", "debug"]).default("info"),
+      retentionDays: z.number().positive().default(7),
+      /** 产品要求固定 200；schema 拒绝其他值（12.4.2）。 */
+      decisionTraceLimitPerPlayer: z.literal(200).default(200),
+    })
+    .prefault({}),
+  control: z
+    .object({
+      apiPort: z.number().int().min(1).max(65535).default(7860),
+      bindHost: z.string().default("127.0.0.1"),
+      dataDir: z.string().default("data"),
+    })
+    .prefault({}),
+});
+export type AppConfig = z.infer<typeof AppConfigSchema>;
+
+// ── 存取契约 ──────────────────────────────────────────
+export interface IConfigStore {
+  current(): AppConfig;
+  /** 校验通过才应用并通知订阅者；失败返回 err 且保留旧值。 */
+  update(patch: unknown): Result<AppConfig>;
+  subscribe(cb: (cfg: AppConfig) => void): Unsub;
+}
+
+export interface LoadConfigOptions {
+  /** 全局配置 JSON 文件路径（不存在则跳过）。 */
+  globalFile?: string;
+  /** 环境变量（默认 process.env；VOXMIND_* 别名表见 loader）。 */
+  env?: Record<string, string | undefined>;
+  /** 依次深合并的覆盖层（如玩家级配置）。 */
+  overrides?: unknown[];
+}

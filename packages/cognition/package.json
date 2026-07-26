@@ -1,0 +1,20 @@
+{
+  "name": "@voxmind/cognition",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/config": "workspace:*",
+    "@voxmind/core": "workspace:*",
+    "@voxmind/knowledge": "workspace:*",
+    "@voxmind/memory": "workspace:*",
+    "@voxmind/model-gateway": "workspace:*",
+    "@voxmind/perception": "workspace:*",
+    "@voxmind/persistence": "workspace:*",
+    "@voxmind/skills": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

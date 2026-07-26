@@ -1,0 +1,14 @@
+{
+  "name": "@voxmind/test-mc-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@voxmind/config": "workspace:*",
+    "@voxmind/core": "workspace:*",
+    "@voxmind/game-data": "workspace:*",
+    "@voxmind/mc-adapter": "workspace:*",
+    "@voxmind/model-gateway": "workspace:*",
+    "@voxmind/telemetry": "workspace:*"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@voxmind/perception",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/core": "workspace:*",
+    "@voxmind/mc-adapter": "workspace:*"
+  }
+}

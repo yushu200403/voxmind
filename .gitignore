@@ -3,8 +3,14 @@ dist/
 .env
 .env.*
 data/players/
+data/control/
 *.log
 .DS_Store
 %SystemDrive%/
 .claude/
 开工准备清单-回复.md
+.tools/
+*.tsbuildinfo
+coverage/
+config/local.json
+config/local.*.json

@@ -1,0 +1,13 @@
+{
+  "name": "@voxmind/game-data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/core": "workspace:*",
+    "minecraft-data": "3.111.0"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@voxmind/knowledge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@voxmind/core": "workspace:*",
+    "@voxmind/game-data": "workspace:*",
+    "@voxmind/persistence": "workspace:*"
+  }
+}
