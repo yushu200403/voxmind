@@ -38,7 +38,7 @@ export const en: UiMessages = {
   "players.action.delete": "Delete",
   "players.confirmStop": "Stop player {{name}}?",
   "players.confirmDelete":
-    "Delete player {{name}}? Its data will be handled per the cleanup policy. This cannot be undone.",
+    "Delete player {{name}}? Its data directory will be deleted as well. This cannot be undone.",
 
   "create.title": "Create Player",
   "create.name": "Name",

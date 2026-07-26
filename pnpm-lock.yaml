@@ -119,6 +119,9 @@ importers:
       '@voxmind/telemetry':
         specifier: workspace:*
         version: link:../../packages/telemetry
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
   apps/runtime-host:
     dependencies:
@@ -353,6 +356,9 @@ importers:
       '@voxmind/model-gateway':
         specifier: workspace:*
         version: link:../../packages/model-gateway
+      '@voxmind/runtime-host':
+        specifier: workspace:*
+        version: link:../../apps/runtime-host
       '@voxmind/telemetry':
         specifier: workspace:*
         version: link:../../packages/telemetry

@@ -19,7 +19,14 @@
  */
 import { createBot } from "mineflayer";
 import type { Bot, BotOptions } from "mineflayer";
-import { Movements, goals, pathfinder as pathfinderPlugin } from "mineflayer-pathfinder";
+// mineflayer-pathfinder 是 CJS，其 `goals: require('./lib/goals')` 写法无法被
+// cjs-module-lexer 识别为命名导出——真实 Node ESM（tsx 直跑）下命名导入 goals 会抛
+// SyntaxError（vitest 的 Vite interop 掩盖了该问题，M0 探针实测暴露）。
+// 必须 default 导入整个 module.exports 再解构；类型经 import type 引用。
+import pathfinderPkg from "mineflayer-pathfinder";
+import type { goals as PfGoals } from "mineflayer-pathfinder";
+
+const { Movements, goals, pathfinder: pathfinderPlugin } = pathfinderPkg;
 import { Vec3 as MfVec3 } from "vec3";
 import {
   CancelledError,
@@ -620,7 +627,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     return it;
   };
 
-  const buildGoal = (b: Bot, goal: NavGoal): goals.Goal => {
+  const buildGoal = (b: Bot, goal: NavGoal): PfGoals.Goal => {
     if (goal.kind === "pos") {
       return new goals.GoalNear(goal.pos.x, goal.pos.y, goal.pos.z, goal.range ?? 1);
     }

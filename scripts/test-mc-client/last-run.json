@@ -1,0 +1,20 @@
+{
+  "ranAt": "2026-07-26T14:02:04.335Z",
+  "full": false,
+  "results": [
+    {
+      "id": "F-01",
+      "status": "FAIL",
+      "evidence": {
+        "uncaughtError": "SyntaxError: The requested module 'mineflayer-pathfinder' does not provide an export named 'goals'"
+      },
+      "durationMs": 150
+    }
+  ],
+  "summary": {
+    "pass": 0,
+    "fail": 1,
+    "skip": 0,
+    "total": 1
+  }
+}

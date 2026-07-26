@@ -36,7 +36,7 @@ export const zhCN = {
   "players.action.restart": "重启",
   "players.action.delete": "删除",
   "players.confirmStop": "确认停止玩家 {{name}}？",
-  "players.confirmDelete": "确认删除玩家 {{name}}？其数据将按清理策略处理，此操作不可恢复。",
+  "players.confirmDelete": "确认删除玩家 {{name}}？其数据目录将一并删除，此操作不可恢复。",
 
   "create.title": "创建玩家",
   "create.name": "名称",

@@ -9,6 +9,7 @@
     "@voxmind/game-data": "workspace:*",
     "@voxmind/mc-adapter": "workspace:*",
     "@voxmind/model-gateway": "workspace:*",
+    "@voxmind/runtime-host": "workspace:*",
     "@voxmind/telemetry": "workspace:*"
   }
 }

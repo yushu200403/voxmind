@@ -151,13 +151,27 @@ export function normalizePlayer(raw: unknown): PlayerSummary | null {
   const id = str(rec["id"]) ?? str(rec["playerId"]);
   if (id === undefined) return null;
   const name = str(rec["name"]) ?? id;
-  const status = oneOf(rec["status"], PLAYER_STATUSES) ?? "stopped";
-  // 状态快照可能内嵌在 state 字段
-  const state = normalizeStateSummary(rec["state"] ?? rec) ?? {};
+  // control-plane 实际形状（事实源）：PlayerRow 平铺字段 +
+  // runtime:{state,health,lastHeartbeatTs,hostStatus} + costLastHour:{usd,...}
+  const runtime = asRecord(rec["runtime"]);
+  // hostStatus 含 starting/restarting/crashed 等瞬态（落库 status 只有稳态），更即时，优先采用
+  const status =
+    oneOf(runtime?.["hostStatus"], PLAYER_STATUSES) ??
+    oneOf(rec["status"], PLAYER_STATUSES) ??
+    "stopped";
+  // 状态快照：实际在 runtime.state；兼容旧的 state 字段内嵌或平铺形状
+  const state = normalizeStateSummary(runtime?.["state"] ?? rec["state"] ?? rec) ?? {};
+  const cost = asRecord(rec["costLastHour"]);
   const costPerHourUsd =
-    num(rec["costPerHourUsd"]) ?? num(rec["usdPerHour"]) ?? num(rec["costPerHour"]);
+    num(rec["costPerHourUsd"]) ??
+    num(rec["usdPerHour"]) ??
+    num(rec["costPerHour"]) ??
+    (cost !== null ? num(cost["usd"]) : undefined);
   const lastHeartbeatTs =
-    num(rec["lastHeartbeatTs"]) ?? num(rec["lastHeartbeatAt"]) ?? num(rec["lastHeartbeat"]);
+    (runtime !== null ? num(runtime["lastHeartbeatTs"]) : undefined) ??
+    num(rec["lastHeartbeatTs"]) ??
+    num(rec["lastHeartbeatAt"]) ??
+    num(rec["lastHeartbeat"]);
   const currentGoal = str(rec["currentGoal"]) ?? state.currentGoal;
   return {
     id,
@@ -194,12 +208,13 @@ export function normalizeTrace(raw: unknown): TraceItem | null {
   if (outer === null) return null;
   // 兼容 { op:'trace', item } / { item } / 裸 TraceItem
   const rec = asRecord(outer["item"]) ?? outer;
-  const seq = num(rec["seq"]) ?? 0;
+  // control-plane 实际键名：REST 用 seq/corrId，WS traces 频道用 traceSeq/corrId
+  const seq = num(rec["seq"]) ?? num(rec["traceSeq"]) ?? 0;
   const ts = num(rec["ts"]) ?? 0;
   const id = str(rec["id"]) ?? `${String(seq)}-${String(ts)}`;
   const summary = asRecord(rec["summary"]) ?? {};
   const detail = asRecord(rec["detail"]);
-  const correlationId = str(rec["correlationId"]);
+  const correlationId = str(rec["correlationId"]) ?? str(rec["corrId"]);
   return {
     id,
     seq,
@@ -283,12 +298,14 @@ export const api = {
     return normalizePlayer(raw);
   },
 
+  /** 请求体与 control-plane CreatePlayerSchema 一致：serverHost/serverPort 平铺，语言字段名 lang。 */
   async createPlayer(input: CreatePlayerInput): Promise<PlayerSummary | null> {
     const raw = await post<unknown>("/players", {
       name: input.name,
-      server: { host: input.host, port: input.port },
+      serverHost: input.host,
+      serverPort: input.port,
       owners: input.owners,
-      locale: input.locale,
+      lang: input.locale,
     });
     return normalizePlayer(raw);
   },
@@ -297,11 +314,13 @@ export const api = {
   stopPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/stop`),
   restartPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/restart`),
 
+  /** ?purge=true：连玩家数据目录一并删除（与确认弹窗「数据目录将一并删除」文案一致）。 */
   deletePlayer: (id: string): Promise<unknown> =>
-    request(`/players/${pid(id)}?confirm=true`, { method: "DELETE" }),
+    request(`/players/${pid(id)}?purge=true`, { method: "DELETE" }),
 
-  sendCommand: (id: string, nl: string): Promise<unknown> =>
-    post(`/players/${pid(id)}/command`, { nl }),
+  /** 请求体字段名是 text（服务端收到后才转为 ControlCommand 的 nl 下发）。 */
+  sendCommand: (id: string, text: string): Promise<unknown> =>
+    post(`/players/${pid(id)}/command`, { text }),
 
   sendChat: (id: string, text: string): Promise<unknown> =>
     post(`/players/${pid(id)}/chat`, { text }),
@@ -337,8 +356,11 @@ export function defaultWsUrl(): string {
 /**
  * 多路复用 WS：一条连接订阅多玩家多频道；频道按引用计数管理
  * （列表页与详情页可各自 subscribe/unsubscribe 同一频道互不干扰）。
- * 重连成功后按各频道 lastSeq 请求补投；收到 resync_required 时清 seq 并
- * 以 kind:'resync' 通知监听者重拉快照。
+ * 与 control-plane ws.ts 的实际协议对齐：客户端只有两种消息——
+ * {type:'subscribe',channels} 与逐频道的 {type:'resume',channel,lastSeq}；
+ * 服务端没有 unsubscribe 消息，退订只做本地引用计数与事件过滤。
+ * 重连/重订阅时对已知 lastSeq 的频道发 resume 请求补投；收到
+ * resync_required 时清 seq 并以 kind:'resync' 通知监听者重拉快照。
  */
 export class WsClient {
   private ws: WebSocket | null = null;
@@ -382,24 +404,19 @@ export class WsClient {
       this.refCounts.set(c, n + 1);
       if (n === 0) fresh.push(c);
     }
-    if (fresh.length > 0 && this.isOpen()) {
-      this.send({ type: "subscribe", channels: fresh, resume: this.resumeMap(fresh) });
-    }
+    if (fresh.length > 0 && this.isOpen()) this.sendSubscriptions(fresh);
   }
 
+  /**
+   * 本地退订：服务端协议没有 unsubscribe 消息（发了只会收 ws.bad-message），
+   * 因此只减引用计数；该频道后续事件在 handleMessage 里过滤不上抛，
+   * 但 lastSeq 仍持续跟踪，便于重新订阅时无缝 resume。
+   */
   unsubscribe(channels: readonly string[]): void {
-    const gone: string[] = [];
     for (const c of channels) {
       const n = this.refCounts.get(c) ?? 0;
-      if (n <= 1) {
-        this.refCounts.delete(c);
-        if (n === 1) gone.push(c);
-      } else {
-        this.refCounts.set(c, n - 1);
-      }
-    }
-    if (gone.length > 0 && this.isOpen()) {
-      this.send({ type: "unsubscribe", channels: gone });
+      if (n <= 1) this.refCounts.delete(c);
+      else this.refCounts.set(c, n - 1);
     }
   }
 
@@ -427,9 +444,7 @@ export class WsClient {
       this.reconnectDelayMs = 1_000;
       this.setStatus("open");
       const all = [...this.refCounts.keys()];
-      if (all.length > 0) {
-        this.send({ type: "subscribe", channels: all, resume: this.resumeMap(all) });
-      }
+      if (all.length > 0) this.sendSubscriptions(all);
     };
     ws.onmessage = (e: MessageEvent) => {
       if (this.ws === ws) this.handleMessage(e.data as unknown);
@@ -454,13 +469,20 @@ export class WsClient {
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 15_000);
   }
 
-  private resumeMap(channels: readonly string[]): Record<string, number> {
-    const out: Record<string, number> = {};
+  /**
+   * 按服务端实际协议（control-plane ws.ts ClientMsgSchema）发起订阅：
+   *  - 已知 lastSeq 的频道逐条发 {type:'resume', channel, lastSeq}——服务端会
+   *    把该频道加入订阅并在缓存窗口内补投缺失事件，缺口过大则回 resync_required；
+   *  - 其余频道合并为一条 {type:'subscribe', channels}。
+   */
+  private sendSubscriptions(channels: readonly string[]): void {
+    const noSeq: string[] = [];
     for (const c of channels) {
       const s = this.lastSeq.get(c);
-      if (s !== undefined) out[c] = s;
+      if (s !== undefined) this.send({ type: "resume", channel: c, lastSeq: s });
+      else noSeq.push(c);
     }
-    return out;
+    if (noSeq.length > 0) this.send({ type: "subscribe", channels: noSeq });
   }
 
   private send(msg: unknown): void {
@@ -484,6 +506,8 @@ export class WsClient {
       if (seq === undefined) return;
       const prev = this.lastSeq.get(channel);
       if (prev === undefined || seq > prev) this.lastSeq.set(channel, seq);
+      // 本地已退订的频道（服务端不支持退订，仍会推送）：只跟踪 seq，不上抛
+      if (!this.refCounts.has(channel)) return;
       this.emit({
         kind: "event",
         channel,
@@ -493,6 +517,7 @@ export class WsClient {
       });
     } else if (type === "resync_required" && channel !== undefined) {
       this.lastSeq.delete(channel);
+      if (!this.refCounts.has(channel)) return;
       this.emit({ kind: "resync", channel, ts: Date.now(), seq: -1, payload: rec["snapshot"] });
     }
   }

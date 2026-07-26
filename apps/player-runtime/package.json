@@ -21,6 +21,7 @@
     "@voxmind/protocol": "workspace:*",
     "@voxmind/reliability": "workspace:*",
     "@voxmind/skills": "workspace:*",
-    "@voxmind/telemetry": "workspace:*"
+    "@voxmind/telemetry": "workspace:*",
+    "zod": "4.4.3"
   }
 }
