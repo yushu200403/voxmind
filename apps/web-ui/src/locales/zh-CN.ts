@@ -1,0 +1,83 @@
+/**
+ * UI 文案 · 简体中文（默认语言）。键为扁平命名空间（i18n 初始化 keySeparator=false）。
+ * en.ts 通过 UiMessages 类型强制与本文件键集完全一致（docs/14.6 键完整性）。
+ * @doc docs/14-i18n.md#143-资源组织与运行时
+ */
+export const zhCN = {
+  "app.connected": "已连接",
+  "app.connecting": "连接中",
+  "app.disconnected": "未连接",
+  "app.language": "语言",
+
+  "common.back": "返回",
+  "common.cancel": "取消",
+  "common.loading": "加载中…",
+  "common.none": "无",
+
+  "players.title": "玩家列表",
+  "players.create": "创建玩家",
+  "players.empty": "还没有玩家，点击「创建玩家」开始。",
+  "players.status.starting": "启动中",
+  "players.status.running": "运行中",
+  "players.status.stopped": "已停止",
+  "players.status.crashed": "已崩溃",
+  "players.status.restarting": "重启中",
+  "players.status.quarantined": "已隔离",
+  "players.health": "生命",
+  "players.food": "饥饿",
+  "players.goal": "当前目标",
+  "players.costPerHour": "每小时成本",
+  "players.costValue": "${{usd}}/时",
+  "players.heartbeat": "最近心跳",
+  "players.heartbeat.never": "从未",
+  "players.heartbeat.ago": "{{s}} 秒前",
+  "players.action.start": "启动",
+  "players.action.stop": "停止",
+  "players.action.restart": "重启",
+  "players.action.delete": "删除",
+  "players.confirmStop": "确认停止玩家 {{name}}？",
+  "players.confirmDelete": "确认删除玩家 {{name}}？其数据将按清理策略处理，此操作不可恢复。",
+
+  "create.title": "创建玩家",
+  "create.name": "名称",
+  "create.host": "服务器地址",
+  "create.port": "端口",
+  "create.owners": "Owners（逗号分隔）",
+  "create.ownersHint": "例：Alice,Bob —— 这些游戏内玩家可对其下指令",
+  "create.locale": "语言",
+  "create.submit": "创建",
+  "create.invalid": "请检查表单：名称、服务器地址必填，端口须为 1–65535。",
+
+  "detail.stateTitle": "实时状态",
+  "detail.status": "状态",
+  "detail.connection": "连接",
+  "detail.connection.connecting": "连接中",
+  "detail.connection.connected": "已连接",
+  "detail.connection.disconnected": "已断开",
+  "detail.connection.kicked": "被踢出",
+  "detail.position": "坐标",
+  "detail.dimension": "维度",
+  "detail.skill": "当前技能",
+  "detail.tracesTitle": "决策追踪（最近 200 条）",
+  "detail.tracesEmpty": "暂无决策追踪。",
+  "detail.trace.trigger": "触发",
+  "detail.trace.decision": "决策",
+  "detail.trace.next": "下一动作",
+  "detail.trace.detail": "完整详情",
+  "detail.commandPlaceholder": "下发自然语言指令（如：去挖 8 块铁矿）",
+  "detail.commandSend": "下发指令",
+  "detail.chatPlaceholder": "以玩家身份和它说话…",
+  "detail.chatSend": "发送聊天",
+
+  "toast.fetchError": "请求失败：{{message}}",
+  "toast.created": "玩家已创建",
+  "toast.started": "已发送启动请求",
+  "toast.stopped": "已发送停止请求",
+  "toast.restarted": "已发送重启请求",
+  "toast.deleted": "玩家已删除",
+  "toast.commandSent": "指令已下发",
+  "toast.chatSent": "聊天已发送",
+} as const;
+
+/** 全部 locale 必须实现的键集（以 zh-CN 为基准）。 */
+export type UiMessages = { [K in keyof typeof zhCN]: string };

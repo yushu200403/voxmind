@@ -1,0 +1,554 @@
+/*
+ * VoxMind 管理台 · 深色主题（单一样式表，不引 UI 框架）。
+ * 状态色约定：running=绿 stopped=灰 crashed/quarantined=红 starting/restarting=黄。
+ * @doc docs/11-web-ui-api.md#114-前端-spa-功能
+ */
+
+:root {
+  --bg: #0f1115;
+  --bg-raised: #161a22;
+  --bg-inset: #0b0d11;
+  --border: #232837;
+  --text: #e6e9ef;
+  --text-muted: #8a919e;
+  --accent: #4d8dff;
+  --green: #34c26b;
+  --gray: #8a919e;
+  --red: #e5534b;
+  --yellow: #d9a521;
+  --health: #ff6b5e;
+  --food: #d9a521;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 15px;
+  margin: 0 0 12px;
+  color: var(--text);
+}
+
+/* ── 顶栏 ─────────────────────────────── */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 20px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brand {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.ws-open {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+
+.ws-connecting {
+  background: var(--yellow);
+}
+
+.ws-closed {
+  background: var(--red);
+}
+
+.ws-label {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ── 布局 ─────────────────────────────── */
+.page {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.page-head h1 {
+  flex: 1;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+/* ── 卡片 ─────────────────────────────── */
+.card {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.player-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.card-main {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 14px 14px 4px;
+  cursor: pointer;
+}
+
+.card-main:hover {
+  background: rgb(255 255 255 / 3%);
+}
+
+.card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.player-name {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.card-meta {
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.card-meta div,
+.kv div {
+  display: flex;
+  gap: 8px;
+}
+
+.card-meta dt,
+.kv dt {
+  color: var(--text-muted);
+  min-width: 84px;
+  flex-shrink: 0;
+}
+
+.card-meta dd,
+.kv dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv {
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* ── 状态徽章 ─────────────────────────── */
+.badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge-running {
+  color: var(--green);
+  background: rgb(52 194 107 / 12%);
+}
+
+.badge-stopped {
+  color: var(--gray);
+  background: rgb(138 145 158 / 14%);
+}
+
+.badge-crashed,
+.badge-quarantined {
+  color: var(--red);
+  background: rgb(229 83 75 / 14%);
+}
+
+.badge-starting,
+.badge-restarting {
+  color: var(--yellow);
+  background: rgb(217 165 33 / 14%);
+}
+
+/* ── 生命/饥饿条 ──────────────────────── */
+.stat-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.stat-bar-label {
+  color: var(--text-muted);
+  min-width: 32px;
+  font-size: 12px;
+}
+
+.stat-bar-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+
+.stat-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+
+.fill-health {
+  background: var(--health);
+}
+
+.fill-food {
+  background: var(--food);
+}
+
+.stat-bar-value {
+  min-width: 44px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 按钮 ─────────────────────────────── */
+.btn {
+  background: var(--bg-inset);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: var(--text-muted);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.1);
+  border-color: var(--accent);
+}
+
+.btn-danger {
+  color: var(--red);
+  border-color: rgb(229 83 75 / 45%);
+}
+
+.btn-danger:hover {
+  background: rgb(229 83 75 / 12%);
+  border-color: var(--red);
+}
+
+.btn-small {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+/* ── 表单 / 弹层 ──────────────────────── */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 55%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+.modal {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  width: min(420px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal h2 {
+  margin: 0;
+}
+
+.modal label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+input,
+select {
+  background: var(--bg-inset);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font: inherit;
+}
+
+input:focus,
+select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.lang-switch select {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+/* ── 详情页 ───────────────────────────── */
+.detail-grid {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.command-box {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.command-box input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 决策追踪 ─────────────────────────── */
+.trace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.trace-row details {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.trace-row summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.trace-row summary::-webkit-details-marker {
+  display: none;
+}
+
+.trace-row details[open] summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.trace-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 66px;
+}
+
+.trace-field {
+  display: inline-flex;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trace-field em {
+  font-style: normal;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.trace-detail {
+  padding: 8px 10px;
+}
+
+.trace-detail em {
+  font-style: normal;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.trace-detail pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* ── Toast ────────────────────────────── */
+.toast-host {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 100;
+  max-width: min(360px, 90vw);
+}
+
+.toast {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 40%);
+  animation: toast-in 0.18s ease-out;
+}
+
+.toast-error {
+  border-color: rgb(229 83 75 / 55%);
+  color: var(--red);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

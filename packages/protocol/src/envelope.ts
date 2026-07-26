@@ -15,6 +15,10 @@ export const EnvelopeKindSchema = z.enum([
   "event",
   "ack",
   "error",
+  /** 需要应答的请求（如 Runtime→控制面的模型代理调用）。 */
+  "request",
+  /** 对 request 的应答（payload 内 forId 关联请求 envelope id）。 */
+  "response",
 ]);
 export type EnvelopeKind = z.infer<typeof EnvelopeKindSchema>;
 

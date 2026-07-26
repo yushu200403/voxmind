@@ -110,6 +110,69 @@ export const ErrorPayloadSchema = z.object({
   message: z.string(),
 });
 
+// ── 模型代理（Runtime→控制面集中 Gateway，docs/08 · 8.3.1）──────
+// Runtime 不持有 API Key；chatStructured 的 zod 校验在 Runtime 侧完成
+// （zod schema 不可序列化），IPC 只传 JSON Schema 与归一化请求。
+export const ModelProxyRequestSchema = z.object({
+  op: z.literal("model.chat"),
+  routeKey: z.string(),
+  playerId: z.string(),
+  /** 归一化 ChatRequest（JSON 可序列化；含可选 responseSchema/toolChoice）。 */
+  chatReq: z.record(z.string(), z.unknown()),
+});
+export type ModelProxyRequest = z.infer<typeof ModelProxyRequestSchema>;
+
+export const ModelProxyResponseSchema = z.object({
+  op: z.literal("model.chat.result"),
+  /** 对应请求 envelope 的 id。 */
+  forId: z.string(),
+  ok: z.boolean(),
+  /** ok=true：ChatOutcome；ok=false：ModelError（均 JSON 序列化）。 */
+  outcome: z.record(z.string(), z.unknown()).optional(),
+  error: z.record(z.string(), z.unknown()).optional(),
+});
+export type ModelProxyResponse = z.infer<typeof ModelProxyResponseSchema>;
+
+// ── runtime-host 管理命令（控制面→host）与状态事件（host→控制面）──
+export const HostCommandSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("host.spawn"),
+    playerId: z.string(),
+    /** 该玩家数据目录（host 传给子进程 VOXMIND_PLAYER_DIR）。 */
+    playerDir: z.string(),
+    /** 合并后的玩家配置（AppConfig 形状的覆盖层）。 */
+    config: z.record(z.string(), z.unknown()),
+  }),
+  z.object({ op: z.literal("host.stop"), playerId: z.string() }),
+  z.object({ op: z.literal("host.restart"), playerId: z.string() }),
+]);
+export type HostCommand = z.infer<typeof HostCommandSchema>;
+
+export const HostEventSchema = z.object({
+  op: z.literal("host.player-status"),
+  playerId: z.string(),
+  status: z.enum(["starting", "running", "stopped", "crashed", "restarting", "quarantined"]),
+  detail: z.string().optional(),
+});
+export type HostEvent = z.infer<typeof HostEventSchema>;
+
+// ── 路由包装（控制面 ↔ host ↔ player 子进程的寻址）────────────
+/** 控制面→host：把 inner envelope 转投给某玩家子进程。 */
+export const RelayToPlayerSchema = z.object({
+  op: z.literal("relay"),
+  playerId: z.string(),
+  inner: z.record(z.string(), z.unknown()),
+});
+export type RelayToPlayer = z.infer<typeof RelayToPlayerSchema>;
+
+/** host→控制面：来自某玩家子进程的 inner envelope。 */
+export const FromPlayerSchema = z.object({
+  op: z.literal("from-player"),
+  playerId: z.string(),
+  inner: z.record(z.string(), z.unknown()),
+});
+export type FromPlayer = z.infer<typeof FromPlayerSchema>;
+
 // ── 解析辅助 ──────────────────────────────────────────
 function parseWith<S extends z.ZodType>(schema: S, payload: unknown, what: string): Result<z.infer<S>> {
   const r = schema.safeParse(payload);
@@ -127,3 +190,15 @@ export const parseTelemetry = (p: unknown): Result<Telemetry> =>
   parseWith(TelemetrySchema, p, "telemetry");
 export const parseHandshake = (p: unknown): Result<Handshake> =>
   parseWith(HandshakeSchema, p, "handshake");
+export const parseModelProxyRequest = (p: unknown): Result<ModelProxyRequest> =>
+  parseWith(ModelProxyRequestSchema, p, "model-proxy-request");
+export const parseModelProxyResponse = (p: unknown): Result<ModelProxyResponse> =>
+  parseWith(ModelProxyResponseSchema, p, "model-proxy-response");
+export const parseHostCommand = (p: unknown): Result<HostCommand> =>
+  parseWith(HostCommandSchema, p, "host-command");
+export const parseHostEvent = (p: unknown): Result<HostEvent> =>
+  parseWith(HostEventSchema, p, "host-event");
+export const parseRelayToPlayer = (p: unknown): Result<RelayToPlayer> =>
+  parseWith(RelayToPlayerSchema, p, "relay");
+export const parseFromPlayer = (p: unknown): Result<FromPlayer> =>
+  parseWith(FromPlayerSchema, p, "from-player");

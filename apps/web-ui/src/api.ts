@@ -1,0 +1,514 @@
+/**
+ * 控制面访问层：REST 客户端（fetch 包装 + 响应归一化）与 WS 客户端
+ * （subscribe/resume/自动重连带 lastSeq，docs/11.3）。
+ * UI 只经 /api/v1 与 WS 访问后端，不 import 后端模块（docs/11.1）；
+ * 后端响应形状在集成期可能微调，这里对边界数据做防御性归一化后再进类型世界。
+ * @doc docs/11-web-ui-api.md#112-后端-apirest
+ */
+
+export const API_BASE = "/api/v1";
+
+// ── 领域类型（与 @voxmind/protocol 的线上形状对齐，但不 import 后端包）──
+
+export const PLAYER_STATUSES = [
+  "starting",
+  "running",
+  "stopped",
+  "crashed",
+  "restarting",
+  "quarantined",
+] as const;
+export type PlayerStatus = (typeof PLAYER_STATUSES)[number];
+
+export const CONNECTION_STATES = ["connecting", "connected", "disconnected", "kicked"] as const;
+export type ConnectionState = (typeof CONNECTION_STATES)[number];
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface PlayerSummary {
+  id: string;
+  name: string;
+  status: PlayerStatus;
+  connection?: ConnectionState;
+  health?: number;
+  food?: number;
+  position?: Vec3;
+  dimension?: string;
+  currentGoal?: string;
+  currentSkill?: string;
+  costPerHourUsd?: number;
+  lastHeartbeatTs?: number;
+}
+
+/** WS state 频道快照的 UI 子集（protocol.StateSummary 对齐）。 */
+export interface StateSummaryLite {
+  connection?: ConnectionState;
+  health?: number;
+  food?: number;
+  position?: Vec3;
+  dimension?: string;
+  currentGoal?: string;
+  currentSkill?: string;
+}
+
+/** 决策追踪条目（protocol.TraceItem 对齐）。 */
+export interface TraceItem {
+  id: string;
+  seq: number;
+  ts: number;
+  summary: Record<string, unknown>;
+  detail?: Record<string, unknown>;
+  correlationId?: string;
+}
+
+export interface CreatePlayerInput {
+  name: string;
+  host: string;
+  port: number;
+  owners: string[];
+  locale: "zh-CN" | "en";
+}
+
+// ── 基础工具：边界数据归一化 ───────────────────────────
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+function oneOf<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
+  return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
+function vec3(v: unknown): Vec3 | undefined {
+  const r = asRecord(v);
+  if (r === null) return undefined;
+  const x = num(r["x"]);
+  const y = num(r["y"]);
+  const z = num(r["z"]);
+  return x !== undefined && y !== undefined && z !== undefined ? { x, y, z } : undefined;
+}
+
+/** 列表响应可能是裸数组或 { data|items|players: [...] } 包装。 */
+function toArray(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  const r = asRecord(raw);
+  if (r !== null) {
+    for (const key of ["data", "items", "players", "traces"]) {
+      const v = r[key];
+      if (Array.isArray(v)) return v;
+    }
+  }
+  return [];
+}
+
+/** 单对象响应可能带 { data: ... } 包装。 */
+function unwrapObject(raw: unknown): unknown {
+  const r = asRecord(raw);
+  if (r !== null && "data" in r && asRecord(r["data"]) !== null) return r["data"];
+  return raw;
+}
+
+export function normalizeStateSummary(raw: unknown): StateSummaryLite | null {
+  const outer = asRecord(raw);
+  if (outer === null) return null;
+  // 兼容 { op:'state', snapshot } / { snapshot } / 裸快照 三种形状
+  const rec = asRecord(outer["snapshot"]) ?? outer;
+  const connection = oneOf(rec["connection"], CONNECTION_STATES);
+  const health = num(rec["health"]);
+  const food = num(rec["food"]) ?? num(rec["hunger"]);
+  const position = vec3(rec["position"]);
+  const dimension = str(rec["dimension"]);
+  const currentGoal = str(rec["currentGoal"]) ?? str(rec["goal"]);
+  const currentSkill = str(rec["currentSkill"]) ?? str(rec["skill"]);
+  return {
+    ...(connection !== undefined ? { connection } : {}),
+    ...(health !== undefined ? { health } : {}),
+    ...(food !== undefined ? { food } : {}),
+    ...(position !== undefined ? { position } : {}),
+    ...(dimension !== undefined ? { dimension } : {}),
+    ...(currentGoal !== undefined ? { currentGoal } : {}),
+    ...(currentSkill !== undefined ? { currentSkill } : {}),
+  };
+}
+
+export function normalizePlayer(raw: unknown): PlayerSummary | null {
+  const rec = asRecord(unwrapObject(raw));
+  if (rec === null) return null;
+  const id = str(rec["id"]) ?? str(rec["playerId"]);
+  if (id === undefined) return null;
+  const name = str(rec["name"]) ?? id;
+  const status = oneOf(rec["status"], PLAYER_STATUSES) ?? "stopped";
+  // 状态快照可能内嵌在 state 字段
+  const state = normalizeStateSummary(rec["state"] ?? rec) ?? {};
+  const costPerHourUsd =
+    num(rec["costPerHourUsd"]) ?? num(rec["usdPerHour"]) ?? num(rec["costPerHour"]);
+  const lastHeartbeatTs =
+    num(rec["lastHeartbeatTs"]) ?? num(rec["lastHeartbeatAt"]) ?? num(rec["lastHeartbeat"]);
+  const currentGoal = str(rec["currentGoal"]) ?? state.currentGoal;
+  return {
+    id,
+    name,
+    status,
+    ...(state.connection !== undefined ? { connection: state.connection } : {}),
+    ...(state.health !== undefined ? { health: state.health } : {}),
+    ...(state.food !== undefined ? { food: state.food } : {}),
+    ...(state.position !== undefined ? { position: state.position } : {}),
+    ...(state.dimension !== undefined ? { dimension: state.dimension } : {}),
+    ...(currentGoal !== undefined ? { currentGoal } : {}),
+    ...(state.currentSkill !== undefined ? { currentSkill: state.currentSkill } : {}),
+    ...(costPerHourUsd !== undefined ? { costPerHourUsd } : {}),
+    ...(lastHeartbeatTs !== undefined ? { lastHeartbeatTs } : {}),
+  };
+}
+
+/** 应用一份 state 快照到玩家卡片（exactOptionalPropertyTypes 安全合并）。 */
+export function mergePlayerState(p: PlayerSummary, s: StateSummaryLite): PlayerSummary {
+  return {
+    ...p,
+    ...(s.connection !== undefined ? { connection: s.connection } : {}),
+    ...(s.health !== undefined ? { health: s.health } : {}),
+    ...(s.food !== undefined ? { food: s.food } : {}),
+    ...(s.position !== undefined ? { position: s.position } : {}),
+    ...(s.dimension !== undefined ? { dimension: s.dimension } : {}),
+    ...(s.currentGoal !== undefined ? { currentGoal: s.currentGoal } : {}),
+    ...(s.currentSkill !== undefined ? { currentSkill: s.currentSkill } : {}),
+  };
+}
+
+export function normalizeTrace(raw: unknown): TraceItem | null {
+  const outer = asRecord(raw);
+  if (outer === null) return null;
+  // 兼容 { op:'trace', item } / { item } / 裸 TraceItem
+  const rec = asRecord(outer["item"]) ?? outer;
+  const seq = num(rec["seq"]) ?? 0;
+  const ts = num(rec["ts"]) ?? 0;
+  const id = str(rec["id"]) ?? `${String(seq)}-${String(ts)}`;
+  const summary = asRecord(rec["summary"]) ?? {};
+  const detail = asRecord(rec["detail"]);
+  const correlationId = str(rec["correlationId"]);
+  return {
+    id,
+    seq,
+    ts,
+    summary,
+    ...(detail !== null ? { detail } : {}),
+    ...(correlationId !== undefined ? { correlationId } : {}),
+  };
+}
+
+/** 从 events 频道 payload 里提取玩家状态（host.player-status 事件）。 */
+export function extractPlayerStatus(raw: unknown): PlayerStatus | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const inner = asRecord(rec["milestone"]) ?? asRecord(rec["event"]) ?? rec;
+  return oneOf(inner["status"], PLAYER_STATUSES) ?? null;
+}
+
+// ── REST 客户端 ───────────────────────────────────────
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function extractErrorMessage(body: unknown): string | undefined {
+  const rec = asRecord(body);
+  if (rec === null) return undefined;
+  return (
+    str(rec["message"]) ??
+    str(rec["error"]) ??
+    (() => {
+      const errRec = asRecord(rec["error"]);
+      return errRec !== null ? str(errRec["message"]) : undefined;
+    })()
+  );
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, init);
+  } catch (e) {
+    throw new ApiError(0, e instanceof Error ? e.message : "network error");
+  }
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => undefined);
+    throw new ApiError(res.status, extractErrorMessage(body) ?? `HTTP ${String(res.status)}`);
+  }
+  if (res.status === 204) return undefined as T;
+  const json: unknown = await res.json().catch(() => undefined);
+  return json as T;
+}
+
+function post<T>(path: string, body?: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    ...(body !== undefined
+      ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+      : {}),
+  });
+}
+
+const pid = (id: string): string => encodeURIComponent(id);
+
+export const api = {
+  async listPlayers(): Promise<PlayerSummary[]> {
+    const raw = await request<unknown>("/players");
+    return toArray(raw)
+      .map(normalizePlayer)
+      .filter((p): p is PlayerSummary => p !== null);
+  },
+
+  async getPlayer(id: string): Promise<PlayerSummary | null> {
+    const raw = await request<unknown>(`/players/${pid(id)}`);
+    return normalizePlayer(raw);
+  },
+
+  async createPlayer(input: CreatePlayerInput): Promise<PlayerSummary | null> {
+    const raw = await post<unknown>("/players", {
+      name: input.name,
+      server: { host: input.host, port: input.port },
+      owners: input.owners,
+      locale: input.locale,
+    });
+    return normalizePlayer(raw);
+  },
+
+  startPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/start`),
+  stopPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/stop`),
+  restartPlayer: (id: string): Promise<unknown> => post(`/players/${pid(id)}/restart`),
+
+  deletePlayer: (id: string): Promise<unknown> =>
+    request(`/players/${pid(id)}?confirm=true`, { method: "DELETE" }),
+
+  sendCommand: (id: string, nl: string): Promise<unknown> =>
+    post(`/players/${pid(id)}/command`, { nl }),
+
+  sendChat: (id: string, text: string): Promise<unknown> =>
+    post(`/players/${pid(id)}/chat`, { text }),
+
+  async getTraces(id: string): Promise<TraceItem[]> {
+    const raw = await request<unknown>(`/players/${pid(id)}/traces`);
+    return toArray(raw)
+      .map(normalizeTrace)
+      .filter((t): t is TraceItem => t !== null);
+  },
+};
+
+// ── WS 客户端（docs/11.3：subscribe / seq 补投 / resync_required / 自动重连）──
+
+export type WsStatus = "connecting" | "open" | "closed";
+
+export interface WsEvent {
+  kind: "event" | "resync";
+  channel: string;
+  ts: number;
+  seq: number;
+  payload: unknown;
+}
+
+type EventListener = (ev: WsEvent) => void;
+type StatusListener = (s: WsStatus) => void;
+
+export function defaultWsUrl(): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${API_BASE}/ws`;
+}
+
+/**
+ * 多路复用 WS：一条连接订阅多玩家多频道；频道按引用计数管理
+ * （列表页与详情页可各自 subscribe/unsubscribe 同一频道互不干扰）。
+ * 重连成功后按各频道 lastSeq 请求补投；收到 resync_required 时清 seq 并
+ * 以 kind:'resync' 通知监听者重拉快照。
+ */
+export class WsClient {
+  private ws: WebSocket | null = null;
+  private readonly refCounts = new Map<string, number>();
+  private readonly lastSeq = new Map<string, number>();
+  private readonly eventListeners = new Set<EventListener>();
+  private readonly statusListeners = new Set<StatusListener>();
+  private reconnectDelayMs = 1_000;
+  private reconnectTimer: number | null = null;
+  private stopped = true;
+  private currentStatus: WsStatus = "closed";
+
+  constructor(private readonly url: string) {}
+
+  get status(): WsStatus {
+    return this.currentStatus;
+  }
+
+  connect(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.open();
+  }
+
+  close(): void {
+    this.stopped = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const ws = this.ws;
+    this.ws = null;
+    if (ws !== null) ws.close();
+    this.setStatus("closed");
+  }
+
+  subscribe(channels: readonly string[]): void {
+    const fresh: string[] = [];
+    for (const c of channels) {
+      const n = this.refCounts.get(c) ?? 0;
+      this.refCounts.set(c, n + 1);
+      if (n === 0) fresh.push(c);
+    }
+    if (fresh.length > 0 && this.isOpen()) {
+      this.send({ type: "subscribe", channels: fresh, resume: this.resumeMap(fresh) });
+    }
+  }
+
+  unsubscribe(channels: readonly string[]): void {
+    const gone: string[] = [];
+    for (const c of channels) {
+      const n = this.refCounts.get(c) ?? 0;
+      if (n <= 1) {
+        this.refCounts.delete(c);
+        if (n === 1) gone.push(c);
+      } else {
+        this.refCounts.set(c, n - 1);
+      }
+    }
+    if (gone.length > 0 && this.isOpen()) {
+      this.send({ type: "unsubscribe", channels: gone });
+    }
+  }
+
+  onEvent(fn: EventListener): () => void {
+    this.eventListeners.add(fn);
+    return () => this.eventListeners.delete(fn);
+  }
+
+  onStatus(fn: StatusListener): () => void {
+    this.statusListeners.add(fn);
+    fn(this.currentStatus);
+    return () => this.statusListeners.delete(fn);
+  }
+
+  private isOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  private open(): void {
+    this.setStatus("connecting");
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.reconnectDelayMs = 1_000;
+      this.setStatus("open");
+      const all = [...this.refCounts.keys()];
+      if (all.length > 0) {
+        this.send({ type: "subscribe", channels: all, resume: this.resumeMap(all) });
+      }
+    };
+    ws.onmessage = (e: MessageEvent) => {
+      if (this.ws === ws) this.handleMessage(e.data as unknown);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.setStatus("closed");
+      this.scheduleReconnect();
+    };
+    ws.onerror = () => {
+      ws.close();
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.stopped) this.open();
+    }, this.reconnectDelayMs);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 15_000);
+  }
+
+  private resumeMap(channels: readonly string[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const c of channels) {
+      const s = this.lastSeq.get(c);
+      if (s !== undefined) out[c] = s;
+    }
+    return out;
+  }
+
+  private send(msg: unknown): void {
+    if (this.isOpen()) this.ws?.send(JSON.stringify(msg));
+  }
+
+  private handleMessage(data: unknown): void {
+    if (typeof data !== "string") return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return; // 非法 JSON：按协议纪律丢弃
+    }
+    const rec = asRecord(parsed);
+    if (rec === null) return;
+    const type = rec["type"];
+    const channel = str(rec["channel"]);
+    if (type === "event" && channel !== undefined) {
+      const seq = num(rec["seq"]);
+      if (seq === undefined) return;
+      const prev = this.lastSeq.get(channel);
+      if (prev === undefined || seq > prev) this.lastSeq.set(channel, seq);
+      this.emit({
+        kind: "event",
+        channel,
+        ts: num(rec["ts"]) ?? Date.now(),
+        seq,
+        payload: rec["payload"],
+      });
+    } else if (type === "resync_required" && channel !== undefined) {
+      this.lastSeq.delete(channel);
+      this.emit({ kind: "resync", channel, ts: Date.now(), seq: -1, payload: rec["snapshot"] });
+    }
+  }
+
+  private emit(ev: WsEvent): void {
+    for (const fn of this.eventListeners) fn(ev);
+  }
+
+  private setStatus(s: WsStatus): void {
+    if (this.currentStatus === s) return;
+    this.currentStatus = s;
+    for (const fn of this.statusListeners) fn(s);
+  }
+}
+
+export const playerChannel = (
+  id: string,
+  kind: "state" | "traces" | "events" | "logs",
+): string => `player:${id}:${kind}`;

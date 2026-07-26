@@ -5,4 +5,18 @@
  * 只访问 /api/v1 与 WS，不 import 后端模块（docs/11.1）。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
-export {};
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "./i18n";
+import "./styles.css";
+import { App } from "./App";
+
+const rootEl = document.getElementById("root");
+if (rootEl === null) {
+  throw new Error("missing #root element");
+}
+createRoot(rootEl).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
