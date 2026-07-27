@@ -14,8 +14,8 @@
       "status": "verified",
       "verifiedAt": "2026-07-26",
       "server": "用户本机 1.21.1 offline 服务器（127.0.0.1:25565）",
-      "evidence": "M0 探针 9 PASS / 0 FAIL / 1 SKIP(F-02 微软登录按设计门控)。F-01 完整版 20/20 连接循环零失败、RSS 第 4 轮起平台期 166-170MB 无持续增长；F-03 聊天收发；F-04 移动/挖掘/放置/装备；F-05 合成与容器含负例核验；F-06 32 格寻路 + 事件循环 p99=32ms(判据≤100ms) + 急停可靠；F-07 pathfinder 经 F-06 背书，其余插件未引入保持 SKIP；F-08 版本数据 20 项核心真值；F-09 模型协议金丝雀（openai-chat-completions @ im33.xyz：DeepSeek-V4-Flash 文本/工具/多轮/结构化全过——注意事项见 notes）；F-10 强杀退避重启。",
-      "notes": "① DeepSeek-V4-Flash 为 thinking 模型：不支持强制 tool_choice（object/required 上游 400），生产一律 auto（已对齐）；小 maxTokens 会因思考耗尽预算而空回复，需宽裕预算。② llama3.1-8B 无工具调用能力（协议正常），只可路由结构化判定类角色。③ 事件循环延迟受同机负载影响（全量测试套件同跑时曾测得 p99 125ms），生产监控按 18.3 告警。④ 跨水域/挖掘搭路等地形族与 F-04 的 attack/useItem 需后续真机剧本补测（探针证据 notCovered 如实标注）。"
+      "evidence": "M0 探针 9 PASS / 0 FAIL / 1 SKIP(F-02 微软登录按设计门控)。F-01 完整版 20/20 连接循环零失败、RSS 第 4 轮起平台期 166-170MB 无持续增长；F-03 聊天收发；F-04 移动/挖掘/放置/装备；F-05 合成与容器含负例核验；F-06 32 格寻路 + 事件循环 p99=32ms(判据≤100ms) + 急停可靠；F-07 pathfinder 经 F-06 背书，其余插件未引入保持 SKIP；F-08 版本数据 20 项核心真值；F-09 模型协议于 2026-07-27 独立复测（详见 notes）；F-10 强杀退避重启。",
+      "notes": "① 当前模型端点为 VVEAI OpenAI Chat Completions（https://api.vveai.com/v1）：gemini-3.6-flash 的文本、工具调用、工具结果多轮和结构化 JSON 均通过；gemini-3.1-flash-lite 的文本、工具调用和结构化 JSON 通过，但工具仍在可选列表时可能重复调用工具而不返回文本，因此只用于有步数上限和强制最终输出兜底的研究、门卫、记忆提炼与对话角色。该限制不影响本 Minecraft 依赖组合的 verified 状态。② 事件循环延迟受同机负载影响（全量测试套件同跑时曾测得 p99 125ms），生产监控按 18.3 告警。③ 跨水域/挖掘搭路等地形族与 F-04 的 attack/useItem 需后续真机剧本补测（探针证据 notCovered 如实标注）。"
     }
   ],
   "candidate": [],
