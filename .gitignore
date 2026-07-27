@@ -1,18 +1,37 @@
+# 依赖与构建产物
 node_modules/
 dist/
+coverage/
+.pnpm-store/
+.vite/
+.cache/
+*.tsbuildinfo
+
+# 本地环境与运行数据
 .env
 .env.*
+!.env.example
+!.env.*.example
 data/players/
 data/control/
-*.log
-.DS_Store
-%SystemDrive%/
-.claude/
-开工准备清单-回复.md
-.tools/
-*.tsbuildinfo
-coverage/
 config/local.json
 config/local.*.json
-*-local-command-caveat*.txt
 scripts/test-mc-client/last-run.json
+
+# 日志与临时文件
+*.log
+*.pid
+*.tmp
+*.temp
+*.local
+.eslintcache
+
+# 操作系统与本地工具
+.DS_Store
+Thumbs.db
+.claude/
+.tools/
+
+# 本地工作记录
+开工准备清单-回复.md
+*-local-command-caveat*.txt
