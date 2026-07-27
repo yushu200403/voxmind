@@ -20,6 +20,7 @@ import {
   asArr,
   asNum,
   asStr,
+  cleanSchemaForGeminiCompat,
   isObj,
   joinUrl,
   postJson,
@@ -120,7 +121,11 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
           ? {
               tools: req.tools.map((t) => ({
                 type: "function",
-                function: { name: t.name, description: t.description, parameters: t.parameters },
+                function: {
+                  name: t.name,
+                  description: t.description,
+                  parameters: cleanSchemaForGeminiCompat(t.parameters),
+                },
               })),
             }
           : {}),
@@ -129,7 +134,10 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
           ? {
               response_format: {
                 type: "json_schema",
-                json_schema: { name: "structured_output", schema: req.responseSchema },
+                json_schema: {
+                  name: "structured_output",
+                  schema: cleanSchemaForGeminiCompat(req.responseSchema),
+                },
               },
             }
           : {}),

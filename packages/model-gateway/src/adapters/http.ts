@@ -21,6 +21,29 @@ export function isObj(v: unknown): v is JsonObj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/**
+ * Gemini/OpenAPI schema 子集：中转站会把 Chat Completions 的 schema 转成
+ * function declaration，递归移除上游不接受的 JSON Schema 关键字。
+ */
+export function cleanSchemaForGeminiCompat(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(cleanSchemaForGeminiCompat);
+  if (!isObj(schema)) return schema;
+  const out: JsonObj = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (
+      k === "$schema" ||
+      k === "additionalProperties" ||
+      k === "$defs" ||
+      k === "$ref" ||
+      k === "propertyNames"
+    ) {
+      continue;
+    }
+    out[k] = cleanSchemaForGeminiCompat(v);
+  }
+  return out;
+}
+
 export function asArr(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }

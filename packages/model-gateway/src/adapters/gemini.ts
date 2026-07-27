@@ -22,6 +22,7 @@ import {
   asArr,
   asNum,
   asStr,
+  cleanSchemaForGeminiCompat,
   isObj,
   joinUrl,
   postJson,
@@ -33,16 +34,7 @@ import {
  * Gemini 的 schema 是 OpenAPI 子集：不接受 $schema/additionalProperties/$defs/$ref 等
  * JSON Schema 关键字，递归剔除。[CANARY-VERIFY] 允许关键字集按官方文档核对。
  */
-export function cleanSchemaForGemini(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(cleanSchemaForGemini);
-  if (!isObj(schema)) return schema;
-  const out: JsonObj = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === "$schema" || k === "additionalProperties" || k === "$defs" || k === "$ref") continue;
-    out[k] = cleanSchemaForGemini(v);
-  }
-  return out;
-}
+export const cleanSchemaForGemini = cleanSchemaForGeminiCompat;
 
 function mapToolConfig(tc: NonNullable<ChatRequest["toolChoice"]>): JsonObj {
   if (tc === "auto") return { functionCallingConfig: { mode: "AUTO" } };
@@ -142,7 +134,7 @@ export function createGeminiAdapter(deps: AdapterDeps): IModelProvider {
         ...(req.responseSchema !== undefined
           ? {
               responseMimeType: "application/json",
-              responseSchema: cleanSchemaForGemini(req.responseSchema),
+              responseSchema: cleanSchemaForGeminiCompat(req.responseSchema),
             }
           : {}),
       };
@@ -158,7 +150,7 @@ export function createGeminiAdapter(deps: AdapterDeps): IModelProvider {
                   functionDeclarations: req.tools.map((t) => ({
                     name: t.name,
                     description: t.description,
-                    parameters: cleanSchemaForGemini(t.parameters),
+                    parameters: cleanSchemaForGeminiCompat(t.parameters),
                   })),
                 },
               ],

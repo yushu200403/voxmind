@@ -20,6 +20,7 @@ import { createKnowledgeBase } from "@voxmind/knowledge";
 import { createControlPlane } from "./server";
 import { createCostMeterSink } from "./orchestrator";
 import { resolveControlPlanePaths } from "./paths";
+import { reconcileOrphanedPlayers } from "./reconcile";
 import type { HostLink } from "./shared";
 
 async function main(): Promise<void> {
@@ -47,6 +48,10 @@ async function main(): Promise<void> {
   const logger = telemetry.logger;
 
   const stores = await openControlStores(join(cfg.control.dataDir, "control", "control.db"));
+  const reconciled = await reconcileOrphanedPlayers(stores.players);
+  if (reconciled > 0) {
+    logger.warn("control-plane.reconciled-orphaned-players", { count: reconciled });
+  }
   const gateway = createModelGateway({
     config,
     clock,
@@ -55,11 +60,23 @@ async function main(): Promise<void> {
     meterSink: createCostMeterSink({ stores, idGen, logger }),
   });
   const knowledge = createKnowledgeBase({ gameData: createGameData() });
+  let shuttingDown = false;
 
   // fork runtime-host（Node IPC 传 Envelope JSON 对象；子进程 tsx 直跑 TS 源码，ADR-0001）
   const child = fork(paths.hostEntry, [], { execArgv: ["--import", "tsx"] });
   child.on("exit", (code, signal) => {
     logger.error("runtime-host.exited", { code, signal });
+    if (!shuttingDown) {
+      void reconcileOrphanedPlayers(stores.players)
+        .then((count) => {
+          if (count > 0) logger.warn("control-plane.reconciled-after-host-exit", { count });
+        })
+        .catch((e: unknown) => {
+          logger.error("control-plane.reconcile-after-host-exit-failed", {
+            error: e instanceof Error ? e.message : String(e),
+          });
+        });
+    }
   });
   child.on("error", (e) => {
     logger.error("runtime-host.error", { error: e.message });
@@ -91,7 +108,6 @@ async function main(): Promise<void> {
     ...(hasWebUi ? { staticRoot } : {}),
   });
 
-  let shuttingDown = false;
   const shutdown = (sig: string): void => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -106,6 +122,11 @@ async function main(): Promise<void> {
         child.kill();
       } catch (e) {
         logger.warn("shutdown.host-kill-failed", { error: String(e) });
+      }
+      try {
+        await reconcileOrphanedPlayers(stores.players);
+      } catch (e) {
+        logger.warn("shutdown.reconcile-failed", { error: String(e) });
       }
       try {
         await stores.close();

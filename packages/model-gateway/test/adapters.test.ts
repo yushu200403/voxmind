@@ -164,6 +164,47 @@ describe("openai-chat-completions 协议形状", () => {
     expect(out.response.finishReason).toBe("tool_use");
     expect(out.response.usage).toEqual({ inputTokens: 100, outputTokens: 20, cachedInputTokens: 40 });
   });
+
+  it("清理中转站 Gemini schema 不接受的 propertyNames", async () => {
+    const { impl, captured } = mockFetch({
+      json: { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] },
+    });
+    const gw = gatewayFor("openai-chat-completions", impl);
+    unwrapOk(
+      await gw.router.chat("main", {
+        messages: [{ role: "user", content: "ok" }],
+        tools: [
+          {
+            name: "lookup",
+            description: "lookup",
+            parameters: {
+              $schema: "https://json-schema.org/draft/2020-12/schema",
+              type: "object",
+              properties: {
+                args: {
+                  type: "object",
+                  propertyNames: { type: "string" },
+                  additionalProperties: {},
+                },
+              },
+            },
+          },
+        ],
+        responseSchema: {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          propertyNames: { type: "string" },
+          additionalProperties: false,
+        },
+      }),
+    );
+    const body = captured[0]?.body ?? {};
+    const parameters = o(o(arr(body["tools"])[0])["function"])["parameters"];
+    expect(JSON.stringify(parameters)).not.toContain("propertyNames");
+    expect(JSON.stringify(parameters)).not.toContain("$schema");
+    const responseSchema = o(o(body["response_format"])["json_schema"])["schema"];
+    expect(JSON.stringify(responseSchema)).not.toContain("propertyNames");
+  });
 });
 
 describe("openai-responses 协议形状", () => {

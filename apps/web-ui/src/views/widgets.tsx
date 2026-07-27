@@ -22,6 +22,8 @@ export function StatBar({ label, value, max, kind }: StatBarProps) {
   const { t } = useTranslation();
   const pct =
     value === undefined ? 0 : Math.max(0, Math.min(100, Math.round((value / max) * 100)));
+  const displayValue =
+    value === undefined ? undefined : Number.isInteger(value) ? String(value) : value.toFixed(1);
   return (
     <div className="stat-bar-row">
       <span className="stat-bar-label">{label}</span>
@@ -29,7 +31,7 @@ export function StatBar({ label, value, max, kind }: StatBarProps) {
         <div className={`stat-bar-fill fill-${kind}`} style={{ width: `${String(pct)}%` }} />
       </div>
       <span className="stat-bar-value">
-        {value === undefined ? t("common.none") : `${String(value)}/${String(max)}`}
+        {displayValue === undefined ? t("common.none") : `${displayValue}/${String(max)}`}
       </span>
     </div>
   );

@@ -221,6 +221,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ok: false,
               error: outcome.error as unknown as Record<string, unknown>,
             };
+        if (!outcome.ok) {
+          logger.warn("orchestrator.model-proxy-failed", {
+            playerId,
+            routeKey: req.routeKey,
+            error: outcome.error.kind,
+            ...(typeof outcome.error === "object" && "detail" in outcome.error
+              ? { detail: String(outcome.error.detail).slice(0, 500) }
+              : {}),
+          });
+        }
       } catch (e) {
         logger.error("orchestrator.model-proxy-crashed", {
           playerId,

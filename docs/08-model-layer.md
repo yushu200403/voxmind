@@ -124,7 +124,7 @@ interface IModelRouter {
 {
   "routes": {
     "gatekeeper":  { "adapter": "openai-chat-completions", "endpointId": "openai", "model": "cheap-mini",
-                     "timeoutMs": 1500, "retries": 0,
+                     "timeoutMs": 2500, "retries": 0,
                      "fallbacks": [{ "adapter": "gemini-generate-content", "endpointId": "gemini", "model": "small-fast" }] },
     "main-brain":  { "adapter": "anthropic-messages", "endpointId": "anthropic", "model": "reasoning-strong",
                      "fallbacks": [{ "adapter": "openai-responses", "endpointId": "openai", "model": "reasoning-alt" }],
@@ -143,7 +143,7 @@ interface IModelRouter {
 }
 ```
 - **这就是「多云、按 Agent 选型」**：Gatekeeper/记忆抽取走**廉价**模型（默认云端廉价档，自建本地推理可下沉，见 8.9）；主决策走**强推理**模型；研究走**长上下文**模型——各取所长、成本最优。
-- **判定低延迟 `[必须]`**：`gatekeeper` 路由必须覆盖 defaults——`timeoutMs ≤ 1500`、`retries: 0`，降级链尝试计入同一总预算；超时处置按 03.4（威胁类视同 `WAKE_NOW`、其余 `BUFFER`）。
+- **判定低延迟 `[必须]`**：`gatekeeper` 路由必须显式覆盖 defaults，默认目标为 `timeoutMs ≤ 1500`、`retries: 0`；若中转站首包延迟实测稳定超过 1.5 秒，可采用经记录和验收确认的 `2500ms` 部署档位（当前 VVEAI 示例即为此档位），仍必须保持 `retries: 0`。降级链尝试计入同一总预算；超时处置按 03.4（威胁类视同 `WAKE_NOW`、其余 `BUFFER`）。
 - **默认自足 `[必须]`**：发行的默认路由表（12.4.2 以 `/* 08.3 */` 引用本示例）不得把任何主端点指向需用户自建的端点（如 `local`）；`local` 只能作为部署者显式覆盖的可选项（8.9）。`memory-extract` 等异步档位必须配置 `fallbacks` 降级链，避免记忆抽取在普通用户环境静默不可用（06.3.2）。
 - **热切换**：路由表由 Config Agent / 控制面修改即生效（03.9 的 `ModelSelector` 只是路由键），**无需改代码、无需重启**。
 - **降级链**：主 Provider 报错/超载/超预算 → 自动切 `fallbacks`（8.8）。

@@ -257,7 +257,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           metadata: { agentId: "main-brain", correlationId, playerId: deps.playerId },
         });
         if (!r.ok) {
-          errorText = `模型调用失败（${r.error.kind}）`;
+          errorText = `模型调用失败（${r.error.kind}${"detail" in r.error ? `：${r.error.detail}` : ""}）`;
           break;
         }
         collector.addOutcome(r.value);
