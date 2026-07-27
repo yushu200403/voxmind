@@ -3,6 +3,13 @@
 > 更新时间：2026-07-26 23:20（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
 
+## 2026-07-27 配置与模型能力校准补充
+
+- 默认模型端点已切换为 VVEAI OpenAI Chat Completions 兼容接口：`https://api.vveai.com/v1`。
+- 主 Agent 使用 `gemini-3.6-flash`；小 Agent 使用 `gemini-3.1-flash-lite`。密钥只放在本地 `.env` 的 `VOXMIND_KEY_VVEAI`，不进入仓库。
+- 真实 F-09 最小探针：主模型的文本、工具调用、工具结果多轮和结构化 JSON 均通过；小模型的文本、工具调用和结构化 JSON 通过，但在工具仍可用时可能重复调用工具而不返回文本。因此小模型只保留在研究、门卫、记忆提炼和对话等受限角色，研究循环必须保留步数上限与强制最终输出兜底。
+- 网关 `/v1/models` 清单已确认两个精确模型标识均可用；未自动替换为 preview 或 search 变体。
+
 ## 一、总体状态
 
 **全部代码完成 + 收尾回归通过 + 真机 M0 闸门通过**（最新 commit `90287e0` 后仍有少量真机调优未提交）。

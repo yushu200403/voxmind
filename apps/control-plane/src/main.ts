@@ -9,7 +9,7 @@
  */
 import { fork } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createIdGenerator, systemClock, systemRng } from "@voxmind/core";
 import { loadConfig } from "@voxmind/config";
 import { createTelemetry } from "@voxmind/telemetry";
@@ -19,11 +19,13 @@ import { createGameData } from "@voxmind/game-data";
 import { createKnowledgeBase } from "@voxmind/knowledge";
 import { createControlPlane } from "./server";
 import { createCostMeterSink } from "./orchestrator";
+import { resolveControlPlanePaths } from "./paths";
 import type { HostLink } from "./shared";
 
 async function main(): Promise<void> {
+  const paths = resolveControlPlanePaths(import.meta.url, process.env["VOXMIND_CONFIG"]);
   const cfgResult = loadConfig({
-    globalFile: process.env["VOXMIND_CONFIG"] ?? "config/local.json",
+    globalFile: paths.configFile,
   });
   if (!cfgResult.ok) {
     process.stderr.write(
@@ -55,8 +57,7 @@ async function main(): Promise<void> {
   const knowledge = createKnowledgeBase({ gameData: createGameData() });
 
   // fork runtime-host（Node IPC 传 Envelope JSON 对象；子进程 tsx 直跑 TS 源码，ADR-0001）
-  const hostEntry = resolve("apps/runtime-host/src/main.ts");
-  const child = fork(hostEntry, [], { execArgv: ["--import", "tsx"] });
+  const child = fork(paths.hostEntry, [], { execArgv: ["--import", "tsx"] });
   child.on("exit", (code, signal) => {
     logger.error("runtime-host.exited", { code, signal });
   });
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
     },
   };
 
-  const staticRoot = resolve("apps/web-ui/dist");
+  const staticRoot = paths.staticRoot;
   const hasWebUi = existsSync(join(staticRoot, "index.html"));
   const cp = createControlPlane({
     config,

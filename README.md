@@ -11,8 +11,8 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-660%20通过-2EA44F" alt="660 项自动化测试通过" />
-  <img src="https://img.shields.io/badge/License-未声明-lightgrey" alt="许可证未声明" />
+  <img src="https://img.shields.io/badge/自动化测试-662%20通过-2EA44F" alt="662 项自动化测试通过" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
 > 当前处于 M1 最小闭环试运行阶段：可创建并管理 AI 玩家，已完成真实服务器上的基础闭环验证；72 小时无人值守、完整通关与正式发布能力仍在后续里程碑中。
@@ -28,11 +28,11 @@
 
 ### 首次配置
 
-1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。
-2. 在仓库根目录创建 `.env`，写入配置中 `apiKeyEnv` 对应的密钥。例如：
+1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。示例默认使用 VVEAI 的 OpenAI Chat Completions 兼容接口：主 Agent 为 `gemini-3.6-flash`，小 Agent 为 `gemini-3.1-flash-lite`。
+2. 复制 [`.env.example`](./.env.example) 为 `.env`，写入配置中 `apiKeyEnv` 对应的密钥。例如：
 
    ```dotenv
-   VOXMIND_KEY_IM33=你的模型服务密钥
+   VOXMIND_KEY_VVEAI=你的模型服务密钥
    ```
 
 3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
@@ -104,6 +104,17 @@ Minecraft 服务器
 
 系统按玩家隔离子进程。模型密钥只由控制面持有；玩家运行时通过 IPC 请求模型能力，不直接接触密钥。
 
+## 模型路由建议
+
+当前示例配置使用 VVEAI 的 OpenAI Chat Completions 兼容接口（`https://api.vveai.com/v1`）。已对网关模型清单和真实协议做过最小验证：
+
+| 路由角色 | 默认模型 | 已验证能力 | 使用建议 |
+|---|---|---|---|
+| 主 Agent、反思 | `gemini-3.6-flash` | 文本、工具调用、工具结果多轮、结构化 JSON | 适合主决策与需要完整工具闭环的角色 |
+| 小 Agent、研究、门卫、记忆提炼、对话 | `gemini-3.1-flash-lite` | 文本、工具调用、结构化 JSON | 适合低成本角色；工具循环必须保留步数上限和无工具最终输出兜底 |
+
+实测中，小模型在“工具结果回灌后仍把工具放在可选列表”时可能再次调用工具而不直接给文本答案。因此不要把它替换到主决策路由；项目现有研究循环（最多 3 步）和主决策循环（可配置上限，达到上限后强制最终输出）应保持启用。
+
 ## 项目结构
 
 ```text
@@ -166,4 +177,4 @@ $env:TEST_MC_HOST = "127.0.0.1"
 
 ## 许可证
 
-当前仓库尚未声明许可证。在引入、复用或分发前，请先与项目维护者确认授权范围。
+本项目采用 [MIT License](./LICENSE)。

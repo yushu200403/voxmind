@@ -9,48 +9,48 @@
   },
   "model": {
     "endpoints": {
-      "im33": {
-        "baseUrl": "https://im33.xyz/v1",
-        "apiKeyEnv": "VOXMIND_KEY_IM33"
+      "vveai": {
+        "baseUrl": "https://api.vveai.com/v1",
+        "apiKeyEnv": "VOXMIND_KEY_VVEAI"
       }
     },
     "routes": {
       "main-brain": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "DeepSeek-V4-Flash",
+        "endpointId": "vveai",
+        "model": "gemini-3.6-flash",
         "timeoutMs": 120000
       },
       "research": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "DeepSeek-V4-Flash",
+        "endpointId": "vveai",
+        "model": "gemini-3.1-flash-lite",
         "timeoutMs": 120000
       },
       "gatekeeper": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "llama3.1-8B",
+        "endpointId": "vveai",
+        "model": "gemini-3.1-flash-lite",
         "timeoutMs": 1500,
         "retries": 0
       },
       "memory-extract": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "llama3.1-8B",
+        "endpointId": "vveai",
+        "model": "gemini-3.1-flash-lite",
         "fallbacks": [
-          { "adapter": "openai-chat-completions", "endpointId": "im33", "model": "DeepSeek-V4-Flash" }
+          { "adapter": "openai-chat-completions", "endpointId": "vveai", "model": "gemini-3.6-flash" }
         ]
       },
       "reflection": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "DeepSeek-V4-Flash"
+        "endpointId": "vveai",
+        "model": "gemini-3.6-flash"
       },
       "chat-persona": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "llama3.1-8B"
+        "endpointId": "vveai",
+        "model": "gemini-3.1-flash-lite"
       }
     },
     "budgets": { "perPlayerPerHourUsd": 2.0 }
