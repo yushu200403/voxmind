@@ -85,6 +85,8 @@ export interface MineflayerAdapterOpts {
   /** 状态批发布间隔 ms（默认 250）。 */
   stateIntervalMs?: number;
   logger?: ILogger;
+  /** Mineflayer bot 工厂；缺省使用官方 createBot。 */
+  botFactory?: (options: BotOptions) => Bot;
   clock?: Clock;
   rng?: Rng;
   sleeper?: Sleeper;
@@ -214,6 +216,7 @@ const CATEGORY_BY_TYPE: Record<string, EntityCategory> = {
 
 export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter {
   const log = (opts?.logger ?? noopLogger).child({ module: "mc-adapter" });
+  const botFactory = opts?.botFactory ?? createBot;
   const clock = opts?.clock ?? systemClock;
   const rng = opts?.rng ?? systemRng();
   const sleeper = opts?.sleeper ?? realSleeper;
@@ -234,6 +237,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
   let savedCfg: McServerConfig | null = null;
   let manualDisconnect = false;
   let reconnecting = false;
+  let reconnectGeneration = 0;
   let pathfinderLoaded = false;
   let seq = 0;
   let stateTimer: ReturnType<typeof setInterval> | undefined;
@@ -396,7 +400,75 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
 
   // —— 连接生命周期 ——
 
-  const handleEnd = (reason?: string): void => {
+  const reconnectCancelled = (message = "自动重连已取消"): Result<void, DomainError> =>
+    err(domainError("mc-reconnect-cancelled", message));
+
+  const isReconnectCurrent = (generation: number): boolean =>
+    generation === reconnectGeneration && !manualDisconnect && savedCfg !== null;
+
+  const reconnectLoop = async (
+    cfg: McServerConfig,
+    generation: number,
+  ): Promise<Result<void, DomainError>> => {
+    let last: Result<void, DomainError> = err(
+      domainError("mc-reconnect-failed", "自动重连未成功", { retryable: true }),
+    );
+    let connectedAtLeastOnce = false;
+    try {
+      for (let attempt = 1; attempt <= reconnectPolicy.maxAttempts; attempt++) {
+        if (!isReconnectCurrent(generation)) return reconnectCancelled();
+        const delay = backoffDelay(reconnectPolicy, attempt, rng);
+        log.info("mc.reconnect_wait", { attempt, delayMs: delay });
+        await sleeper(delay);
+        if (!isReconnectCurrent(generation)) return reconnectCancelled();
+        try {
+          last = await connectOnce(cfg);
+        } catch (e) {
+          last = err(toDomainError(e, "mc-connect"));
+        }
+        if (!isReconnectCurrent(generation)) return reconnectCancelled();
+        if (last.ok) {
+          connectedAtLeastOnce = true;
+          log.info("mc.reconnect_ok", { attempt });
+          return last;
+        }
+        log.warn("mc.reconnect_fail", { attempt, error: last.error.message });
+      }
+      log.error("mc.reconnect_giveup", { attempts: reconnectPolicy.maxAttempts });
+      return last;
+    } catch (e) {
+      const failure = err(toDomainError(e, "mc-reconnect"));
+      log.error("mc.reconnect.error", { error: failure.error.message });
+      return failure;
+    } finally {
+      if (generation === reconnectGeneration) {
+        reconnecting = false;
+        // 连接刚恢复又立即断开时，启动下一轮退避；单纯连续失败则遵守本轮上限。
+        if (
+          connectedAtLeastOnce &&
+          !manualDisconnect &&
+          savedCfg !== null &&
+          status !== "connected"
+        ) {
+          scheduleReconnect();
+        }
+      }
+    }
+  };
+
+  function scheduleReconnect(): void {
+    if (!reconnectEnabled || manualDisconnect || savedCfg === null || reconnecting) return;
+    const cfg = savedCfg;
+    const generation = ++reconnectGeneration;
+    reconnecting = true;
+    const p = reconnectLoop(cfg, generation);
+    void p.catch((e: unknown) => {
+      log.error("mc.reconnect.unhandled", { error: String(e) });
+    });
+  }
+
+  const handleEnd = (b: Bot, reason?: string): void => {
+    if (bot !== b) return;
     stopStateTimer();
     pathfinderLoaded = false;
     if (status !== "kicked") status = "disconnected";
@@ -406,47 +478,23 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       ...(reason !== undefined ? { reason } : {}),
       ts: clock.now(),
     });
-    if (!manualDisconnect && reconnectEnabled && savedCfg !== null) {
-      void reconnectLoop();
-    }
-  };
-
-  const reconnectLoop = async (): Promise<void> => {
-    if (reconnecting) return;
-    reconnecting = true;
-    try {
-      const cfg = savedCfg;
-      if (cfg === null) return;
-      for (let attempt = 1; attempt <= reconnectPolicy.maxAttempts; attempt++) {
-        if (manualDisconnect) return;
-        const delay = backoffDelay(reconnectPolicy, attempt, rng);
-        log.info("mc.reconnect_wait", { attempt, delayMs: delay });
-        await sleeper(delay);
-        if (manualDisconnect) return;
-        const r = await connectOnce(cfg);
-        if (r.ok) {
-          log.info("mc.reconnect_ok", { attempt });
-          return;
-        }
-        log.warn("mc.reconnect_fail", { attempt, error: r.error.message });
-      }
-      log.error("mc.reconnect_giveup", { attempts: reconnectPolicy.maxAttempts });
-    } finally {
-      reconnecting = false;
-    }
+    scheduleReconnect();
   };
 
   const wireBot = (b: Bot): void => {
     b.on("chat", (username, message) => {
+      if (bot !== b) return;
       if (username === b.username) return;
       const ts = clock.now();
       emitEvent({ kind: "chat", username, text: message, ts });
       for (const cb of [...chatCbs]) safeCb(() => cb({ username, text: message, ts }), "onMessage");
     });
     b.on("health", () => {
+      if (bot !== b) return;
       emitEvent({ kind: "health", health: b.health, food: b.food, ts: clock.now() });
     });
     b.on("death", () => {
+      if (bot !== b) return;
       const pos = b.entity?.position;
       emitEvent({
         kind: "death",
@@ -454,19 +502,26 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         ...(pos != null ? { deathPosition: { x: pos.x, y: pos.y, z: pos.z } } : {}),
       });
     });
-    b.on("respawn", () => emitEvent({ kind: "respawn", ts: clock.now() }));
+    b.on("respawn", () => {
+      if (bot !== b) return;
+      emitEvent({ kind: "respawn", ts: clock.now() });
+    });
     b.on("kicked", (reason) => {
+      if (bot !== b) return;
       status = "kicked";
       for (const cb of [...kickedCbs]) safeCb(() => cb(reason), "onKicked");
       emitEvent({ kind: "kicked", reason, ts: clock.now() });
+      scheduleReconnect();
     });
-    b.on("end", (reason) => handleEnd(reason));
+    b.on("end", (reason) => handleEnd(b, reason));
     b.on("error", (e) => {
+      if (bot !== b) return;
       const de = toDomainError(e, "mc-runtime");
       log.warn("mc.bot_error", { error: de.message });
       for (const cb of [...errorCbs]) safeCb(() => cb(de), "onError");
     });
     b.on("playerCollect", (collector, collected) => {
+      if (bot !== b) return;
       if (collector.id !== b.entity?.id) return;
       const dropped = collected.getDroppedItem(); // [M0-VERIFY] 掉落物实体解析
       if (dropped != null) {
@@ -474,6 +529,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       }
     });
     b.on("messagestr", (message, position) => {
+      if (bot !== b) return;
       if (position === "system" || position === "game_info") {
         emitEvent({ kind: "serverMessage", text: message, ts: clock.now() });
       }
@@ -481,6 +537,14 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
   };
 
   const onBotReady = (b: Bot): void => {
+    if (bot !== b || manualDisconnect) {
+      try {
+        b.quit();
+      } catch (e) {
+        log.debug("mc.stale_bot_quit_failed", { error: String(e) });
+      }
+      return;
+    }
     status = "connected";
     pathfinderLoaded = false;
     try {
@@ -513,7 +577,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       };
       let b: Bot;
       try {
-        b = createBot(botOpts);
+        b = botFactory(botOpts);
       } catch (e) {
         status = "disconnected";
         resolve(err(toDomainError(e, "mc-connect")));
@@ -527,24 +591,34 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         resolve(r);
       };
       b.once("spawn", () => {
+        if (bot !== b || manualDisconnect) {
+          if (bot === b) status = "disconnected";
+          try {
+            b.quit();
+          } catch (e) {
+            log.debug("mc.cancelled_bot_quit_failed", { error: String(e) });
+          }
+          settle(reconnectCancelled());
+          return;
+        }
         onBotReady(b);
         settle(ok(undefined));
       });
       b.once("error", (e) => {
         if (!settled) {
-          status = "disconnected";
+          if (bot === b) status = "disconnected";
           settle(err(toDomainError(e, "mc-connect")));
         }
       });
       b.once("kicked", (reason) => {
         if (!settled) {
-          status = "kicked";
+          if (bot === b) status = "kicked";
           settle(err(domainError("mc-kicked", reason, { retryable: true })));
         }
       });
       b.once("end", (reason) => {
         if (!settled) {
-          status = "disconnected";
+          if (bot === b) status = "disconnected";
           settle(err(domainError("mc-connect-end", reason, { retryable: true })));
         }
       });
@@ -942,15 +1016,33 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       if (status === "connected" || status === "connecting") {
         return Promise.resolve(err(domainError("mc-already-connected", `status=${status}`)));
       }
+      if (reconnecting) {
+        return Promise.resolve(
+          err(domainError("mc-reconnect-in-progress", "自动重连正在进行中", { retryable: true })),
+        );
+      }
       savedCfg = cfg;
       manualDisconnect = false;
-      return connectOnce(cfg);
+      return connectOnce(cfg).then((r) => {
+        if (!r.ok) scheduleReconnect();
+        return r;
+      });
     },
     disconnect: () => {
       manualDisconnect = true;
+      reconnectGeneration += 1;
+      reconnecting = false;
       stopStateTimer();
       const b = bot;
-      if (b != null) b.quit();
+      bot = null;
+      pathfinderLoaded = false;
+      if (b != null) {
+        try {
+          b.quit();
+        } catch (e) {
+          log.warn("mc.disconnect_failed", { error: String(e) });
+        }
+      }
       status = "disconnected";
       return Promise.resolve();
     },

@@ -222,10 +222,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               error: outcome.error as unknown as Record<string, unknown>,
             };
         if (!outcome.ok) {
+          const rawMessages = (req.chatReq as { messages?: unknown }).messages;
+          const messageRoles = Array.isArray(rawMessages)
+            ? rawMessages.map((m) =>
+                typeof m === "object" && m !== null && "role" in m
+                  ? String((m as { role?: unknown }).role)
+                  : "invalid",
+              )
+            : [];
           logger.warn("orchestrator.model-proxy-failed", {
             playerId,
             routeKey: req.routeKey,
             error: outcome.error.kind,
+            messageCount: messageRoles.length,
+            messageRoles,
             ...(typeof outcome.error === "object" && "detail" in outcome.error
               ? { detail: String(outcome.error.detail).slice(0, 500) }
               : {}),

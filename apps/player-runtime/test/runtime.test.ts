@@ -75,6 +75,41 @@ describe("player-runtime · 启动", () => {
     rig.runtime.tick();
     expect(rig.parent.telemetry("heartbeat")).toHaveLength(1);
   });
+
+  it("适配器后台重连处理中：最终状态 connecting 不误报 connect-failed", async () => {
+    let attempts = 0;
+    let state: "disconnected" | "connecting" = "disconnected";
+    const rig = createRig({
+      wrapAdapter: (adapter): McAdapter => ({
+        ...adapter,
+        lifecycle: {
+          ...adapter.lifecycle,
+          connect: () => {
+            attempts += 1;
+            state = "connecting";
+            return Promise.resolve(
+              err(
+                domainError(
+                  attempts === 1 ? "mc-connect" : "mc-reconnect-in-progress",
+                  attempts === 1 ? "connection refused" : "自动重连正在进行中",
+                  { retryable: true },
+                ),
+              ),
+            );
+          },
+          status: () => state,
+        },
+      }),
+    });
+    await rig.runtime.start();
+
+    expect(attempts).toBe(3);
+    expect(rig.logs.some((l) => l.event === "runtime.connect.pending")).toBe(true);
+    expect(rig.logs.some((l) => l.event === "runtime.connect.failed")).toBe(false);
+    expect(rig.parent.telemetry("event").some((m) => m.milestone.type === "connect-failed")).toBe(
+      false,
+    );
+  });
 });
 
 describe("player-runtime · 周期遥测与检查点", () => {

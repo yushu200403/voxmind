@@ -624,6 +624,22 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         logger.warn("runtime.connect.retry", { attempt, delayMs, error: e.message }),
     });
     if (!r.ok) {
+      // 适配器可能在本次通用重试期间完成后台自动重连；以最终生命周期状态为准，
+      // 不把随后收到的 mc-already-connected 误报为启动失败。
+      const lifecycleStatus = adapter.lifecycle.status();
+      const backgroundConnectError =
+        r.error.code === "mc-already-connected" || r.error.code === "mc-reconnect-in-progress";
+      if (
+        backgroundConnectError &&
+        (lifecycleStatus === "connected" || lifecycleStatus === "connecting")
+      ) {
+        logger.info("runtime.connect.pending", {
+          status: lifecycleStatus,
+          code: r.error.code,
+          error: r.error.message,
+        });
+        return;
+      }
       logger.error("runtime.connect.failed", { code: r.error.code, error: r.error.message });
       sendTelemetry({
         op: "event",

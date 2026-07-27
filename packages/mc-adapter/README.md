@@ -20,4 +20,4 @@ Mineflayer 防腐层（ACL）——**全仓唯一** import mineflayer 及其插�
 - 事件签名 / pathfinder 字段 / furnace·container API 全部对 4.37.1 与 2.4.5 的 `index.d.ts`+源码实读核对；无法离线核实的行为在代码中标注 `[M0-VERIFY]`（维度字符串前缀、entity.effects 形态、盔甲槽位名、燃料耗率、掉落物拾取解析、oxygenLevel 量纲、pathProbe 预算达标等）。
 - 实体分类：`bot.registry.entitiesByName[name].type`（1.21.1 实测取值 hostile/animal/passive/mob/player/…，node 探针 2026-07-26）映射到 `EntityCategory`；不用 `entity.kind`（展示性分组字符串）。
 - `env.biome`/`lightLevel` 暂省略（契约允许；禁止默认值伪装观测）。
-- 自动重连：`end` 后指数退避（`backoffDelay`，默认 6 次 / 1s 起 / 30s 封顶），手动 `disconnect()` 不重连。
+- 自动重连：初次握手失败或连接 `end` 后均按指数退避（`backoffDelay`，默认 6 次 / 1s 起 / 30s 封顶）；同一时刻只运行一个重连循环，手动 `disconnect()` 会取消它。
