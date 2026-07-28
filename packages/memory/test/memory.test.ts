@@ -572,3 +572,70 @@ describe("WorkingMemory: 动作日志窗口", () => {
     expect(wm.actionLogText()).toBe("先发生\n后发生");
   });
 });
+
+describe("WorkingMemory: 持续会话与多粒度压缩", () => {
+  it("最近 40 条保真，超过 50 条压缩旧记录并保留失败记录", async () => {
+    const stores = createInMemoryPlayerStores();
+    const clock = new ManualClock(1_000_000);
+    const base = setupLtm();
+    const wm = createWorkingMemory({
+      clock,
+      memory: base.ltm,
+      kv: stores.kv,
+      persistenceKey: "working-memory.v1:test",
+      idGen: (() => {
+        let n = 0;
+        return () => `wm-${++n}`;
+      })(),
+    });
+    wm.appendExecution("技能 mine.block 失败：岩石不可挖掘", clock.now() - 100, { critical: true });
+    for (let i = 0; i < 51; i++) {
+      wm.appendEvent(`事件 ${i}`, clock.now() + i);
+    }
+
+    const result = await wm.compact();
+    expect(result.compacted).toBe(true);
+    expect(result.retainedCount).toBe(40);
+    expect(wm.conversationMessages()).toHaveLength(41); // 摘要 user + 40 条近期消息
+    expect(wm.conversationText()).toContain("技能 mine.block 失败");
+    await wm.flush();
+
+    const restored = createWorkingMemory({
+      clock,
+      memory: base.ltm,
+      kv: stores.kv,
+      persistenceKey: "working-memory.v1:test",
+    });
+    await restored.compact();
+    expect(restored.conversationText()).toContain("技能 mine.block 失败");
+    expect(restored.conversationMessages().length).toBe(41);
+  });
+
+  it("工具在途事件带当前工具详情", () => {
+    const { wm } = setupWm();
+    wm.setActiveTools([{ id: "call-1", name: "perception.query", args: { kind: "hostilesNear", radius: 8 } }]);
+    wm.appendEvent("敌对生物接近", 100);
+    expect(wm.conversationText()).toContain("当前正在执行工具：perception.query");
+    expect(wm.conversationText()).toContain("call-1");
+    wm.setActiveTools([]);
+  });
+
+  it("优先用小模型 memory-extract 生成新摘要", async () => {
+    const calls: Array<{ key: string; req: ChatRequest }> = [];
+    const stores = createInMemoryPlayerStores();
+    const base = setupLtm();
+    const wm = createWorkingMemory({
+      clock: base.clock,
+      memory: base.ltm,
+      router: stubRouter({ mode: "ok", payload: { summary: "模型生成的连续上下文摘要" } }, calls),
+      kv: stores.kv,
+      persistenceKey: "working-memory.v1:model",
+    });
+    for (let i = 0; i < 51; i++) wm.appendExecution(`执行 ${i}`, base.clock.now() + i);
+    const result = await wm.compact();
+    expect(result.usedFallback).toBe(false);
+    expect(calls[0]?.key).toBe("memory-extract");
+    expect(calls[0]?.req.messages[0]?.content).toContain("执行 0");
+    expect(wm.conversationText()).toContain("模型生成的连续上下文摘要");
+  });
+});

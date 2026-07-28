@@ -297,7 +297,16 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     router: proxyRouter,
     playerId,
   });
-  const workingMemory = createWorkingMemory({ clock, memory });
+  const workingMemory = createWorkingMemory({
+    clock,
+    memory,
+    router: proxyRouter,
+    playerId,
+    idGen,
+    logger,
+    kv: stores.kv,
+    persistenceKey: `working-memory.v1:${playerId}`,
+  });
   const checkpointStore = createCheckpointStore({ repo: stores.checkpoints, clock, idGen, logger });
 
   // ── L7 认知 ──

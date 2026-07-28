@@ -170,7 +170,7 @@ export type TraceSink = (t: DecisionTrace) => void;
 // ── 唤醒触发 ──────────────────────────────────────────
 export type WakeTrigger =
   | { kind: "event"; event: VoxEvent }
-  | { kind: "skill-finished"; skill: string; ok: boolean }
+  | { kind: "skill-finished"; skill: string; ok: boolean; detail?: string }
   | { kind: "buffer-threshold" }
   | { kind: "periodic" }
   | { kind: "player-command"; text: string }

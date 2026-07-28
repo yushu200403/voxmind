@@ -3,7 +3,9 @@
  *  - 唤醒源：WAKE_NOW 判定 / digest 阈值 / 防饿死周期检查 / 技能收尾 / 显式 wake；
  *  - 合并窗口：决策结束后 minDecisionIntervalMs 内的普通唤醒合并到窗口末尾一轮；
  *    玩家指令与反射后续不受窗口约束；单决策在途，deciding 期间新唤醒置 pending 续跑；
- *  - 每轮：memory.assemble 装配上下文 → ≤maxToolSteps 工具循环（只读工具，串行）→
+ *  - 持续会话：事件/执行结果/assistant/tool 消息进入工作记忆并跨轮复用；最近 40 条保真，
+ *    超过 50 条由小模型压缩旧段，KV 快照跨重启恢复；
+ *  - 每轮：memory.assemble 装配新鲜上下文 → ≤maxToolSteps 工具循环（只读工具，串行）→
  *    DecisionOutput 结构化校验（失败一次重试机会）→ goalOps 原子应用（被抢占则整体作废）→
  *    nextAction 分发（skill 过接地闸 / server_command 审计 / delegate 研究循环 / wait 定时+事件）；
  *  - 决策失败：维持现状 + digest 放回；连续 ≥3 次发 health.stuck(model-layer)；
@@ -28,7 +30,7 @@ import {
 } from "./contracts";
 import { runResearchDelegation } from "./delegation";
 import { TraceCollector } from "./traces";
-import { errMsg, parseJsonWithSchema, preview, splitKeywords } from "./util";
+import { errMsg, parseJsonWithSchema, preview, safeJsonStringify, splitKeywords } from "./util";
 
 const SAY_THROTTLE_MS = 3000;
 const SNAPSHOT_TOKEN_BUDGET = 2000;
@@ -91,6 +93,25 @@ function buildPersonaText(cfg: AppConfig): string {
   return parts.join("\n");
 }
 
+function triggerInputText(trigger: WakeTrigger): string {
+  switch (trigger.kind) {
+    case "event":
+      return `事件触发：${trigger.event.type}\n事件载荷：${preview(safeJsonStringify(trigger.event.payload), 800)}`;
+    case "skill-finished":
+      return `技能执行结果：${trigger.skill}，${trigger.ok ? "成功" : "失败"}${
+        trigger.detail !== undefined ? `；详情：${trigger.detail}` : ""
+      }`;
+    case "buffer-threshold":
+      return "事件缓冲达到阈值，请重新评估当前策略";
+    case "periodic":
+      return "周期检查：请基于当前世界状态继续推进或调整计划";
+    case "player-command":
+      return `玩家输入：${trigger.text}`;
+    case "recovery":
+      return `运行恢复：${trigger.note}`;
+  }
+}
+
 export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   const logger = deps.logger.child({ module: "main-brain" });
   const { digest } = deps;
@@ -113,6 +134,17 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let timerSeq = 0;
   const timers = new Map<number, { due: number; fn: () => void }>();
   const waitUnsubs = new Set<() => void>();
+
+  const mergePendingTrigger = (current: WakeTrigger | null, incoming: WakeTrigger): WakeTrigger => {
+    if (current === null) return incoming;
+    const urgent = (t: WakeTrigger): boolean => t.kind === "player-command" || t.kind === "recovery";
+    if (urgent(incoming) || urgent(current)) return urgent(incoming) ? incoming : current;
+    if (incoming.kind === "skill-finished" || current.kind === "skill-finished") {
+      return incoming.kind === "skill-finished" ? incoming : current;
+    }
+    // 事件细节已经逐条进入 digest/会话历史；续跑只需要一个代表性触发器。
+    return current;
+  };
 
   const scheduleTimer = (due: number, fn: () => void): number => {
     timerSeq += 1;
@@ -143,8 +175,14 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   // ── 唤醒管理 ──
   const wake = (trigger: WakeTrigger, opts?: { immediate?: boolean }): void => {
     if (stopped) return;
+    // 事件与技能收尾已由 cognition 入口记录；显式唤醒没有总线事件，补成持续会话中的 user 输入。
+    if (trigger.kind !== "event" && trigger.kind !== "skill-finished" && trigger.kind !== "player-command") {
+      deps.workingMemory.appendEvent(triggerInputText(trigger), deps.clock.now(), {
+        critical: trigger.kind === "recovery",
+      });
+    }
     if (state === "deciding") {
-      pendingTrigger = trigger; // 单决策在途：本轮结束后立即续跑
+      pendingTrigger = mergePendingTrigger(pendingTrigger, trigger); // 单决策在途：本轮结束后合并续跑
       return;
     }
     const now = deps.clock.now();
@@ -212,6 +250,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     let wasPreempted = false;
 
     try {
+      await deps.workingMemory.compact();
       const eventDigestText =
         drained.length > 0
           ? drained
@@ -243,7 +282,12 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       const tools: ToolDef[] = deps.toolRegistry
         .forAgent("main-brain")
         .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
-      const messages: Msg[] = [{ role: "user", content: assembled.userText }];
+      // 事件、执行结果和上轮 assistant/tool 消息沿用同一会话；当前快照作为最新 user 输入，
+      // 避免把会变化的世界状态永久堆进历史。
+      const messages: Msg[] = [
+        ...deps.workingMemory.conversationMessages(),
+        { role: "user", content: assembled.userText },
+      ];
 
       let toolSteps = 0;
       let forcedFinal = false;
@@ -258,6 +302,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         });
         if (!r.ok) {
           errorText = `模型调用失败（${r.error.kind}${"detail" in r.error ? `：${r.error.detail}` : ""}）`;
+          deps.workingMemory.appendExecution(`主Agent模型调用失败：${errorText}`, deps.clock.now(), { critical: true });
           break;
         }
         collector.addOutcome(r.value);
@@ -265,31 +310,51 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         const calls = resp.toolCalls ?? [];
         if (useTools && calls.length > 0) {
           toolSteps += 1;
-          messages.push({
+          const assistantMessage: Msg = {
             role: "assistant",
             ...(resp.text !== undefined ? { content: resp.text } : {}),
             toolCalls: calls,
-          });
-          for (const tc of calls) {
-            let observation: string;
-            try {
-              observation = await deps.toolRegistry.invoke("main-brain", tc.name, tc.args, { correlationId });
-            } catch (e) {
-              observation = errMsg(e); // 越权/未知工具：错误文本回灌，模型可自纠
+          };
+          messages.push(assistantMessage);
+          deps.workingMemory.appendMessage(assistantMessage, { kind: "assistant", ts: deps.clock.now() });
+          deps.workingMemory.setActiveTools(calls.map((tc) => ({ id: tc.id, name: tc.name, args: tc.args })));
+          try {
+            for (const tc of calls) {
+              let observation: string;
+              try {
+                observation = await deps.toolRegistry.invoke("main-brain", tc.name, tc.args, { correlationId });
+              } catch (e) {
+                observation = errMsg(e); // 越权/未知工具：错误文本回灌，模型可自纠
+              }
+              collector.addToolCall(tc.name, tc.args, observation);
+              const toolMessage: Msg = { role: "tool", callId: tc.id, name: tc.name, content: observation };
+              messages.push(toolMessage);
+              deps.workingMemory.appendMessage(toolMessage, {
+                kind: "tool",
+                ts: deps.clock.now(),
+                critical: /失败|错误|异常|拒绝|failed|error/i.test(observation),
+              });
             }
-            collector.addToolCall(tc.name, tc.args, observation);
-            messages.push({ role: "tool", callId: tc.id, name: tc.name, content: observation });
+          } finally {
+            deps.workingMemory.setActiveTools([]);
           }
           if (toolSteps >= cfg.cognition.maxToolSteps) {
             forcedFinal = true;
-            messages.push({
+            const limitMessage: Msg = {
               role: "user",
               content: "已达工具调用步数上限：请基于现有信息直接输出符合 DecisionOutput schema 的最终 JSON 决策，不要再调用工具。",
-            });
+            };
+            messages.push(limitMessage);
+            deps.workingMemory.appendMessage(limitMessage, { kind: "context", ts: deps.clock.now(), critical: true });
           }
           continue;
         }
         const text = resp.text ?? "";
+        if (text !== "") {
+          const assistantMessage: Msg = { role: "assistant", content: text };
+          messages.push(assistantMessage);
+          deps.workingMemory.appendMessage(assistantMessage, { kind: "assistant", ts: deps.clock.now() });
+        }
         const parsed = parseJsonWithSchema(text, DecisionOutputSchema);
         if (parsed.ok) {
           decision = parsed.value;
@@ -297,11 +362,12 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         }
         if (!parseRetried) {
           parseRetried = true;
-          messages.push({ role: "assistant", content: text });
-          messages.push({
+          const retryMessage: Msg = {
             role: "user",
             content: `你的输出未通过 DecisionOutput 校验：${parsed.error}。请只输出符合 schema 的 JSON，不要任何其他内容。`,
-          });
+          };
+          messages.push(retryMessage);
+          deps.workingMemory.appendMessage(retryMessage, { kind: "context", ts: deps.clock.now(), critical: true });
           continue;
         }
         errorText = `决策输出结构化失败：${parsed.error}`;
@@ -316,6 +382,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       for (const d of drained) digest.add(d);
       failStreak += 1;
       logger.warn("decision.failed", { correlationId, error: errorText ?? "unknown", failStreak });
+      deps.workingMemory.appendExecution(`主Agent决策失败：${errorText ?? "unknown"}`, deps.clock.now(), { critical: true });
       deps.bus.publish("cognition", "agent.decision.failed", { error: errorText ?? "unknown" }, { correlationId });
       if (failStreak >= FAIL_STREAK_STUCK) {
         deps.bus.publish(
@@ -345,6 +412,11 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
           outcomeNote = await dispatchAction(decision, correlationId);
           await handleSay(decision, correlationId, cfg);
+          deps.workingMemory.appendExecution(
+            `主Agent动作 ${decision.nextAction.kind} 执行阶段：${outcomeNote}`,
+            deps.clock.now(),
+            { critical: outcomeNote.includes("failed") || outcomeNote.includes("vetoed") },
+          );
         }
         deps.workingMemory.appendAction(
           `决策[${decision.nextAction.kind}${outcomeNote !== undefined ? `/${outcomeNote}` : ""}]：${decision.reasoningDigest}`,
@@ -422,7 +494,13 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             }
           }
         }
-        if (deps.skillEngine.current() !== null) await deps.skillEngine.abortCurrent("cancelled");
+        const running = deps.skillEngine.current();
+        if (running !== null && running.name === name) {
+          // 高频事件合并后若仍选择同一在途技能，保持原执行，避免取消后立即重复入队。
+          logger.debug("skill.duplicate-submit-skipped", { skill: name, invocationId: running.invocationId });
+          return "skill-already-running";
+        }
+        if (running !== null) await deps.skillEngine.abortCurrent("cancelled");
         // 引擎外提交制：不 await 完成——skill.completed/failed 事件驱动下一轮
         deps.skillEngine.invoke(name, args, { correlationId }).catch((e: unknown) => {
           logger.error("skill.invoke-error", { skill: name, error: errMsg(e) });
@@ -589,6 +667,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       waitUnsubs.clear();
       timers.clear();
       if (currentRun !== null) await currentRun;
+      await deps.workingMemory.flush();
     },
   };
 }

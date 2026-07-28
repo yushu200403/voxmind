@@ -246,6 +246,24 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.engine.invocations[0]?.name).toBe("craft.item");
   });
 
+  it("同一技能已在途时不取消并重复提交", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "skill", skill: { name: "craft.item", args: { item: "crafting_table" } } } }),
+        },
+      ],
+    });
+    rig.engine.runningName = "craft.item";
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续制作", origin: "ui" });
+    await flush();
+    expect(rig.engine.aborts).toEqual([]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("skill-already-running");
+  });
+
   it("server_command：回调 + 审计 + 回执入 digest", async () => {
     const rig = createRig({
       main: [
@@ -469,5 +487,31 @@ describe("显式唤醒", () => {
     await flush();
     expect(rig.traces.length).toBe(1);
     expect(userTextOf(rig.fpMain, 0)).toContain("玩家指令：回基地");
+  });
+});
+
+describe("持续 Agent 会话与执行历史", () => {
+  it("跨决策复用同一消息序列，并把技能失败反馈带入下一轮", async () => {
+    const rig = createRig({ main: [{ kind: "structured", value: decision() }, { kind: "structured", value: decision() }] });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "先观察", origin: "ui" });
+    await flush();
+    rig.bus.publish("test", "skill.failed", {
+      skill: "mine.block",
+      invocationId: "inv-failed",
+      reason: { kind: "precondition", missing: "tool:iron_pickaxe" },
+      recoverable: true,
+      observations: "没有合适的工具",
+    });
+    rig.clock.advance(2001);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+
+    expect(rig.fpMain.calls.length).toBe(2);
+    const second = userTextOf(rig.fpMain, 1);
+    expect(second).toContain("玩家指令：先观察");
+    expect(second).toContain("技能 mine.block 失败");
+    expect(second).toContain("没有合适的工具");
+    expect(rig.fpMain.calls[1]?.req.messages.some((m) => m.role === "assistant")).toBe(true);
   });
 });

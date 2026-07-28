@@ -101,7 +101,7 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
               "serverPolicy": { "attackHz": null, "chatIntervalMs": null },
               "aggressiveness": 0.4, "nightPolicy": "return-home" },
   "model": { "routes": { /* 08.3 */ }, "budgets": { "perPlayerPerHourUsd": 2.0 }, "timeoutMs": 60000 },
-  "gatekeeper": { "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true },
+  "gatekeeper": { "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true, "sameTypeCooldownMs": 1500 },
   "memory": { "reflectEverySec": 600, "maxLongTermMB": 512, "persistPlayerChat": false },
   "knowledge": { "onlineFallback": true, "offlineOnly": false },
   "reliability": { "checkpointEverySec": 60, "healthRestartHours": null, "maxRestartsPer10min": 5 },

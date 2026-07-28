@@ -128,6 +128,8 @@ export const AppConfigSchema = z.object({
       tier2Enabled: z.boolean().default(true),
       maxDigestEntries: z.number().int().positive().default(64),
       minDecisionIntervalMs: z.number().int().min(0).default(2000),
+      /** 高频同类事件在该窗口内只追加到 digest，不重复唤醒主Agent。 */
+      sameTypeCooldownMs: z.number().int().min(0).default(1500),
     })
     .prefault({}),
   cognition: z

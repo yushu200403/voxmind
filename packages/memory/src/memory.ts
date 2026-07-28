@@ -11,7 +11,8 @@
  *    chatStructured('memory-extract')，失败/无 router 降级为跳过 + logger.warn（不静默）；
  *  - maintain：importance*0.7 + recency*0.3 组合分升序归档到 maxRows 量内；
  *  - 全部方法不向调用方抛错（内部 catch + logger.error，写入失败不砸决策主线）；
- *  - WorkingMemory.assemble：按 ContextBlock.priority（docs 6.2.2）预算裁剪，system 永不丢。
+ *  - WorkingMemory：按 ContextBlock.priority（docs 6.2.2）预算裁剪，system 永不丢；
+ *    持续会话消息采用 40/50 多粒度窗口，旧段由小模型压缩并通过玩家 KV 恢复。
  */
 import { z } from "zod";
 import type { Clock, ILogger, Vec3 } from "@voxmind/core";
@@ -24,10 +25,14 @@ import type {
   EpisodeMaterial,
   ILongTermMemory,
   IWorkingMemory,
+  AgentHistoryEntry,
   MemoryHit,
   RecallQuery,
   SemanticFact,
   TokenEstimator,
+  WorkingMemoryCompactionResult,
+  WorkingMemoryDeps,
+  WorkingMemorySnapshot,
 } from "./contracts";
 
 // ── token 估算 ────────────────────────────────────────
@@ -342,7 +347,7 @@ export function createLongTermMemory(deps: {
   };
 }
 
-// ── 工作记忆装配 ──────────────────────────────────────
+// ── 工作记忆装配与持续会话 ─────────────────────────────
 
 /** 块元数据（priority/cacheable 按 docs/6.2.2；header 为 userText 段标题，system 无标题）。 */
 const BLOCK_META: Record<ContextBlock["kind"], { priority: number; cacheable: boolean; header: string | null }> = {
@@ -354,6 +359,7 @@ const BLOCK_META: Record<ContextBlock["kind"], { priority: number; cacheable: bo
   "retrieved-memory": { priority: 50, cacheable: false, header: "[相关记忆]" },
   "retrieved-knowledge": { priority: 40, cacheable: false, header: "[背景知识]" },
   "action-log": { priority: 30, cacheable: false, header: "[近期动作]" },
+  "conversation-history": { priority: 20, cacheable: false, header: "[会话历史]" },
 };
 
 const SOURCE_LABEL: Record<MemorySource, string> = {
@@ -362,20 +368,280 @@ const SOURCE_LABEL: Record<MemorySource, string> = {
   inferred: "推断",
 };
 
-export function createWorkingMemory(deps: {
-  clock: Clock;
-  estimator?: TokenEstimator;
-  memory: ILongTermMemory;
-  actionLogWindow?: number;
-}): IWorkingMemory {
+/** 用户要求的多粒度窗口：最近 40 条保真，超过 50 条才压缩旧段。 */
+const HISTORY_RECENT_MAX = 40;
+const HISTORY_COMPACT_THRESHOLD = 50;
+const HISTORY_SCHEMA_VERSION = 1 as const;
+const COMPACT_ROUTE = "memory-extract";
+const COMPACT_MAX_SUMMARY_CHARS = 16_000;
+
+const compactResponseSchema = z.object({ summary: z.string().min(1) });
+
+const COMPACT_SYSTEM_PROMPT = [
+  "你是持续运行的 Minecraft AI 玩家的上下文压缩器。",
+  "把旧会话整理成一份可恢复执行的中文摘要，不能捏造事实。",
+  "必须保留：玩家指令与偏好、当前/未决目标、技能和工具调用、成功结果、失败/中断及原因、重要事件、已知限制、下一步线索；失败记录优先完整保留。",
+  "输出 JSON：{\"summary\":\"摘要文本\"}。摘要要按时间顺序，使用短段落或条目，避免空泛评价。",
+].join("\n");
+
+function safeHistoryValue(value: unknown, maxChars = 1_200): string {
+  let text: string;
+  if (typeof value === "string") text = value;
+  else {
+    try {
+      text = JSON.stringify(value) ?? String(value);
+    } catch {
+      text = String(value);
+    }
+  }
+  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+}
+
+function messageText(message: import("@voxmind/model-gateway").Msg): string {
+  if (message.role === "tool") return `工具结果 ${message.name}：${message.content}`;
+  if (message.role === "assistant") {
+    const calls =
+      message.toolCalls?.map((c) => `${c.name}(${safeHistoryValue(c.args, 500)})`).join("、") ?? "";
+    return `${message.content ?? ""}${calls !== "" ? ` 工具调用：${calls}` : ""}`.trim();
+  }
+  return message.content;
+}
+
+function renderHistoryEntry(entry: AgentHistoryEntry): string {
+  const stamp = new Date(entry.ts).toISOString();
+  const critical = entry.critical ? " [关键]" : "";
+  return `- ${stamp} [${entry.kind}]${critical} ${messageText(entry.message)}`;
+}
+
+/** 将截断/崩溃留下的孤立 tool 消息从供应商序列中剔除，保持 Chat Completions 对话协议有效。 */
+function normalizeHistoryMessages(entries: AgentHistoryEntry[]): import("@voxmind/model-gateway").Msg[] {
+  const out: import("@voxmind/model-gateway").Msg[] = [];
+  let pendingToolIds: Set<string> | null = null;
+  for (const entry of entries) {
+    const message = entry.message;
+    if (message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0) {
+      if (pendingToolIds !== null) {
+        out.pop();
+        pendingToolIds = null;
+      }
+      out.push(message);
+      pendingToolIds = new Set(message.toolCalls?.map((call) => call.id) ?? []);
+      continue;
+    }
+    if (message.role === "tool") {
+      if (pendingToolIds === null || !pendingToolIds.has(message.callId)) continue;
+      out.push(message);
+      pendingToolIds.delete(message.callId);
+      if (pendingToolIds.size === 0) pendingToolIds = null;
+      continue;
+    }
+    if (pendingToolIds !== null) {
+      out.pop();
+      pendingToolIds = null;
+    }
+    out.push(message);
+  }
+  if (pendingToolIds !== null) out.pop();
+  return out;
+}
+
+function isHistoryEntry(value: unknown): value is AgentHistoryEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  const msg = r["message"];
+  if (
+    typeof r["id"] !== "string" ||
+    typeof r["ts"] !== "number" ||
+    !Number.isFinite(r["ts"]) ||
+    Math.abs(r["ts"] as number) > 8_640_000_000_000_000 ||
+    typeof r["kind"] !== "string"
+  )
+    return false;
+  if (typeof r["critical"] !== "boolean" || typeof msg !== "object" || msg === null) return false;
+  const m = msg as Record<string, unknown>;
+  if (m["role"] === "user") return typeof m["content"] === "string";
+  if (m["role"] === "assistant") {
+    if (m["content"] !== undefined && typeof m["content"] !== "string") return false;
+    if (m["toolCalls"] === undefined) return true;
+    if (!Array.isArray(m["toolCalls"])) return false;
+    return (m["toolCalls"] as unknown[]).every((call) => {
+      if (typeof call !== "object" || call === null) return false;
+      const c = call as Record<string, unknown>;
+      return typeof c["id"] === "string" && typeof c["name"] === "string" && "args" in c;
+    });
+  }
+  if (m["role"] === "tool") {
+    return typeof m["callId"] === "string" && typeof m["name"] === "string" && typeof m["content"] === "string";
+  }
+  return false;
+}
+
+function fallbackCompactSummary(previous: string, entries: AgentHistoryEntry[]): string {
+  const critical = entries.filter((e) => e.critical || e.kind === "execution");
+  const normal = entries.filter((e) => !critical.includes(e));
+  const body = [
+    ...(critical.length > 0 ? ["关键执行记录（失败/中断优先）：", ...critical.sort((a, b) => a.ts - b.ts).map(renderHistoryEntry)] : []),
+    ...(normal.length > 0 ? ["其他历史记录：", ...normal.sort((a, b) => a.ts - b.ts).map(renderHistoryEntry)] : []),
+  ].join("\n");
+  const prefix = previous.trim() === "" ? "" : `既有摘要（已重新核对）：\n${previous.trim()}\n`;
+  const text = `${prefix}本次压缩保留的历史记录：\n${body}`;
+  return text.length > COMPACT_MAX_SUMMARY_CHARS ? `${text.slice(0, COMPACT_MAX_SUMMARY_CHARS)}\n（摘要达到安全上限；关键失败记录位于前部。）` : text;
+}
+
+export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
   const estimate = deps.estimator ?? estimateTokens;
-  const windowSize = deps.actionLogWindow ?? 40;
-  // TODO(docs/6.2.2): M1 先用简单滚动窗口（超出丢最旧）；滚动摘要（较旧片段小模型压缩）后续接入。
+  const windowSize = deps.actionLogWindow ?? HISTORY_RECENT_MAX;
+  const logger = deps.logger?.child({ module: "working-memory" });
   const actions: Array<{ note: string; ts: number }> = [];
+  let summary = "";
+  let history: AgentHistoryEntry[] = [];
+  let pendingBeforeLoad: AgentHistoryEntry[] = [];
+  let activeTools: Array<{ id: string; name: string; args: unknown }> = [];
+  let loaded = deps.kv === undefined;
+  let loadPromise: Promise<void> | null = null;
+  let persistPromise: Promise<void> | null = null;
+  let persistRequested = false;
+  let compactionPromise: Promise<WorkingMemoryCompactionResult> | null = null;
+  let localId = 0;
+  const persistenceKey = deps.persistenceKey ?? `working-memory.v1:${deps.playerId ?? "default"}`;
+  const nextId = (): string => deps.idGen?.() ?? `wm-${deps.clock.now()}-${++localId}`;
 
   const renderBlock = (b: ContextBlock): string => {
     const header = BLOCK_META[b.kind].header;
     return header === null ? b.text : `${header}\n${b.text}`;
+  };
+
+  const ensureLoaded = async (): Promise<void> => {
+    if (loaded || deps.kv === undefined) return;
+    if (loadPromise !== null) return loadPromise;
+    loadPromise = (async () => {
+      try {
+        const snapshot = await deps.kv?.get<WorkingMemorySnapshot>(persistenceKey);
+        if (
+          snapshot !== null &&
+          snapshot?.schemaVersion === HISTORY_SCHEMA_VERSION &&
+          typeof snapshot.summary === "string" &&
+          Array.isArray(snapshot.history)
+        ) {
+          summary = snapshot.summary;
+          history = snapshot.history.filter(isHistoryEntry);
+        }
+      } catch (e) {
+        logger?.warn("working-memory.restore-failed", { error: String(e) });
+      } finally {
+        history = [...history, ...pendingBeforeLoad];
+        pendingBeforeLoad = [];
+        loaded = true;
+        loadPromise = null;
+      }
+    })();
+    return loadPromise;
+  };
+
+  const persist = (): void => {
+    if (deps.kv === undefined) return;
+    persistRequested = true;
+    if (persistPromise !== null) return;
+    persistPromise = (async () => {
+      await ensureLoaded();
+      while (persistRequested) {
+        persistRequested = false;
+        const snapshot: WorkingMemorySnapshot = {
+          schemaVersion: HISTORY_SCHEMA_VERSION,
+          summary,
+          // 压缩前完整落盘，防止进程异常时把待压缩的旧记录静默截掉。
+          history: [...history],
+        };
+        try {
+          await deps.kv?.set(persistenceKey, snapshot);
+        } catch (e) {
+          logger?.warn("working-memory.persist-failed", { error: String(e) });
+        }
+      }
+    })()
+      .catch((e: unknown) => {
+        logger?.warn("working-memory.persist-queue-failed", { error: String(e) });
+      })
+      .finally(() => {
+        persistPromise = null;
+        if (persistRequested) persist();
+      });
+  };
+
+  const appendEntry = (entry: AgentHistoryEntry): void => {
+    if (loaded) history.push(entry);
+    else pendingBeforeLoad.push(entry);
+    persist();
+  };
+
+  const activeExecutionText = (): string => {
+    if (activeTools.length === 0) return "";
+    return `当前正在执行工具：${activeTools
+      .map((t) => `${t.name}（调用 ${t.id}，参数 ${safeHistoryValue(t.args, 600)}）`)
+      .join("；")}`;
+  };
+
+  const compact = async (): Promise<WorkingMemoryCompactionResult> => {
+    await ensureLoaded();
+    if (history.length <= HISTORY_COMPACT_THRESHOLD) {
+      return { compacted: false, compressedCount: 0, retainedCount: history.length, usedFallback: false };
+    }
+    if (compactionPromise !== null) return compactionPromise;
+    compactionPromise = (async () => {
+      const cutoff = Math.max(1, history.length - HISTORY_RECENT_MAX);
+      const oldEntries = history.slice(0, cutoff);
+      const oldIds = new Set(oldEntries.map((e) => e.id));
+      const input = [
+        summary.trim() === "" ? "（暂无更早摘要）" : `已有摘要：\n${summary}`,
+        "待压缩的旧记录：",
+        oldEntries.map(renderHistoryEntry).join("\n"),
+      ].join("\n\n");
+      let nextSummary = "";
+      let usedFallback = false;
+      if (deps.router !== undefined) {
+        try {
+          const result = await deps.router.chatStructured(
+            COMPACT_ROUTE,
+            {
+              system: COMPACT_SYSTEM_PROMPT,
+              messages: [{ role: "user", content: input }],
+              maxTokens: 4096,
+              temperature: 0,
+              metadata: {
+                agentId: "context-compact",
+                correlationId: nextId(),
+                playerId: deps.playerId ?? "unknown",
+              },
+            },
+            compactResponseSchema,
+          );
+          if (result.ok) nextSummary = result.value.value.summary.trim().slice(0, COMPACT_MAX_SUMMARY_CHARS);
+          else logger?.warn("working-memory.compact-model-failed", { error: result.error.kind });
+        } catch (e) {
+          logger?.warn("working-memory.compact-model-threw", { error: String(e) });
+        }
+      }
+      if (nextSummary === "") {
+        usedFallback = true;
+        nextSummary = fallbackCompactSummary(summary, oldEntries);
+      }
+      // 只移除本次真正压缩的 id；并发到达的新事件不会被误删。
+      history = history.filter((e) => !oldIds.has(e.id));
+      summary = nextSummary;
+      persist();
+      if (persistPromise !== null) await persistPromise;
+      if (usedFallback) logger?.warn("working-memory.compact-fallback", { compressedCount: oldEntries.length });
+      else logger?.info("working-memory.compacted", { compressedCount: oldEntries.length });
+      return {
+        compacted: true,
+        compressedCount: oldEntries.length,
+        retainedCount: history.length,
+        usedFallback,
+      };
+    })().finally(() => {
+      compactionPromise = null;
+    });
+    return compactionPromise;
   };
 
   return {
@@ -391,7 +657,85 @@ export function createWorkingMemory(deps: {
         .join("\n");
     },
 
+    appendMessage(message, meta): void {
+      const entry: AgentHistoryEntry = {
+        id: nextId(),
+        ts: meta?.ts ?? deps.clock.now(),
+        kind: meta?.kind ?? (message.role === "tool" ? "tool" : message.role === "assistant" ? "assistant" : "context"),
+        message,
+        critical: meta?.critical ?? false,
+      };
+      appendEntry(entry);
+    },
+
+    appendEvent(text: string, ts: number, meta): void {
+      const activity =
+        meta?.activityText !== undefined
+          ? meta.activityText === ""
+            ? ""
+            : `\n${meta.activityText}`
+          : activeTools.length > 0
+            ? `\n${activeExecutionText()}`
+            : "";
+      appendEntry({
+        id: nextId(),
+        ts,
+        kind: "event",
+        message: { role: "user", content: `[事件输入]\n${text}${activity}` },
+        critical: meta?.critical ?? false,
+      });
+    },
+
+    appendExecution(text: string, ts: number, meta): void {
+      appendEntry({
+        id: nextId(),
+        ts,
+        kind: "execution",
+        message: { role: "user", content: `[执行记录]\n${text}` },
+        critical: meta?.critical ?? /失败|中断|超时|failed|aborted|error/i.test(text),
+      });
+    },
+
+    setActiveTools(tools): void {
+      activeTools = tools.map((t) => ({ ...t }));
+    },
+
+    activeExecutionText(): string {
+      return activeExecutionText();
+    },
+
+    compact,
+
+    conversationMessages(): import("@voxmind/model-gateway").Msg[] {
+      const messages: import("@voxmind/model-gateway").Msg[] = [
+        {
+          role: "user",
+          content:
+            summary.trim() === "" ? "[持续会话已恢复：以下为最近事件与执行记录]" : `[历史上下文压缩摘要]\n${summary}`,
+        },
+      ];
+      const entries = [...history, ...pendingBeforeLoad].slice(-HISTORY_RECENT_MAX);
+      messages.push(...normalizeHistoryMessages(entries));
+      return messages;
+    },
+
+    conversationText(): string {
+      const lines: string[] = [];
+      if (summary.trim() !== "") lines.push(`[历史上下文压缩摘要]\n${summary}`);
+      lines.push(...[...history, ...pendingBeforeLoad].slice(-HISTORY_RECENT_MAX).map(renderHistoryEntry));
+      return lines.join("\n");
+    },
+
+    async flush(): Promise<void> {
+      await ensureLoaded();
+      while (persistPromise !== null || persistRequested) {
+        if (persistPromise === null) persist();
+        if (persistPromise !== null) await persistPromise;
+      }
+    },
+
     async assemble(input: AssembleInput): Promise<AssembledContext> {
+      await ensureLoaded();
       const mk = (kind: ContextBlock["kind"], text: string): ContextBlock => ({
         kind,
         text,

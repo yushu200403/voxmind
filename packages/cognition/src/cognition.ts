@@ -31,7 +31,7 @@ import { createMainBrain } from "./main-brain";
 import { loadPrompts } from "./prompts";
 import { createToolRegistry } from "./tool-registry";
 import { registerCognitionTools, type SkillCtxBase } from "./tools";
-import { errMsg } from "./util";
+import { errMsg, preview } from "./util";
 
 export interface CognitionDeps {
   bus: IEventBus;
@@ -133,8 +133,42 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
   });
 
   let ignoredCount = 0;
+  const highFrequencyWakeTypes = new Set([
+    "perception.mob.hostileNear",
+    "perception.mob.leftArea",
+    "perception.inventory.itemGained",
+    "perception.summary",
+  ]);
+  const lastWakeAt = new Map<string, number>();
 
-  const dispatchVerdict = (verdict: GatekeeperVerdict, e: VoxEvent): void => {
+  const eventPayloadText = (e: VoxEvent): string => {
+    let payload = "";
+    try {
+      payload = JSON.stringify(e.payload) ?? "";
+    } catch {
+      payload = String(e.payload);
+    }
+    return preview(payload, 900);
+  };
+
+  const recordAcceptedEvent = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
+    // 遵守玩家聊天持久化开关：关闭时仍由本轮 digest 提供决策输入，但不写入跨重启会话。
+    if (e.type === "perception.chat.message" && !deps.config().memory.persistPlayerChat) return;
+    deps.workingMemory.appendEvent(
+      `[${verdict.disposition}/${verdict.priority}] ${summarizeEvent(e)}\n事件详情：${eventPayloadText(e)}`,
+      e.ts,
+      {
+        critical:
+          verdict.disposition === "REFLEX" ||
+          e.type === "skill.failed" ||
+          e.type === "perception.player.died" ||
+          e.type === "control.command",
+        ...(activityText !== undefined ? { activityText } : {}),
+      },
+    );
+  };
+
+  const dispatchVerdict = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
     switch (verdict.disposition) {
       case "IGNORE":
         ignoredCount += 1;
@@ -142,6 +176,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
         break;
 
       case "BUFFER": {
+        recordAcceptedEvent(verdict, e, activityText);
         digest.add({
           eventType: e.type,
           summary: summarizeEvent(e),
@@ -156,6 +191,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
       }
 
       case "WAKE_NOW": {
+        recordAcceptedEvent(verdict, e, activityText);
         if (e.type === "control.command") {
           // 3.12.1 / 3.7：玩家指令并入目标栈由主决策在循环里 goalOps push（提示词约束）
           const text =
@@ -183,15 +219,29 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
               typeof (e.payload as { skill?: unknown } | null)?.skill === "string"
                 ? (e.payload as { skill: string }).skill
                 : "";
-            mainBrain.wake({ kind: "skill-finished", skill: skillName, ok: e.type === "skill.completed" });
+            mainBrain.wake({
+              kind: "skill-finished",
+              skill: skillName,
+              ok: e.type === "skill.completed",
+              detail: eventPayloadText(e),
+            });
           } else {
-            mainBrain.wake({ kind: "event", event: e });
+            const cooldownMs = deps.config().gatekeeper.sameTypeCooldownMs;
+            const last = lastWakeAt.get(e.type) ?? Number.NEGATIVE_INFINITY;
+            const suppress = highFrequencyWakeTypes.has(e.type) && e.ts - last < cooldownMs;
+            if (suppress) {
+              logger.debug("gatekeeper.wake-coalesced", { type: e.type, cooldownMs });
+            } else {
+              lastWakeAt.set(e.type, e.ts);
+              mainBrain.wake({ kind: "event", event: e });
+            }
           }
         }
         break;
       }
 
       case "REFLEX": {
+        recordAcceptedEvent(verdict, e, activityText);
         const skillName = verdict.reflexSkill ?? "survive.fleeDanger";
         digest.add({
           eventType: e.type,
@@ -209,7 +259,12 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
           .then((res) => {
             // 反射结束后一律触发一轮新决策（3.10），不受合并窗口约束
             mainBrain.wake(
-              { kind: "skill-finished", skill: skillName, ok: res.status === "success" },
+              {
+                kind: "skill-finished",
+                skill: skillName,
+                ok: res.status === "success",
+                detail: res.status === "success" ? "反射技能完成" : `反射技能${res.status}`,
+              },
               { immediate: true },
             );
           })
@@ -222,8 +277,10 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
   };
 
   const onEvent = async (e: VoxEvent): Promise<void> => {
+    // Gatekeeper Tier2 可能等待模型；记录事件到达瞬间的工具状态，避免异步判定造成时序丢失。
+    const activityText = deps.workingMemory.activeExecutionText();
     const verdict = await gatekeeper.judge(e);
-    dispatchVerdict(verdict, e);
+    dispatchVerdict(verdict, e, activityText);
     mainBrain.checkTimers(); // 判定后驱动 clock 定时器（合并窗口/wait 超时）
   };
 
@@ -236,6 +293,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
 
     wake(trigger) {
       if (trigger.kind === "player-command") {
+        deps.workingMemory.appendEvent(`玩家指令：${trigger.text}`, deps.clock.now(), { critical: true });
         digest.add({
           eventType: "control.command",
           summary: `玩家指令：${trigger.text}`,
@@ -253,10 +311,21 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     start() {
       if (started) return;
       started = true;
+      lastWakeAt.clear();
       mainBrain.start(); // stop() 后可重入（最小修复：仅清除 mainBrain 停止标记）
       unsubs.push(deps.bus.subscribePrefix("perception.", onEvent));
       unsubs.push(deps.bus.subscribe("skill.completed", onEvent));
       unsubs.push(deps.bus.subscribe("skill.failed", onEvent));
+      const recordSkillLifecycle = async (e: VoxEvent): Promise<void> => {
+        if (e.type !== "skill.started" && e.type !== "skill.aborted") return;
+        deps.workingMemory.appendExecution(
+          `${e.type === "skill.started" ? "技能开始" : "技能中断"}：${eventPayloadText(e)}`,
+          e.ts,
+          { critical: e.type === "skill.aborted" },
+        );
+      };
+      unsubs.push(deps.bus.subscribe("skill.started", recordSkillLifecycle));
+      unsubs.push(deps.bus.subscribe("skill.aborted", recordSkillLifecycle));
       unsubs.push(deps.bus.subscribe("control.command", onEvent));
       unsubs.push(
         deps.bus.subscribe("system.timer.tick", async (e) => {

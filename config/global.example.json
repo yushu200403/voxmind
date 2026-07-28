@@ -58,5 +58,8 @@
   "player": {
     "owners": [],
     "lang": "zh-CN"
+  },
+  "gatekeeper": {
+    "sameTypeCooldownMs": 1500
   }
 }
