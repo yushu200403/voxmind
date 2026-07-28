@@ -20,19 +20,44 @@ describe("DigestBuffer", () => {
     expect(e?.ts).toBe(2);
   });
 
+  it("显式态势签名优先于变化中的摘要文本", () => {
+    const d = createDigestBuffer({ maxEntries: () => 8 });
+    d.add(
+      entry({
+        eventType: "perception.mob.hostile",
+        signature: "situation:threat:nearby",
+        summary: "附近敌对态势：zombie×1，最近 20 格",
+        count: 1,
+      }),
+    );
+    d.add(
+      entry({
+        eventType: "perception.mob.hostile",
+        signature: "situation:threat:nearby",
+        summary: "附近敌对态势：zombie×20，最近 12 格",
+        importance: 0.9,
+        count: 19,
+      }),
+    );
+    expect(d.size()).toBe(1);
+    expect(d.peek()[0]?.count).toBe(20);
+    expect(d.peek()[0]?.importance).toBe(0.9);
+    expect(d.peek()[0]?.summary).toContain("zombie×20");
+  });
+
   it("超容量淘汰最低 importance，被淘汰的按 eventType 合并为计数条目保留于尾部", () => {
-    const d = createDigestBuffer({ maxEntries: () => 2 });
+    const d = createDigestBuffer({ maxEntries: () => 3 });
     d.add(entry({ eventType: "a", summary: "重要事件A", importance: 0.9 }));
     d.add(entry({ eventType: "b", summary: "重要事件B", importance: 0.8 }));
     d.add(entry({ eventType: "noise", summary: "远处敌对怪出现", importance: 0.1 }));
     d.add(entry({ eventType: "noise", summary: "远处又有敌对怪", importance: 0.1 }));
     // 两条 noise 先后被淘汰，合并为一条计数摘要
     const all = d.peek();
-    expect(all.length).toBe(3); // 2 常规 + 1 合并计数
+    expect(all.length).toBe(3); // 2 条高分明细 + 1 条合并计数，严格不超过上限
     const tail = all[all.length - 1];
-    expect(tail?.eventType).toBe("noise");
+    expect(tail?.eventType).toBe("digest.overflow");
     expect(tail?.count).toBe(2);
-    expect(tail?.summary).toContain("×2");
+    expect(tail?.summary).toContain("已压缩 2 条");
     expect(tail?.summary).toContain("远处敌对怪出现");
     // 高分条目保留
     expect(all.map((e) => e.eventType)).toContain("a");
@@ -55,6 +80,7 @@ describe("DigestBuffer", () => {
     d.add(entry({ eventType: "a", summary: "x", importance: 0.9 }));
     d.add(entry({ eventType: "b", summary: "y", importance: 0.7 }));
     d.add(entry({ eventType: "c", summary: "z", importance: 0.2 }));
-    expect(d.totalImportance()).toBeCloseTo(0.9 + 0.7 + 0.2, 5);
+    expect(d.size()).toBe(2);
+    expect(d.totalImportance()).toBeCloseTo(0.9 + 0.7, 5);
   });
 });

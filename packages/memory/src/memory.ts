@@ -417,13 +417,18 @@ function renderHistoryEntry(entry: AgentHistoryEntry): string {
 function normalizeHistoryMessages(entries: AgentHistoryEntry[]): import("@voxmind/model-gateway").Msg[] {
   const out: import("@voxmind/model-gateway").Msg[] = [];
   let pendingToolIds: Set<string> | null = null;
+  let pendingGroupStart = -1;
+  const discardIncompleteToolGroup = (): void => {
+    if (pendingToolIds === null) return;
+    out.splice(pendingGroupStart);
+    pendingToolIds = null;
+    pendingGroupStart = -1;
+  };
   for (const entry of entries) {
     const message = entry.message;
     if (message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0) {
-      if (pendingToolIds !== null) {
-        out.pop();
-        pendingToolIds = null;
-      }
+      discardIncompleteToolGroup();
+      pendingGroupStart = out.length;
       out.push(message);
       pendingToolIds = new Set(message.toolCalls?.map((call) => call.id) ?? []);
       continue;
@@ -432,17 +437,23 @@ function normalizeHistoryMessages(entries: AgentHistoryEntry[]): import("@voxmin
       if (pendingToolIds === null || !pendingToolIds.has(message.callId)) continue;
       out.push(message);
       pendingToolIds.delete(message.callId);
-      if (pendingToolIds.size === 0) pendingToolIds = null;
+      if (pendingToolIds.size === 0) {
+        pendingToolIds = null;
+        pendingGroupStart = -1;
+      }
       continue;
     }
-    if (pendingToolIds !== null) {
-      out.pop();
-      pendingToolIds = null;
-    }
+    discardIncompleteToolGroup();
     out.push(message);
   }
-  if (pendingToolIds !== null) out.pop();
+  discardIncompleteToolGroup();
   return out;
+}
+
+function recentHistoryEntries(entries: AgentHistoryEntry[]): AgentHistoryEntry[] {
+  let start = Math.max(0, entries.length - HISTORY_RECENT_MAX);
+  while (start > 0 && entries[start]?.message.role === "tool") start -= 1;
+  return entries.slice(start);
 }
 
 function isHistoryEntry(value: unknown): value is AgentHistoryEntry {
@@ -588,7 +599,9 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
     }
     if (compactionPromise !== null) return compactionPromise;
     compactionPromise = (async () => {
-      const cutoff = Math.max(1, history.length - HISTORY_RECENT_MAX);
+      let cutoff = Math.max(1, history.length - HISTORY_RECENT_MAX);
+      // 不从 assistant toolCalls 与其 tool 结果之间切开；向前保留完整调用组。
+      while (cutoff > 0 && history[cutoff]?.message.role === "tool") cutoff -= 1;
       const oldEntries = history.slice(0, cutoff);
       const oldIds = new Set(oldEntries.map((e) => e.id));
       const input = [
@@ -714,7 +727,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
             summary.trim() === "" ? "[持续会话已恢复：以下为最近事件与执行记录]" : `[历史上下文压缩摘要]\n${summary}`,
         },
       ];
-      const entries = [...history, ...pendingBeforeLoad].slice(-HISTORY_RECENT_MAX);
+      const entries = recentHistoryEntries([...history, ...pendingBeforeLoad]);
       messages.push(...normalizeHistoryMessages(entries));
       return messages;
     },
@@ -722,7 +735,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
     conversationText(): string {
       const lines: string[] = [];
       if (summary.trim() !== "") lines.push(`[历史上下文压缩摘要]\n${summary}`);
-      lines.push(...[...history, ...pendingBeforeLoad].slice(-HISTORY_RECENT_MAX).map(renderHistoryEntry));
+      lines.push(...recentHistoryEntries([...history, ...pendingBeforeLoad]).map(renderHistoryEntry));
       return lines.join("\n");
     },
 

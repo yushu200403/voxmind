@@ -23,6 +23,23 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" }>
   DATA_DIR: { path: ["control", "dataDir"], kind: "string" },
   LOG_LEVEL: { path: ["telemetry", "logLevel"], kind: "string" },
   PLAYER_LANG: { path: ["player", "lang"], kind: "string" },
+  HOSTILE_OBSERVE_RADIUS: { path: ["gatekeeper", "hostileObserveRadius"], kind: "number" },
+  HOSTILE_DANGER_RADIUS: { path: ["gatekeeper", "hostileDangerRadius"], kind: "number" },
+  HOSTILE_URGENT_RADIUS: { path: ["gatekeeper", "hostileUrgentRadius"], kind: "number" },
+  HOSTILE_LEAVE_RADIUS: { path: ["gatekeeper", "hostileLeaveRadius"], kind: "number" },
+  HOSTILE_DISTANCE_HYSTERESIS: { path: ["gatekeeper", "hostileDistanceHysteresis"], kind: "number" },
+  HOSTILE_DANGER_COUNT: { path: ["gatekeeper", "hostileDangerCount"], kind: "number" },
+  HOSTILE_URGENT_COUNT: { path: ["gatekeeper", "hostileUrgentCount"], kind: "number" },
+  TRIGGER_TICK_MS: { path: ["gatekeeper", "schedulerTickMs"], kind: "number" },
+  TRIGGER_P1_DEBOUNCE_MS: { path: ["gatekeeper", "p1DebounceMs"], kind: "number" },
+  TRIGGER_P1_MAX_WAIT_MS: { path: ["gatekeeper", "p1MaxWaitMs"], kind: "number" },
+  TRIGGER_P2_DEBOUNCE_MS: { path: ["gatekeeper", "p2DebounceMs"], kind: "number" },
+  TRIGGER_P2_MAX_WAIT_MS: { path: ["gatekeeper", "p2MaxWaitMs"], kind: "number" },
+  TRIGGER_P3_DEBOUNCE_MS: { path: ["gatekeeper", "p3DebounceMs"], kind: "number" },
+  TRIGGER_P3_MAX_WAIT_MS: { path: ["gatekeeper", "p3MaxWaitMs"], kind: "number" },
+  TRIGGER_MAX_SITUATIONS: { path: ["gatekeeper", "maxSituations"], kind: "number" },
+  TRIGGER_CALLS_PER_MINUTE: { path: ["gatekeeper", "situationCallsPerMinute"], kind: "number" },
+  TRIGGER_BURST: { path: ["gatekeeper", "situationBurst"], kind: "number" },
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

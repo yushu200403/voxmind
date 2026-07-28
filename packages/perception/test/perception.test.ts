@@ -413,7 +413,28 @@ describe("聚合器：阈值与状态沿", () => {
 });
 
 describe("聚合器：敌对进出半径", () => {
-  it("敌对进入 16 格只播报一次，持续在半径内不重复", () => {
+  it.each([
+    [{ hostileUrgentRadius: 20 }, "hostileUrgentRadius 必须小于 hostileDangerRadius"],
+    [{ hostileDangerRadius: 33 }, "hostileDangerRadius 必须小于等于 hostileNearRadius"],
+    [{ hostileLeaveRadius: 32 }, "hostileNearRadius 必须小于 hostileLeaveRadius"],
+    [
+      { hostileUrgentRadius: 18, hostileDistanceHysteresis: 2 },
+      "hostileUrgentRadius + hostileDistanceHysteresis 必须小于 hostileDangerRadius",
+    ],
+    [
+      {
+        hostileNearRadius: 22,
+        hostileDangerRadius: 20,
+        hostileLeaveRadius: 23,
+        hostileDistanceHysteresis: 3,
+      },
+      "hostileDangerRadius + hostileDistanceHysteresis 必须小于 hostileLeaveRadius",
+    ],
+  ] satisfies [PerceptionTuning, string][])("直接构造时拒绝非法敌对半径组合：%j", (tuning, message) => {
+    expect(() => setup(undefined, { tuning })).toThrow(message);
+  });
+
+  it("敌对进入 32 格观测半径只播报一次，距离等级不变时不重复", () => {
     const { ctl, step, ofType } = setup();
     ctl.spawnEntity(zombie(1, 10));
     step();
@@ -424,18 +445,42 @@ describe("聚合器：敌对进出半径", () => {
     expect((near[0]?.payload as { entity: EntityObs }).entity.kind).toBe("zombie");
   });
 
-  it("离开 1.25×半径(>20)发 leftArea，再进入重新播报；半径边缘(18)不算离开", () => {
+  it("跨越 12/20 格危险等级时更新，超过 40 格才解除并允许重新进入", () => {
     const { ctl, step, ofType } = setup();
-    ctl.spawnEntity(zombie(1, 10));
+    ctl.spawnEntity(zombie(1, 28));
     step();
     expect(ofType("perception.mob.hostileNear")).toHaveLength(1);
 
-    ctl.spawnEntity(zombie(1, 18)); // 16 < 18 ≤ 20：滞回区，不离开也不重报
+    ctl.spawnEntity(zombie(1, 18)); // 从观测升级到危险
     step();
     expect(ofType("perception.mob.leftArea")).toHaveLength(0);
-    expect(ofType("perception.mob.hostileNear")).toHaveLength(1);
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(2);
 
-    ctl.spawnEntity(zombie(1, 21)); // > 20：离开
+    ctl.spawnEntity(zombie(1, 10)); // 从危险升级到紧急，升级不受降级滞回阻挡
+    step();
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(3);
+
+    ctl.spawnEntity(zombie(1, 14)); // 仍在 12+3 格紧急滞回区，不降级
+    step();
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(3);
+
+    ctl.spawnEntity(zombie(1, 18)); // 退出紧急滞回区，降到危险
+    step();
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(4);
+
+    ctl.spawnEntity(zombie(1, 21)); // 仍在 20+3 格危险滞回区，不重复更新
+    step();
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(4);
+
+    ctl.spawnEntity(zombie(1, 24)); // 退出危险滞回区，发布缓和更新
+    step();
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(5);
+
+    ctl.spawnEntity(zombie(1, 39)); // 仍在解除半径内
+    step();
+    expect(ofType("perception.mob.leftArea")).toHaveLength(0);
+
+    ctl.spawnEntity(zombie(1, 41)); // >40：解除
     step();
     const left = ofType("perception.mob.leftArea");
     expect(left).toHaveLength(1);
@@ -443,7 +488,7 @@ describe("聚合器：敌对进出半径", () => {
 
     ctl.spawnEntity(zombie(1, 10)); // 重新进入 → 再次播报
     step();
-    expect(ofType("perception.mob.hostileNear")).toHaveLength(2);
+    expect(ofType("perception.mob.hostileNear")).toHaveLength(6);
   });
 
   it("实体消失（despawn）发 leftArea", () => {
@@ -457,9 +502,9 @@ describe("聚合器：敌对进出半径", () => {
     expect(left[0]?.payload).toEqual({ entityId: 1, kind: "zombie" });
   });
 
-  it("远处敌对（>16 格）不播报；被动生物不播报", () => {
+  it("远处敌对（>32 格）不播报；被动生物不播报", () => {
     const { ctl, step, ofType } = setup();
-    ctl.spawnEntity(zombie(1, 30));
+    ctl.spawnEntity(zombie(1, 33));
     ctl.spawnEntity(cow(2, 3));
     step();
     expect(ofType("perception.mob.hostileNear")).toHaveLength(0);
@@ -512,7 +557,7 @@ describe("聚合器：事件映射与合并", () => {
     step(1_000); // 跨入下一秒窗口 → summary 发出
     const summaries = ofType("perception.summary");
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]?.payload).toEqual({ text: "敌对出现(zombie)×3", count: 3 });
+    expect(summaries[0]?.payload).toEqual({ text: "敌对态势(zombie)×3", count: 3 });
     // 后续窗口不重复
     step(1_000);
     expect(ofType("perception.summary")).toHaveLength(1);

@@ -28,6 +28,7 @@ describe("Gatekeeper Tier0 反射（纯代码）", () => {
     expect(v.disposition).toBe("REFLEX");
     expect(v.reflexSkill).toBe("survive.fleeDanger");
   });
+
 });
 
 describe("Gatekeeper Tier1 确定性规则", () => {
@@ -71,7 +72,7 @@ describe("Gatekeeper Tier1 确定性规则", () => {
     const rig = createRig();
     const v = await rig.cognition.gatekeeper.judge(
       evt("perception.mob.hostileNear", {
-        entity: { id: 1, kind: "zombie", category: "hostile", position: { x: 5, y: 64, z: 5 }, distance: 7 },
+        entity: { id: 1, kind: "zombie", category: "hostile", position: { x: 20, y: 64, z: 0 }, distance: 20 },
       }),
     );
     expect(v.disposition).toBe("WAKE_NOW");
@@ -80,11 +81,14 @@ describe("Gatekeeper Tier1 确定性规则", () => {
     expect(rig.fpGate.calls.length).toBe(0); // 小模型没被叫起来
   });
 
-  it("player.died → WAKE_NOW high", async () => {
+  it("player.died 只缓冲并使旧策略失效，player.respawned 才唤醒恢复规划", async () => {
     const rig = createRig();
-    const v = await rig.cognition.gatekeeper.judge(evt("perception.player.died", { message: "被僵尸杀死" }));
-    expect(v.disposition).toBe("WAKE_NOW");
-    expect(v.priority).toBe("high");
+    const died = await rig.cognition.gatekeeper.judge(evt("perception.player.died", { message: "被僵尸杀死" }));
+    expect(died.disposition).toBe("BUFFER");
+    expect(died.priority).toBe("high");
+    const respawned = await rig.cognition.gatekeeper.judge(evt("perception.player.respawned", {}));
+    expect(respawned.disposition).toBe("WAKE_NOW");
+    expect(respawned.priority).toBe("high");
   });
 
   it("环境类事件 → BUFFER，importance 落在 0.3~0.6 分档", async () => {
@@ -144,7 +148,7 @@ describe("Gatekeeper Tier2 小模型", () => {
     expect(call?.req.system).toContain("事件判定器");
   });
 
-  it("同签名（事件类型）30s 内缓存命中，只调用一次；过期后重新判定", async () => {
+  it("同类型同载荷 30s 内缓存命中，不同载荷不共享；过期后重新判定", async () => {
     const rig = createRig({
       gate: [{ kind: "structured", value: { disposition: "BUFFER", priority: "low", importance: 0.2, reason: "远处" } }],
     });
@@ -153,9 +157,29 @@ describe("Gatekeeper Tier2 小模型", () => {
     expect(v2.disposition).toBe("BUFFER");
     expect(rig.fpGate.calls.length).toBe(1); // 命中缓存
 
+    await rig.cognition.gatekeeper.judge(evt("perception.custom.bird", { distance: 2 }));
+    expect(rig.fpGate.calls.length).toBe(2); // 同类型但载荷不同，必须重判
+
     rig.clock.advance(30_001);
     await rig.cognition.gatekeeper.judge(evt("perception.custom.bird", {}));
-    expect(rig.fpGate.calls.length).toBe(2); // 缓存过期重判
+    expect(rig.fpGate.calls.length).toBe(3); // 缓存过期重判
+  });
+
+  it("同签名 Tier2 事件并发到达时共享一次在途判定", async () => {
+    const rig = createRig({
+      gate: [
+        {
+          kind: "structured",
+          value: { disposition: "BUFFER", priority: "low", importance: 0.2, reason: "可合并" },
+        },
+      ],
+    });
+    const events = Array.from({ length: 20 }, () =>
+      rig.cognition.gatekeeper.judge(evt("perception.custom.bird", { distance: 8 })),
+    );
+    const verdicts = await Promise.all(events);
+    expect(verdicts.every((v) => v.disposition === "BUFFER")).toBe(true);
+    expect(rig.fpGate.calls).toHaveLength(1);
   });
 
   it("小模型失败 → 降级 BUFFER normal 0.5", async () => {

@@ -39,8 +39,10 @@ const COLOR_CODE = /§./g;
 
 export interface ResolvedTuning {
   hostileNearRadius: number;
-  /** 离开判定半径 = hostileNearRadius × 1.25。 */
+  hostileDangerRadius: number;
+  hostileUrgentRadius: number;
   hostileLeaveRadius: number;
+  hostileDistanceHysteresis: number;
   healthDropThreshold: number;
   criticalHealth: number;
   lowFood: number;
@@ -48,15 +50,67 @@ export interface ResolvedTuning {
 }
 
 export function resolveTuning(t?: PerceptionTuning): ResolvedTuning {
-  const hostileNearRadius = t?.hostileNearRadius ?? 16;
-  return {
+  const hostileNearRadius = t?.hostileNearRadius ?? 32;
+  const resolved: ResolvedTuning = {
     hostileNearRadius,
-    hostileLeaveRadius: hostileNearRadius * 1.25,
+    hostileDangerRadius: t?.hostileDangerRadius ?? 20,
+    hostileUrgentRadius: t?.hostileUrgentRadius ?? 12,
+    hostileLeaveRadius: t?.hostileLeaveRadius ?? 40,
+    hostileDistanceHysteresis: t?.hostileDistanceHysteresis ?? 3,
     healthDropThreshold: t?.healthDropThreshold ?? 2,
     criticalHealth: t?.criticalHealth ?? 6,
     lowFood: t?.lowFood ?? 6,
     maxEventsPerSec: t?.maxEventsPerSec ?? 10,
   };
+
+  for (const [name, value] of Object.entries(resolved)) {
+    if (!Number.isFinite(value)) {
+      throw new Error(`感知配置 ${name} 必须是有限数字`);
+    }
+  }
+  for (const name of [
+    "hostileNearRadius",
+    "hostileDangerRadius",
+    "hostileUrgentRadius",
+    "hostileLeaveRadius",
+    "healthDropThreshold",
+    "maxEventsPerSec",
+  ] as const) {
+    if (resolved[name] <= 0) {
+      throw new Error(`感知配置 ${name} 必须大于 0`);
+    }
+  }
+  for (const name of ["hostileDistanceHysteresis", "criticalHealth", "lowFood"] as const) {
+    if (resolved[name] < 0) {
+      throw new Error(`感知配置 ${name} 不能小于 0`);
+    }
+  }
+  if (resolved.hostileUrgentRadius >= resolved.hostileDangerRadius) {
+    throw new Error("感知配置 hostileUrgentRadius 必须小于 hostileDangerRadius");
+  }
+  if (resolved.hostileDangerRadius > resolved.hostileNearRadius) {
+    throw new Error("感知配置 hostileDangerRadius 必须小于等于 hostileNearRadius");
+  }
+  if (resolved.hostileNearRadius >= resolved.hostileLeaveRadius) {
+    throw new Error("感知配置 hostileNearRadius 必须小于 hostileLeaveRadius");
+  }
+  if (
+    resolved.hostileUrgentRadius + resolved.hostileDistanceHysteresis
+    >= resolved.hostileDangerRadius
+  ) {
+    throw new Error(
+      "感知配置 hostileUrgentRadius + hostileDistanceHysteresis 必须小于 hostileDangerRadius",
+    );
+  }
+  if (
+    resolved.hostileDangerRadius + resolved.hostileDistanceHysteresis
+    >= resolved.hostileLeaveRadius
+  ) {
+    throw new Error(
+      "感知配置 hostileDangerRadius + hostileDistanceHysteresis 必须小于 hostileLeaveRadius",
+    );
+  }
+  return resolved;
 }
 
 export interface Aggregator {
@@ -90,7 +144,22 @@ export function createAggregator(deps: {
   let drowningArmed = true;
   let lavaArmed = true;
   let invFullArmed = true;
-  const hostileActive = new Map<number, { kind: string }>();
+  type ThreatBand = 0 | 1 | 2;
+  const hostileActive = new Map<number, { kind: string; band: ThreatBand }>();
+
+  const baseThreatBand = (distance: number): ThreatBand => {
+    if (distance <= tun.hostileUrgentRadius) return 2;
+    if (distance <= tun.hostileDangerRadius) return 1;
+    return 0;
+  };
+
+  const threatBandWithHysteresis = (distance: number, previous: ThreatBand): ThreatBand => {
+    const base = baseThreatBand(distance);
+    if (base > previous) return base;
+    if (previous === 2 && distance <= tun.hostileUrgentRadius + tun.hostileDistanceHysteresis) return 2;
+    if (previous >= 1 && distance <= tun.hostileDangerRadius + tun.hostileDistanceHysteresis) return 1;
+    return base;
+  };
 
   // ── itemGained 合并窗口 ──────────────────────────
   let pickupBuf: ItemStack[] = [];
@@ -226,19 +295,27 @@ export function createAggregator(deps: {
 
       if (batch.entities !== undefined) {
         const present = new Map(batch.entities.map((e) => [e.id, e]));
-        // 进入：每实体 id 只播报一次
+        // 首次进入观测半径时播报；跨越危险等级时再次播报，供认知层更新同一威胁态势。
         for (const e of batch.entities) {
           if (e.category !== "hostile") continue;
-          if (e.distance > tun.hostileNearRadius) continue;
-          if (hostileActive.has(e.id)) continue;
-          hostileActive.set(e.id, { kind: e.kind });
+          const current = hostileActive.get(e.id);
+          if (current === undefined) {
+            if (e.distance > tun.hostileNearRadius) continue;
+            hostileActive.set(e.id, { kind: e.kind, band: baseThreatBand(e.distance) });
+          } else {
+            if (e.distance > tun.hostileLeaveRadius) continue;
+            const nextBand = threatBandWithHysteresis(e.distance, current.band);
+            if (nextBand === current.band) continue;
+            current.band = nextBand;
+            current.kind = e.kind;
+          }
           publish(
             "perception.mob.hostileNear",
             { entity: { ...e, position: { ...e.position } } },
-            `敌对出现(${e.kind})`,
+            `敌对态势(${e.kind})`,
           );
         }
-        // 离开：超出 1.25 倍半径或消失
+        // 离开：超出独立滞回半径或实体消失。
         for (const [id, info] of [...hostileActive]) {
           const cur = present.get(id);
           if (cur !== undefined && cur.distance <= tun.hostileLeaveRadius) continue;

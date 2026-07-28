@@ -107,6 +107,10 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 
 按能力域组织；标 `[核心]` 为通关闭环必需，`[帮手]` 偏玩家协助，`[高阶]` 为自研复杂技能。
 
+> 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
+> [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
+> `survive.fleeDanger`，已有 `combat.retreat`，尚无常驻 `combat.defend` / `combat.attack` 决策循环。
+
 ### 生存与自保（reflex/reactive）
 - `survive.eat` `[核心]`：饥饿/回血进食（含反射版，不经 LLM）。
 - `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻。

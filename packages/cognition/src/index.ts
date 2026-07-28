@@ -5,10 +5,15 @@
  */
 export * from "./contracts";
 export { createCognition, type CognitionHandle, type CognitionDeps } from "./cognition";
-// 新增导出（契约补充提案：不改动已有签名，只做扩展；供 player-runtime 装配与测试复用）
+// 装配与测试可复用的认知基础组件。
 export { createGoalStack } from "./goal-stack";
 export { createDigestBuffer, summarizeEvent } from "./digest";
 export { createGatekeeper } from "./gatekeeper";
+export {
+  createSituationScheduler,
+  type DeliveredSituation,
+  type SituationScheduler,
+} from "./situation-scheduler";
 export { createToolRegistry } from "./tool-registry";
 export {
   registerCognitionTools,

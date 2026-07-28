@@ -59,6 +59,7 @@ describe("player-runtime · 启动", () => {
         ...adapter,
         lifecycle: {
           ...adapter.lifecycle,
+          status: () => "disconnected",
           connect: () => {
             attempts += 1;
             return Promise.resolve(err(domainError("mc.connect", "connection refused")));
@@ -70,6 +71,8 @@ describe("player-runtime · 启动", () => {
     expect(attempts).toBe(3);
     const milestones = rig.parent.telemetry("event");
     expect(milestones.some((m) => m.milestone.type === "connect-failed")).toBe(true);
+    await flush();
+    expect(rig.parent.requests.some((r) => r.req.routeKey === "main-brain")).toBe(false);
     // 仍活着：心跳照发、命令照收
     rig.clock.advance(5000);
     rig.runtime.tick();
@@ -78,7 +81,7 @@ describe("player-runtime · 启动", () => {
 
   it("适配器后台重连处理中：最终状态 connecting 不误报 connect-failed", async () => {
     let attempts = 0;
-    let state: "disconnected" | "connecting" = "disconnected";
+    let state: "disconnected" | "connecting" | "connected" = "disconnected";
     const rig = createRig({
       wrapAdapter: (adapter): McAdapter => ({
         ...adapter,
@@ -109,6 +112,19 @@ describe("player-runtime · 启动", () => {
     expect(rig.parent.telemetry("event").some((m) => m.milestone.type === "connect-failed")).toBe(
       false,
     );
+    await flush();
+    expect(rig.parent.requests.some((r) => r.req.routeKey === "main-brain")).toBe(false);
+
+    state = "connected";
+    await rig.fake.adapter.lifecycle.connect({
+      host: "127.0.0.1",
+      port: 25565,
+      username: "VoxMindBot",
+      auth: "offline",
+      version: "1.21.1",
+    });
+    await flush();
+    expect(rig.parent.requests.some((r) => r.req.routeKey === "main-brain")).toBe(true);
   });
 });
 

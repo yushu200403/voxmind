@@ -39,6 +39,8 @@ export interface DigestEntry {
   importance: number;
   ts: number;
   count: number;
+  /** 语义稳定签名；态势条目优先按此合并。 */
+  signature?: string;
 }
 
 export interface IDigestBuffer {
@@ -167,10 +169,24 @@ export interface DecisionTrace {
 
 export type TraceSink = (t: DecisionTrace) => void;
 
+// ── 态势调度 ──────────────────────────────────────────
+export type SituationLane = "P1" | "P2" | "P3";
+export type SituationStatus = "opened" | "updated" | "resolved";
+
+export interface SituationWake {
+  kind: "situation";
+  key: string;
+  revision: number;
+  lane: SituationLane;
+  summary: string;
+  invalidatesDecision: boolean;
+}
+
 // ── 唤醒触发 ──────────────────────────────────────────
 export type WakeTrigger =
   | { kind: "event"; event: VoxEvent }
   | { kind: "skill-finished"; skill: string; ok: boolean; detail?: string }
+  | SituationWake
   | { kind: "buffer-threshold" }
   | { kind: "periodic" }
   | { kind: "player-command"; text: string }

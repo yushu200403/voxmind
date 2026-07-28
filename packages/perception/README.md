@@ -8,7 +8,7 @@
 ## 实现要点（Wave C）
 
 - **世界模型**（`world-model.ts`）：self/inventory/env 存为 `Belief`（staleAfterMs 默认 self 2s / inventory 5s / env 10s）；实体每批全量替换；每批 version++ 并触发 `onWorldChanged`。地标同 kind 且相距 ≤4 格合并更新，`landmark(kind)` 取最近登记。POI 走 `view.findBlocks`（内置兴趣名单：矿石/原木/工作台/熔炉/箱子/床/岩浆/水），LRU 容量 128，**每 8 版**懒惰重查一次，读取时对已加载区块用 `blockAt` 复核剔除失效项。死亡/换维度（env.dimension 变化）重置实体与 POI（地标保留）；disconnected/kicked → `connectionStale=true`，connected → false。
-- **聚合器**（`aggregator.ts`，docs/04 · 4.3 [必须]）：health 降幅阈值（默认 2）/ criticalDrop·hunger·lava·drowning·inventory.full 沿触发 / phase 跃迁（→night/→dawn）/ 敌对按实体 id 进出去抖（离开判定 = 半径×1.25 滞回）/ itemPickup 500ms 窗口合并为一条 itemGained / **背压**：每秒语义事件超 `maxEventsPerSec`（默认 10）的超出部分按类型合并为一条 `perception.summary`，在下一秒窗口开头发出。
+- **聚合器**（`aggregator.ts`，docs/04 · 4.3 [必须]）：health 降幅阈值（默认 2）/ criticalDrop·hunger·lava·drowning·inventory.full 沿触发 / phase 跃迁（→night/→dawn）/ 敌对按实体 id 与距离等级聚合（默认 32 格观测、20 格危险、12 格紧急、40 格解除，跨级使用 3 格滞回）/ itemPickup 500ms 窗口合并为一条 itemGained / **背压**：每秒语义事件超 `maxEventsPerSec`（默认 10）的超出部分按类型合并为一条 `perception.summary`，在下一秒窗口开头发出。
 - **快照投影**（`projector.ts`）：六档 profile 按 docs/4.4.3 侧重；紧凑中文 + canonical id + 取整坐标；过期信念标注「(可能已过期)」；确定性（同状态同输出）；Token 估算 `ceil(ascii/4 + cjk/1.6)`，超预算按优先级丢段：威胁 > 自身 > 目标资源 > 地标 > 环境 > 细节。
 
 ## 约定与边界（下游注意）
@@ -16,5 +16,5 @@
 - **`perception.arrived` / `perception.path.blocked` 事件类型保留但本层不产生**——到达/卡住的判定归技能层（导航意图只有技能层知道）；`PerceptionTuning.stuckMs` 为其预留。
 - `danger.drowning` 任务规格未标注 edge，本实现按**沿触发**处理（air 回到 ≥60 后重新武装），避免持续态每批刷屏。
 - reflex 优先级事件（criticalDrop/lava/drowning，见 core `DEFAULT_EVENT_PRIORITY`）**不受背压抑制**（安全兜底，仍计入窗口计数）。
-- `PerceptionTuning.hostileDebounceMs` 未使用：进出去抖以"离开 1.25×半径或消失后才可重报"实现，无需时间参数。
+- `PerceptionTuning.hostileDebounceMs` 是废弃兼容字段；感知层使用距离滞回，时间合并由 cognition 的态势调度器负责。
 - 聚合器无定时器（可用 ManualClock 测试）：itemGained 窗口与 summary 在**下一个输入激励**（状态批/事件）到达时结算；`stop()` 会冲刷在途聚合。

@@ -46,7 +46,8 @@ interface Repositories {
   checkpoints: CheckpointRepo; decisionTraces: DecisionTraceRepo;
 }
 ```
-- 具体实现：SQLite 使用成熟同步驱动，包装在异步接口之后，并由持久化工作线程串行访问，避免同步磁盘 I/O 阻塞玩家事件循环；PostgreSQL 使用异步驱动直连（连接池）。接口必须异步的理由：工作线程与连接池都只能异步对外提供服务，同步驱动可包装为异步，反向不可能。两者共享仓储契约与迁移语义，测试另有 InMemory/Fake 实现。
+- **当前 SQLite 实现**：使用 Node 内置 `node:sqlite` 的 `DatabaseSync`；仓储保持 Promise 契约，写操作经进程内 `WriteQueue` 串行化，读操作直接查询。当前没有持久化工作线程，Promise 契约与写队列不能消除同步 I/O 对事件循环的占用，因此查询/事务必须保持有界，并以 18 章事件循环延迟门槛验证；不达标时再把数据库句柄整体迁入 worker。
+- **后续 PostgreSQL 实现**：Docker 控制面计划使用异步连接池，并复用同一仓储契约与迁移语义；当前仓库只有 SQLite 与 InMemory/Fake 实现，不能据接口预留宣称 PostgreSQL 已交付。
 - **迁移器**：`migrations/` 版本化 SQL/脚本；启动时自动迁移到当前 schema 版本（16）。收敛后仅控制面共享表存在双引擎（12.1.1）：每个 schema 版本维护 SQLite/PostgreSQL 两份方言化脚本，同一版本号在两引擎下语义等价；允许的引擎差异（如 JSON 函数、UPSERT 写法）必须收敛在仓储实现层之下。
 - **fault-injection 钩子**：仓储与检查点实现预留故障注入钩子（写失败/延迟/损坏），混沌测试经钩子注入（9.10）；生产配置默认关闭。
 
@@ -83,14 +84,15 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 ### 12.4.1 分层合并
 后者覆盖前者：
 ```
-1. 代码内置默认（defaults.ts，全项）
-2. 全局配置文件（config/global.{json,yaml}）
-3. 环境变量（VOXMIND_*，含密钥，容器友好）
-4. 每玩家配置（players/:id/config，DB）
-5. 运行时热更（控制面 PATCH，08 路由/12 参数）
+1. 配置 Schema 内置默认（packages/config/src/contracts.ts）
+2. JSON 配置文件（默认 config/local.json；VOXMIND_CONFIG 可改路径）
+3. 环境变量别名（VOXMIND_*；模型密钥按 apiKeyEnv 单独读取）
+4. 每玩家 JSON 覆盖（控制面保存后由 runtime-host 注入 Player Runtime）
+5. 运行时 update patch（只对实际按 current() 动态读取或已订阅的字段热生效）
 ```
 - **单一 schema（zod）**：全部配置有类型 schema，启动/热更时校验；非法配置**拒绝**并保留旧值 + 告警（不让坏配置搞垮 Runtime）。
-- **强类型访问**：`config.get('model.routes')` 返回类型化值；禁止散落的 `process.env` 直读（集中在 `config` 包）。
+- **强类型访问**：通过 `IConfigStore.current()` 读取完整类型化配置，通过 `update()` 提交补丁；禁止业务包散落读取配置环境变量。
+- **格式边界**：当前加载器只解析 JSON，不支持 YAML。Player Runtime 不支持脱离 `runtime-host` 直接启动，其配置由 IPC 父进程完整注入。
 
 ### 12.4.2 关键配置项（节选）
 ```jsonc
@@ -101,7 +103,17 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
               "serverPolicy": { "attackHz": null, "chatIntervalMs": null },
               "aggressiveness": 0.4, "nightPolicy": "return-home" },
   "model": { "routes": { /* 08.3 */ }, "budgets": { "perPlayerPerHourUsd": 2.0 }, "timeoutMs": 60000 },
-  "gatekeeper": { "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true, "sameTypeCooldownMs": 1500 },
+  "gatekeeper": {
+    "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true,
+    "hostileObserveRadius": 32, "hostileDangerRadius": 20, "hostileUrgentRadius": 12,
+    "hostileLeaveRadius": 40, "hostileDistanceHysteresis": 3,
+    "hostileDangerCount": 3, "hostileUrgentCount": 6,
+    "schedulerTickMs": 100,
+    "p1DebounceMs": 100, "p1MaxWaitMs": 300,
+    "p2DebounceMs": 500, "p2MaxWaitMs": 1500,
+    "p3DebounceMs": 3000, "p3MaxWaitMs": 30000,
+    "maxSituations": 128, "situationCallsPerMinute": 12, "situationBurst": 3
+  },
   "memory": { "reflectEverySec": 600, "maxLongTermMB": 512, "persistPlayerChat": false },
   "knowledge": { "onlineFallback": true, "offlineOnly": false },
   "reliability": { "checkpointEverySec": 60, "healthRestartHours": null, "maxRestartsPer10min": 5 },
@@ -110,8 +122,17 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 ```
 - `decisionTraceLimitPerPlayer` 在当前产品要求中固定为 200，配置 schema 拒绝其他值，避免不同部署产生不可预测行为。
 - `serverPolicy` 的频率限制默认关闭；部署者可按目标服务器规则显式填写。
-- **热更范围**：路由、预算、节流、语言、人设、`player.owners`、gatekeeper 阈值等可热更；连接/存储类需重启生效（明确标注）。
-- **每玩家覆盖**：任意项可在玩家级覆盖全局。
+- **热更范围**：路由、预算、语言、人设、Tier2 开关、调度 tick、态势时间窗/容量/额度按当前配置动态读取；敌对数量阈值在下一次威胁事件时重新参与分级。
+- **重启范围**：敌对距离/滞回与 `player.owners` 在感知聚合器创建时注入，连接、存储配置同样在装配期读取；这些字段修改后需重启对应 Runtime。
+- **每玩家覆盖**：Schema 中的配置可在玩家级覆盖全局，但是否立即生效仍遵守上述动态读取/静态装配边界。
+
+态势相关环境变量由 `config` 包集中映射，禁止业务包散落读取：
+
+- 敌对距离与数量：`VOXMIND_HOSTILE_OBSERVE_RADIUS`、`VOXMIND_HOSTILE_DANGER_RADIUS`、`VOXMIND_HOSTILE_URGENT_RADIUS`、`VOXMIND_HOSTILE_LEAVE_RADIUS`、`VOXMIND_HOSTILE_DISTANCE_HYSTERESIS`、`VOXMIND_HOSTILE_DANGER_COUNT`、`VOXMIND_HOSTILE_URGENT_COUNT`。
+- 调度周期与双时间窗：`VOXMIND_TRIGGER_TICK_MS`、`VOXMIND_TRIGGER_P1_DEBOUNCE_MS`、`VOXMIND_TRIGGER_P1_MAX_WAIT_MS`，P2/P3 使用同名 `P2`/`P3` 变量。
+- 容量与普通调用额度：`VOXMIND_TRIGGER_MAX_SITUATIONS`、`VOXMIND_TRIGGER_CALLS_PER_MINUTE`、`VOXMIND_TRIGGER_BURST`。
+
+Schema 强制 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`，并要求 `schedulerTickMs ≤ p1MaxWaitMs`；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
 
 ---
 
@@ -131,16 +152,16 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 - **玩家对话**：是否持久化可配（`persistPlayerChat`，默认关或脱敏），遵循部署者隐私要求。
 - **知识来源许可**：KB 产物携带来源/许可元数据（07.8），不代分发受限内容。
 - **删除权**：删除玩家可选「保留/清除」其数据（记忆/日志/检查点）；提供导出（06.7 `export()`）便于迁移与备份。
-- **备份**：SQLite 使用在线备份 API 生成一致快照；Docker PostgreSQL 使用 `pg_dump`/托管备份与恢复演练。不能在 WAL 写入期间直接复制数据库主文件并宣称备份有效。
+- **备份**：当前 SQLite 通过写队列执行 `VACUUM INTO` 生成一致快照；Docker PostgreSQL 计划使用 `pg_dump`/托管备份并完成恢复演练。不能在 WAL 写入期间直接复制数据库主文件并宣称备份有效。
 
 ---
 
 ## 12.7 一致性与故障
 
 - **SQLite WAL + 事务**：并发读 + 串行写；崩溃后自动恢复到一致点。
-- **事务写**：检查点、目标/journal 游标和追踪淘汰使用数据库事务；配置文件快照才使用临时文件 + 原子替换。
-- **多版本回滚**：检查点保留最近 N 份；schema 迁移前自动备份。
-- **写队列不阻塞主线**：记忆/日志写异步批量（06.6/09），有背压与上限。
+- **当前事务边界**：检查点插入与旧版本淘汰、决策追踪插入与 200 条淘汰分别使用事务；目标、journal 与检查点尚未跨仓储原子提交。
+- **当前多版本边界**：检查点默认保留最近 5 份，但只读取最新一份；最新版本损坏或 schema 不匹配时告警并冷启动。自动尝试更早版本、检查点载荷迁移和 schema 迁移前自动备份仍待实现。
+- **事件循环边界**：写队列保证写入顺序与故障隔离，不代表磁盘操作已离开主线程。当前读写都必须受容量与查询上限约束，并纳入事件循环延迟测试；不得把 Promise 返回值表述成“不会阻塞主线”。
 
 ## 12.8 对接清单
 | 交互 | 对端 | 章节 |

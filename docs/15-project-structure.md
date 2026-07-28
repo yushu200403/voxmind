@@ -20,6 +20,10 @@
 
 ```
 voxmind/
+├─ README.md                    # 部署优先的项目入口与当前能力边界
+├─ CHANGELOG.md                 # 根级未发布/版本变更记录
+├─ LICENSE                      # MIT 许可证
+├─ .env.example                # 可提交的环境变量模板，不含真实凭据
 ├─ package.json                 # 根：workspaces、scripts、engines(锁 Node LTS)
 ├─ pnpm-workspace.yaml
 ├─ turbo.json                   # 可选；仅在实测需要构建缓存时加入
@@ -70,7 +74,8 @@ voxmind/
 └─ docs/                        # 本文档集(00..18)
 ```
 
-> 注：M1 只需实际创建当期用到的包（core/protocol/config/telemetry/persistence/reliability/mc-adapter/game-data/skills/model-gateway/cognition 的最小子集），其余包目录可在对应里程碑（17.2）再建；包边界以 15.4 为准，不要求首日建满空壳。
+> 注：上图同时包含当前目录和后续目标目录；`deploy/`、部分测试资产与发行目录在对应里程碑
+> 通过验收前可以不存在。当前事实以仓库实际文件树为准，不要求为匹配设计图创建空壳。
 
 ---
 

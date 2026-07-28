@@ -13,7 +13,11 @@
   $pnpm = "C:\Users\yushu\voxmind\.tools\node_modules\pnpm\bin\pnpm.cjs"
   & $node $pnpm install                # 安装依赖
   & $node $pnpm typecheck              # 全仓类型检查（tsc --noEmit）
+  & $node $pnpm typecheck:web          # Web UI 类型检查
   & $node $pnpm test                   # 全部测试（vitest run）
+  & $node $pnpm lint                   # ESLint
+  & $node $pnpm depcruise              # 依赖方向检查
+  & $node $pnpm --dir apps/web-ui build # Web UI 生产构建
   & $node $pnpm vitest run packages/core   # 只跑某个包的测试
   ```
 - 运行 TS 入口（开发期不编译，直接 tsx 运行）：
@@ -61,3 +65,10 @@
 - 中文分词：`Intl.Segmenter('zh')` 已实测可用（docs/07.4.1 首选方案成立）。
 - 构建：开发期无编译产物，tsx 直跑源码；tsc 仅做类型检查。生产打包（tsc+bundler）推迟到 M8，见 `docs/adr/0001-source-run-toolchain.md`。
 - TypeScript 锁 5.9.3（7.0 为原生新编译器首版，暂不冒险）。
+
+## 7. 文档与变更记录
+
+- 根目录 [`CHANGELOG.md`](./CHANGELOG.md) 采用 Keep a Changelog 风格；尚未发布的行为、配置、接口、数据格式、修复和测试基线统一记录在 `[未发布]`。
+- 新增或修改用户可见行为时，必须同时更新根 README、所属 `docs/` 章节、相关包 README 和 `CHANGELOG.md`；不允许只改代码或只改设计稿。
+- 新增环境变量时，同步更新 `.env.example`、配置 Schema、加载映射和 `docs/12-persistence-config.md`。涉及重启或热更边界时必须明确写出。
+- 发布版本时才把 `[未发布]` 内容移动到带日期的版本节；不得提前虚构发布日期、版本标签或发布状态。

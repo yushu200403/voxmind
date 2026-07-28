@@ -18,7 +18,6 @@ import type { Envelope } from "@voxmind/protocol";
 import { createTelemetry } from "@voxmind/telemetry";
 import { createPlayerRuntime } from "./runtime";
 
-const TICK_INTERVAL_MS = 500;
 /** 优雅关闭上限：9.9 带超时，超时强制退出。 */
 const SHUTDOWN_DEADLINE_MS = 8000;
 /** apps/player-runtime/src/main.ts → 仓库根（prompts/ 所在）。 */
@@ -98,7 +97,15 @@ async function main(): Promise<void> {
     sleeper: realSleeper,
   });
 
-  const interval = setInterval(() => runtime.tick(), TICK_INTERVAL_MS);
+  let tickMs = config.current().gatekeeper.schedulerTickMs;
+  let interval = setInterval(() => runtime.tick(), tickMs);
+  const unsubscribeConfig = config.subscribe((next) => {
+    const nextTickMs = next.gatekeeper.schedulerTickMs;
+    if (nextTickMs === tickMs) return;
+    tickMs = nextTickMs;
+    clearInterval(interval);
+    interval = setInterval(() => runtime.tick(), tickMs);
+  });
 
   let exiting = false;
   const shutdown = (reason: string): void => {
@@ -110,6 +117,7 @@ async function main(): Promise<void> {
     }, SHUTDOWN_DEADLINE_MS);
     force.unref();
     void runtime.gracefulShutdown(reason).then(async () => {
+      unsubscribeConfig();
       clearInterval(interval);
       try {
         await stores.close();

@@ -5,8 +5,9 @@
  *    Tier1 确定性规则（owner @/control.command/skill.completed → WAKE_NOW；威胁类模糊保守 WAKE_NOW；
  *    夜幕/背包满/闲聊 → BUFFER；远怪白天 → IGNORE）→ Tier2 小模型（gatekeeper 路由，timeout 1.5s
  *    不重试，超时威胁类视同 WAKE_NOW 其余 BUFFER；同签名短时缓存）；
+ *  - 态势调度：高频事件按稳定 key/revision 归并，P1/P2/P3 双时间窗与普通调用额度治理；
  *  - digest：maxDigestEntries 硬上限，超限低分淘汰并按签名合并计数摘要；
- *  - 决策循环：唤醒合并窗口 minDecisionIntervalMs；单决策在途；上下文经 memory.assemble；
+ *  - 决策循环：单决策在途；P1 使旧决策失效；上下文经 memory.assemble；
  *    只读工具（perception.query 系 / kb.* 全家 / memory.recall / goal.view / skills.describe/precheck）
  *    经 ToolRegistry 最小权限；最终 DecisionOutput 结构化校验；goalOps 原子应用；
  *    nextAction=skill → 接地闸 guard.check → skillEngine.invoke（引擎外提交制）；
@@ -29,6 +30,7 @@ import { createGatekeeper } from "./gatekeeper";
 import { createGoalStack } from "./goal-stack";
 import { createMainBrain } from "./main-brain";
 import { loadPrompts } from "./prompts";
+import { createSituationScheduler, type SituationScheduler } from "./situation-scheduler";
 import { createToolRegistry } from "./tool-registry";
 import { registerCognitionTools, type SkillCtxBase } from "./tools";
 import { errMsg, preview } from "./util";
@@ -55,9 +57,9 @@ export interface CognitionDeps {
   say: (text: string) => Promise<void>;
   serverCommand: (text: `/${string}`) => Promise<string>;
   audit: (action: string, detail: Record<string, unknown>) => void;
-  /** 新增可选（契约扩展提案）：提示词目录；默认 cwd 相对 'prompts'。 */
+  /** 提示词目录；默认使用 cwd 下的 prompts。 */
   promptsDir?: string;
-  /** 新增可选（契约扩展提案）：skills.precheck 用只读 SkillContext 基座；
+  /** skills.precheck 使用的只读 SkillContext 基座；
    *  缺省用 perceptionQuery+knowledge 构造降级版（act 为抛错代理）。 */
   skillCtxBase?: SkillCtxBase;
 }
@@ -107,6 +109,8 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     ...(deps.skillCtxBase !== undefined ? { skillCtxBase: deps.skillCtxBase } : {}),
   });
 
+  let situationScheduler: SituationScheduler | null = null;
+
   const mainBrain = createMainBrain({
     bus: deps.bus,
     digest,
@@ -130,16 +134,15 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     onTaskChanged: (desc) => {
       currentTaskDesc = desc;
     },
+    beforeDecision: () => {
+      situationScheduler?.deliverPending();
+    },
+    onDecisionStarted: () => {
+      situationScheduler?.noteDecisionStarted();
+    },
   });
 
   let ignoredCount = 0;
-  const highFrequencyWakeTypes = new Set([
-    "perception.mob.hostileNear",
-    "perception.mob.leftArea",
-    "perception.inventory.itemGained",
-    "perception.summary",
-  ]);
-  const lastWakeAt = new Map<string, number>();
 
   const eventPayloadText = (e: VoxEvent): string => {
     let payload = "";
@@ -151,7 +154,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     return preview(payload, 900);
   };
 
-  const recordAcceptedEvent = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
+  const recordFullEvent = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
     // 遵守玩家聊天持久化开关：关闭时仍由本轮 digest 提供决策输入，但不写入跨重启会话。
     if (e.type === "perception.chat.message" && !deps.config().memory.persistPlayerChat) return;
     deps.workingMemory.appendEvent(
@@ -168,6 +171,55 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     );
   };
 
+  situationScheduler = createSituationScheduler({
+    config: deps.config,
+    clock: deps.clock,
+    logger,
+    digest,
+    currentSkill: () => deps.skillEngine.current(),
+    onWake: (trigger) => {
+      mainBrain.wake(trigger, { immediate: true });
+    },
+    onInvalidate: (reason) => {
+      mainBrain.noteInvalidation(reason);
+    },
+    onUrgent: (reason) => {
+      digest.add({
+        eventType: "situation.urgent-reflex",
+        summary: `紧急态势触发 survive.fleeDanger：${reason}`,
+        importance: 1,
+        ts: deps.clock.now(),
+        count: 1,
+      });
+      mainBrain.notePreempt();
+      deps.skillEngine
+        .invoke("survive.fleeDanger", {}, { priority: "reflex" })
+        .catch((err: unknown) => {
+          logger.error("urgent-reflex.invoke-error", {
+            skill: "survive.fleeDanger",
+            error: errMsg(err),
+          });
+        });
+    },
+    onDeliver: (situations) => {
+      const memorySituations = deps.config().memory.persistPlayerChat
+        ? situations
+        : situations.filter((s) => !s.key.startsWith("chat:"));
+      if (memorySituations.length === 0) return;
+      const activityText = memorySituations.find((s) => s.activityText !== undefined)?.activityText;
+      deps.workingMemory.appendEvent(
+        `态势交付：\n${memorySituations
+          .map((s) => `- [${s.lane}/r${s.revision}] ${s.summary}`)
+          .join("\n")}`,
+        deps.clock.now(),
+        {
+          critical: memorySituations.some((s) => s.lane === "P1"),
+          ...(activityText !== undefined ? { activityText } : {}),
+        },
+      );
+    },
+  });
+
   const dispatchVerdict = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
     switch (verdict.disposition) {
       case "IGNORE":
@@ -176,23 +228,19 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
         break;
 
       case "BUFFER": {
-        recordAcceptedEvent(verdict, e, activityText);
-        digest.add({
-          eventType: e.type,
-          summary: summarizeEvent(e),
-          importance: verdict.importance,
-          ts: e.ts,
-          count: 1,
-        });
-        if (digest.size() >= deps.config().gatekeeper.bufferMaxEvents) {
-          mainBrain.wake({ kind: "buffer-threshold" });
+        if (
+          e.type === "perception.player.died" ||
+          e.type === "perception.chat.message"
+        ) {
+          recordFullEvent(verdict, e, activityText);
         }
+        situationScheduler?.ingest(e, verdict, activityText);
         break;
       }
 
       case "WAKE_NOW": {
-        recordAcceptedEvent(verdict, e, activityText);
         if (e.type === "control.command") {
+          recordFullEvent(verdict, e, activityText);
           // 3.12.1 / 3.7：玩家指令并入目标栈由主决策在循环里 goalOps push（提示词约束）
           const text =
             typeof (e.payload as { text?: unknown } | null)?.text === "string"
@@ -205,43 +253,24 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
             ts: e.ts,
             count: 1,
           });
+          mainBrain.noteInvalidation(`玩家新指令：${text}`);
           mainBrain.wake({ kind: "player-command", text }, { immediate: true }); // 不受合并窗口约束
         } else {
-          digest.add({
-            eventType: e.type,
-            summary: summarizeEvent(e),
-            importance: verdict.importance,
-            ts: e.ts,
-            count: 1,
-          });
-          if (e.type === "skill.completed" || e.type === "skill.failed") {
-            const skillName =
-              typeof (e.payload as { skill?: unknown } | null)?.skill === "string"
-                ? (e.payload as { skill: string }).skill
-                : "";
-            mainBrain.wake({
-              kind: "skill-finished",
-              skill: skillName,
-              ok: e.type === "skill.completed",
-              detail: eventPayloadText(e),
-            });
-          } else {
-            const cooldownMs = deps.config().gatekeeper.sameTypeCooldownMs;
-            const last = lastWakeAt.get(e.type) ?? Number.NEGATIVE_INFINITY;
-            const suppress = highFrequencyWakeTypes.has(e.type) && e.ts - last < cooldownMs;
-            if (suppress) {
-              logger.debug("gatekeeper.wake-coalesced", { type: e.type, cooldownMs });
-            } else {
-              lastWakeAt.set(e.type, e.ts);
-              mainBrain.wake({ kind: "event", event: e });
-            }
+          if (
+            e.type === "skill.completed" ||
+            e.type === "skill.failed" ||
+            e.type === "perception.player.respawned" ||
+            e.type === "perception.chat.message"
+          ) {
+            recordFullEvent(verdict, e, activityText);
           }
+          situationScheduler?.ingest(e, verdict, activityText);
         }
         break;
       }
 
       case "REFLEX": {
-        recordAcceptedEvent(verdict, e, activityText);
+        recordFullEvent(verdict, e, activityText);
         const skillName = verdict.reflexSkill ?? "survive.fleeDanger";
         digest.add({
           eventType: e.type,
@@ -281,11 +310,13 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     const activityText = deps.workingMemory.activeExecutionText();
     const verdict = await gatekeeper.judge(e);
     dispatchVerdict(verdict, e, activityText);
+    situationScheduler?.tick();
     mainBrain.checkTimers(); // 判定后驱动 clock 定时器（合并窗口/wait 超时）
   };
 
   const unsubs: Unsub[] = [];
   let started = false;
+  let deferredWake: WakeTrigger | null = null;
 
   return {
     gatekeeper,
@@ -301,6 +332,17 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
           ts: deps.clock.now(),
           count: 1,
         });
+        mainBrain.noteInvalidation(`玩家新指令：${trigger.text}`);
+      }
+      if (!started) {
+        if (
+          deferredWake === null ||
+          trigger.kind === "player-command" ||
+          deferredWake.kind !== "player-command"
+        ) {
+          deferredWake = trigger;
+        }
+        return;
       }
       // 玩家指令与恢复决策不受合并窗口约束
       mainBrain.wake(trigger, {
@@ -311,8 +353,8 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     start() {
       if (started) return;
       started = true;
-      lastWakeAt.clear();
-      mainBrain.start(); // stop() 后可重入（最小修复：仅清除 mainBrain 停止标记）
+      situationScheduler?.reset();
+      mainBrain.start(); // stop() 后可再次启动（世界重连/生命周期恢复）。
       unsubs.push(deps.bus.subscribePrefix("perception.", onEvent));
       unsubs.push(deps.bus.subscribe("skill.completed", onEvent));
       unsubs.push(deps.bus.subscribe("skill.failed", onEvent));
@@ -333,6 +375,13 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
           mainBrain.onTick(); // digest 防饿死检查 + 定时器
         }),
       );
+      const wake = deferredWake;
+      deferredWake = null;
+      if (wake !== null) {
+        mainBrain.wake(wake, {
+          immediate: wake.kind === "player-command" || wake.kind === "recovery",
+        });
+      }
     },
 
     async stop() {

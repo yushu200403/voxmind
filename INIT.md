@@ -1,7 +1,16 @@
 # INIT.md · VoxMind 开发进度快照
 
-> 更新时间：2026-07-26 23:20（本文件随开发推进滚动更新）
+> 更新时间：2026-07-28（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
+
+## 2026-07-28 持续 Agent、记忆与态势治理
+
+- 主 Agent 已改为跨决策持续会话：事件、执行结果、assistant 消息和工具结果沿用同一历史；事件若在工具执行途中到达，会附带当前工具详情。
+- 工作记忆目标保留最近 40 条原始记录；总数超过 50 条时，把旧摘要与旧记录共同压缩。工具调用组不会从中间切开，模型压缩失败时使用确定性摘要并告警。
+- 高频触发改为按游戏态势归并：默认 32 格观测、20 格危险、12 格紧急、40 格解除，3/6 只进入危险/紧急；P1 不受普通额度阻塞，P2/P3 使用令牌桶。
+- 同签名 Tier2 并发判定合并为一次请求，成功缓存 30 秒、失败缓存 5 秒；同类型但载荷不同不共享结果。
+- 连接失败时不启动认知；死亡只记录并等待重生，重生后再恢复决策；危险升级或反射发生后，过时决策的目标变更与动作均不得落地。
+- **当前质量基线（2026-07-28 本地回归）**：52 个测试文件、698 项通过、1 项条件跳过；后端/Web 类型检查、ESLint、dependency-cruiser、Web 生产构建和差异检查均通过。真实 Minecraft、Microsoft 登录、Docker/PostgreSQL 与 72 小时长稳不由本轮回归重新证明。
 
 ## 2026-07-27 配置与模型能力校准补充
 
@@ -12,19 +21,19 @@
 
 ## 一、总体状态
 
-**全部代码完成 + 收尾回归通过 + 真机 M0 闸门通过**（最新 commit `90287e0` 后仍有少量真机调优未提交）。
+**当前处于 M1 最小闭环试运行阶段，M0 真机闸门已有历史通过记录；M2 及以后能力仍按路线图推进。**
 
-- **全仓质量基线（2026-07-26 22:44 实测）**：类型检查通过；**622 个自动化测试全绿**（45 文件，含三进程真实 fork 链 e2e）；eslint / depcruise 零违规；web 构建通过。
+- **历史质量基线（2026-07-26 22:44 实测）**：类型检查通过；**622 个自动化测试全绿**（45 文件，含三进程真实 fork 链 e2e）；eslint / depcruise 零违规；web 构建通过。当前基线见上方 2026-07-28 更新。
 - **真机 M0（用户本机 1.21.1 offline 服务器，127.0.0.1:25565）**：**9 PASS / 0 FAIL / 1 SKIP**（F-02 微软登录按设计门控）。F-01 完整版 20/20 连接循环、RSS 平台期无泄漏；F-06 事件循环 p99=32ms（判据 100ms）；F-09 模型金丝雀全过。依赖组合已晋升 `support-matrix.json` **verified**（完整证据入档）。
-- **整套系统真机试运行（M1 验收路径）**：控制面+runtime-host+player-runtime 三进程真实拉起，AI 玩家 VoxBot 成功连入用户服务器（connected/满血/坐标实时上报），模型经集中网关真实决策（工具调用感知查询已闭环）。截至本次更新：主决策的 JSON 输出格式已按真机表现补充精确示例（prompts/main-brain.md v1 增补），正在验证首个完整"决策→技能执行"闭环。
+- **整套系统真机试运行（M1 验收路径，历史证据）**：控制面+runtime-host+player-runtime 三进程真实拉起，AI 玩家 VoxBot 成功连入用户服务器（connected/满血/坐标实时上报），模型经集中网关完成决策与工具调用闭环。2026-07-28 的态势/记忆改造尚未重跑真实服务器剧本，当前只由自动化回归证明。
 
 **真机试运行中发现并处理的问题**：
 1. `.env` 被 PowerShell 写成 UTF-8 BOM → `--env-file` 解析出带隐形前缀的变量名 → 网关 auth 失败。已改 LF 无 BOM 写法（教训：Windows 下生成 env 文件必须无 BOM）。
 2. DeepSeek-V4-Flash 首轮决策输出字段名不合 schema → prompts/main-brain.md 增补精确 JSON 示例与字段说明。
-3. runtime-host 启动时不主动发 handshake → 控制面 `/ready` 在首个玩家事件前一直 503（不阻塞功能，待一行级修复：host 启动即发 handshake envelope）。
+3. runtime-host 启动时未主动发 handshake，曾导致控制面 `/ready` 在首个玩家事件前返回 503；后续已修复为启动即发送 handshake envelope。
 4. fastify 对无 Content-Type 的空 POST 返回 415（REST 客户端需始终带 `Content-Type: application/json`，web-ui 本来就带，curl 脚本注意）。
 
-**剩余工作**：① M1 验收剧本（自主做木镐+杀进程恢复）与成本实测校准；② M2+ 按 docs/17 推进。
+**剩余工作**：① 对 2026-07-28 新调度与持续记忆重跑 M1 真机剧本，并重新校准高压场景调用成本；② M2+ 按 docs/17 推进。
 
 ## 〇、夜间自主推进日志（2026-07-26 深夜 → 27 凌晨，用户授权全自主）
 
@@ -47,10 +56,10 @@
 
 ### 观察备忘（非阻塞小项）
 - orchestrator 收 host 握手时日志 `orchestrator.host-handshake ok:false`（握手 payload 解析分支的小瑕疵，/ready 功能正常翻绿）——下次会话顺手查一下 parse 分支。
-- 服务器停机期间 AI 决策仍会空转烧 token（e2e 已证模型代理断线可用是特性，但空世界决策无意义）——可考虑 connect 失败后自动 pause 认知、重连成功再恢复（半行逻辑，runtime.ts）。
+- 服务器停机期间 AI 决策空转的问题已修复：连接失败时认知保持未启动，连接恢复后再启动并触发恢复决策。
 - StateSummary 无 yaw 字段：3D 小人转身靠移动方向推导；Runtime 上报 yaw 后前端零改动生效（契约加可选字段即可）。
 
-## 二、已完成清单（全部有测试钉死）
+## 二、阶段实现清单（以下包级测试数为 2026-07-26 历史快照）
 
 ### 提交历史（主线）
 | commit | 内容 |
@@ -89,10 +98,10 @@
 | control-plane | REST /api/v1 + WS 频道（seq 补投）+ 遥测落库 + 集中模型网关（密钥只在此） | 31+13 |
 | web-ui | React 管理界面（玩家卡片/创建/启停/详情/追踪折叠/指令聊天/中英切换） | build 门禁 |
 
-### M0 探针（scripts/test-mc-client，17 测试）
+### M0 探针（scripts/test-mc-client，历史执行记录）
 `node node_modules/tsx/dist/cli.mjs scripts/test-mc-client/src/main.ts --probe all`
 - **离线已实测 PASS**：F-08 版本数据（minecraft-data 1.21.1 加载+20 项核心真值）、F-10 进程监督（真实 fork→SIGKILL 强杀→退避重启 1041ms）。
-- **待真机**：F-01 连接循环 / F-03 聊天命令 / F-04 基础动作 / F-05 背包容器 / F-06 寻路+事件循环延迟 / F-07 插件（未装的诚实 SKIP）；F-02 微软登录（TEST_MS_AUTH=1 才跑）；F-09 模型协议真调用（VOXMIND_E2E_LLM=1 才跑）。
+- **初始待真机清单**：F-01 连接循环 / F-03 聊天命令 / F-04 基础动作 / F-05 背包容器 / F-06 寻路+事件循环延迟 / F-07 插件；这些条目的后续历史结果见本文件“一、总体状态”。F-02 微软登录仍由 `TEST_MS_AUTH=1` 门控，未授权时按设计跳过。
 - 输出：终端表格 + `scripts/test-mc-client/last-run.json` + support-matrix 更新建议。
 
 ### 本轮修掉的真 bug（多智能体交叉发现）
@@ -106,7 +115,7 @@
 1. **已完成的收尾**（2026-07-26 深夜）：scripts/*/test 已并入根 vitest/tsconfig；lint 全仓清零；三进程真实 fork 链 e2e 已入 `test/e2e/`（5 用例，含模型代理往返）；M0 真机全过、support-matrix 晋升 verified。
 2. **运行整套系统**：`node --env-file=.env --import tsx apps/control-plane/src/main.ts`（node 用 D:\MainProgram\NodeJS 绝对路径）→ 浏览器 `http://127.0.0.1:7860`（web-ui 已构建于 apps/web-ui/dist，控制面自动托管）→ 创建/启动玩家。REST 调试注意始终带 `Content-Type: application/json`。
 3. **重跑探针**：`TEST_MC_HOST=127.0.0.1` + `tsx scripts/test-mc-client/src/main.ts --probe all [--full]`；模型金丝雀加 `VOXMIND_E2E_LLM=1`（.env 必须无 BOM）。
-4. **真机已知事实**（模型侧）：DeepSeek-V4-Flash 是 thinking 模型——不支持强制 tool_choice（生产已全 auto）、maxTokens 预算要宽裕（思考占额度）、决策延迟 20-50s/轮；llama3.1-8B 无工具调用能力，只可用于结构化判定档。Gatekeeper 1.5s 档实测延迟 llama≈1.1s 可用。
+4. **当前模型路由事实**：示例使用 VVEAI 的 OpenAI Chat Completions 兼容端点；主 Agent 为 `gemini-3.6-flash`，小 Agent 为 `gemini-3.1-flash-lite`。已完成文本、工具调用与结构化输出的最小探针；小模型工具循环必须保留步数上限与强制最终输出兜底。
 5. **已知边界**（诚实清单）：F-04 的 attack/useItem 与跨水域/挖掘搭路地形族需真机剧本补测（探针 notCovered 已标注）；Gemini/Responses/Anthropic 适配器 `[CANARY-VERIFY]` 待对应真实端点；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置。
 
 ## 四、工程入口（新会话必读顺序）

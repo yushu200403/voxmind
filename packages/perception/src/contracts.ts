@@ -123,6 +123,10 @@ export interface PerceptionHandle {
 
 export interface PerceptionTuning {
   hostileNearRadius?: number;
+  hostileDangerRadius?: number;
+  hostileUrgentRadius?: number;
+  hostileLeaveRadius?: number;
+  hostileDistanceHysteresis?: number;
   hostileDebounceMs?: number;
   healthDropThreshold?: number;
   criticalHealth?: number;

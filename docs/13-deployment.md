@@ -1,6 +1,7 @@
 # 13 · 部署
 
-> 多种部署：**一键整合包**、**Docker/Compose**、**Web 部署**。同一套代码，通过打包边界差异适配三种形态（02.3）。本章定义各形态的构建、运行、配置、可观测与运维。
+> 本章同时记录当前源码运行方式与后续部署目标。当前只交付 Windows 本地源码运行；
+> **一键整合包**、**Docker/Compose** 与远程 **Web 部署**仍是 M8 目标，以下设计不能提前当作已发布制品。
 
 ---
 
@@ -12,11 +13,39 @@
 | **Docker / Compose** | 服务器主/进阶 | 独立 Web 前端、控制面、runtime-host 与必需 PostgreSQL；不使用 Redis |
 | **Web 部署** | 单部署者远程管理 | Docker 形态增加登录、HTTPS、反向代理与备份；首期不宣称多租户/K8s |
 
+| 当前可用形态 | 状态 | 说明 |
+|---|---|---|
+| Windows 本地源码运行 | 已实现、M1 试运行 | 根 `start-voxmind.bat` 或 Node + tsx 启动控制面 |
+| 便携一键整合包 | 未交付 | 尚未自带 Node 运行时、首启向导或升级/回滚器 |
+| Docker / PostgreSQL | 未验收 | 当前仓库不能据设计章节宣称 Compose 已可用 |
+| 远程 Web 部署 | 未验收 | 登录、HTTPS、备份与恢复仍待实现和实测 |
+
 **统一原则 `[必须]`：**
 - **同一制品、不同拼装**：核心包不因部署形态分叉；差异只在「打包 + 启动 + 配置」。
 - **配置外置**（12）：连接、密钥、路由、预算全走配置/环境变量，镜像不含密钥。
 - **状态可恢复**（09/12）：持久状态在 SQLite/PostgreSQL；进程重启后重新连接并核验，不能承诺所有在途世界动作“无损”。
 - **服务器边界**：任何发布物都不得包含 Minecraft 服务端下载、启动、停止、配置或管理能力。
+
+### 13.1.1 当前本地源码运行
+
+1. 复制 `config/global.example.json` 为被 Git 忽略的 `config/local.json`；也可设置
+   `VOXMIND_CONFIG` 指向另一份 JSON。
+2. 复制 `.env.example` 为 `.env`，只在其中写 `apiKeyEnv` 对应的真实模型密钥。不得把密钥
+   写入 JSON、日志或仓库。
+3. Windows 可双击根 `start-voxmind.bat`；命令行入口是：
+
+   ```powershell
+   & "D:\MainProgram\NodeJS\node.exe" --env-file=.env --import tsx apps/control-plane/src/main.ts
+   ```
+
+4. 控制面会 fork `runtime-host`，后者再 fork 各 `player-runtime`。`player-runtime` 需要父进程
+   注入玩家 ID、玩家目录和配置，不支持作为用户 CLI 单独运行。
+5. `control.dataDir` 下的 `control/control.db` 保存控制面数据，每玩家目录保存 SQLite、检查点、
+   工作记忆、长期记忆、统计与 Microsoft 登录缓存。升级、重启或迁移时必须保留整个数据目录；
+   不要只复制数据库主文件而漏掉 WAL/相关目录。
+
+模型 API Key 只由控制面 Model Gateway 读取，不下发 Player Runtime。`offline` 登录无令牌；
+Microsoft 登录凭据缓存在每玩家隔离的 `mc-profiles` 目录，必须与普通运行数据同等保护。
 
 ---
 
@@ -114,12 +143,12 @@ volumes: { postgres-data: {} }
 ## 13.7 环境需求与约束
 
 - **运行时**：Node LTS（版本在 `package.json` `engines` 锁定，见 16 章）。
-- **当前最低版本**：Node.js 22（Mineflayer engines 要求 ≥22）；当前审计机 `v22.22.2` 可用于本地开发。注意 Node 22 已进入 Maintenance（2027-04 EOL），开发/CI/镜像基线建议 Node 24（现 Active LTS）；发布前再核验所选版本与 Mineflayer 支持矩阵。
+- **当前最低版本**：`package.json` 声明 Node.js ≥22（Mineflayer engines 要求 ≥22）；本仓库当前开发与回归使用 Node 24。Node 22 已进入 Maintenance（2027-04 EOL），开发/CI/镜像基线建议 Node 24；发布前再核验所选版本与支持矩阵。
 - **原生依赖**：向量/SQLite 若含原生模块，镜像需相应构建链；一键包需预编译对应平台二进制（12 选型时优先纯 JS 或提供预编译）。
 - **网络**：默认需可达 MC 服务器 + LLM Provider；纯离线形态用本地模型 + 离线 KB（13.2）。
 - **资源建议**：单 Runtime 基线内存（含世界模型 + 记忆缓存，可配上限）由容量测量计划实测固化；控制面轻量。多玩家叠加是否线性由实测曲线验证（共享 Model Gateway 限流与宿主 CPU 争抢可能导致次线性），不预先断言。
 - **容量测量计划 `[必须]`**：M1 在参考宿主上实测单 Runtime 基线 RSS/CPU 并随发布记录（17）；**默认容量上限 = 宿主可用内存 × 0.7 ÷ 单 Runtime 基线 RSS**（向下取整），部署者可配置覆盖；该上限即 13.3「扩展边界」拒绝创建的判定依据。
-- **当前环境限制**：本机没有 Docker/PostgreSQL 时只能验证本地 SQLite 路径和文档/代码静态检查；Compose 与 PostgreSQL 验收必须在 CI 或专用环境执行，不能跳过后宣称已支持。
+- **当前环境限制**：本地 SQLite、Node 质量门禁和历史真实 Minecraft 探针已有证据；Docker/PostgreSQL、Microsoft 登录、四类模型协议全量金丝雀与 72 小时长稳仍需在对应环境执行，不能跳过后宣称已支持。
 
 ---
 

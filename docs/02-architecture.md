@@ -88,7 +88,7 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  L7  Cognition / 认知编排                                                  │
-│      Gatekeeper(判定) · Main Brain(主决策) · Sub-Agents · 目标/任务栈       │  → 见 03
+│      Gatekeeper · 态势调度器 · Main Brain(持续会话) · Sub-Agents · 目标栈   │  → 见 03
 ├─────────────────────────────────────────────────────────────────────────┤
 │  L6  Capability Providers / 能力供给（被 L7 当作“工具”调用）               │
 │      Skills(技能) · KnowledgeQuery · MemoryRecall · Delegation · Config    │  → 03/05/06/07
@@ -120,7 +120,7 @@
 - **L4 感知与世界模型**：消费 L1 的原始状态流，构建**符号化世界模型（黑板）**，并能生成裁剪快照（见 04）。
 - **L5 认知支撑服务**：记忆、知识库、模型层——被 L6/L7 使用的横切服务。
 - **L6 能力供给**：把「技能、知识查询、记忆召回、子 Agent 委派、配置修改」统一暴露为 **Tools**，供 L7 的 Agent 调用。**工具的可见性按 Agent 角色裁剪**（最小权限）。
-- **L7 认知编排**：Gatekeeper 判定 + 主决策 Agent 循环 + 子 Agent + 目标/任务栈。真正的「大脑」（见 03）。
+- **L7 认知编排**：Gatekeeper 判定 + 态势归并/分级调度 + 持续主决策 Agent 循环 + 子 Agent + 目标/任务栈。真正的「大脑」（见 03）。
 
 ---
 
@@ -191,16 +191,19 @@ Runtime 内部的中枢。所有跨层异步交互经此流转，避免层间直
 (1) MC Server ──raw──▶ [L1 Adapter] ──normalized state/events──▶ [L4 Perception]
                                                                      │
 (2) [L4] 更新 World Model(黑板)，并向 [L3 Event Bus] 发出语义事件      │
-        e.g. 'perception.mob.appeared'{entity:creeper, dist:6}        ▼
+        e.g. 'perception.mob.hostileNear'{entity:{kind:creeper,distance:6}} ▼
 (3) [L3] ──event──▶ [L7 Gatekeeper 判定]
          Tier0 反射? ── 是 ─▶ 直接触发反射技能(见下(7))，不惊动大模型
-         Tier1 规则? ── 忽略 / 缓冲入 digest / 需要唤醒
+         Tier1 规则? ── 忽略 / 缓冲 / 候选唤醒
          Tier2 小模型? ── 对模糊事件分类：ignore|buffer|wake_now
-(4) 决定 wake_now（或缓冲达阈值 / 上一任务完成 / 定时）
+(4) [态势调度器] 按威胁/技能/生命周期/背景语义键归并事件并选择 P1/P2/P3
+        P1 安全态势不受普通额度阻塞；P2/P3 受双时间窗与令牌桶治理
+     决定 wake（或缓冲达阈值 / 上一任务完成 / 定时）
         ──▶ [L7 Main Brain 主决策 Agent] 被唤醒
 (5) [Main Brain] 组装上下文：
-        系统提示(角色) + 目标/任务栈 + World Snapshot(L4) +
-        事件 digest + 相关长期记忆(L5 Memory) + 相关知识(L5 KB)
+        历史压缩摘要 + 最近 user/assistant/tool 会话 + 系统提示(角色) +
+        目标/任务栈 + 新鲜 World Snapshot(L4) + 事件 digest +
+        相关长期记忆(L5 Memory) + 相关知识(L5 KB)
      通过 [L5 Model Layer] 调用其“角色对应模型”
 (6) Agent 循环：思考 → 调用只读工具(知识检索/记忆召回/技能查询/委派子Agent) → 观察 → 再思考
         · 知识检索先行（接地校验，避免臆造目标）
@@ -213,6 +216,9 @@ Runtime 内部的中枢。所有跨层异步交互经此流转，避免层间直
 ```
 
 **并发模型**：一个 Runtime 内，主决策与技能执行是**协作式单主线**（同一时刻只有一个「主技能」在跑，一个「决策」在进行），但**反射层可抢占**（如临界生命值→立即逃离/进食）。感知、遥测、心跳在后台并发。避免多决策竞态导致行为撕裂（详见 03 的并发与抢占）。
+
+危险升级或反射发生在模型调用途中时，当前网络请求不一定能立即取消，但返回结果会被标记为过时，
+其 `goalOps` 与动作均不落地。连接失败时不启动认知；死亡只记录上下文，重生后再恢复规划（见 03/09）。
 
 ---
 

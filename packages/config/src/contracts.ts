@@ -128,8 +128,92 @@ export const AppConfigSchema = z.object({
       tier2Enabled: z.boolean().default(true),
       maxDigestEntries: z.number().int().positive().default(64),
       minDecisionIntervalMs: z.number().int().min(0).default(2000),
-      /** 高频同类事件在该窗口内只追加到 digest，不重复唤醒主Agent。 */
+      /** 兼容旧配置；态势调度启用后不再作为主节流机制。 */
       sameTypeCooldownMs: z.number().int().min(0).default(1500),
+      /** 敌对生物感知与危险分级。20 格默认进入危险态势。 */
+      hostileObserveRadius: z.number().positive().max(128).default(32),
+      hostileDangerRadius: z.number().positive().max(128).default(20),
+      hostileUrgentRadius: z.number().positive().max(128).default(12),
+      hostileLeaveRadius: z.number().positive().max(160).default(40),
+      hostileDistanceHysteresis: z.number().min(0).max(16).default(3),
+      hostileDangerCount: z.number().int().positive().default(3),
+      hostileUrgentCount: z.number().int().positive().default(6),
+      /** Runtime 本地调度时钟；不触发模型调用。 */
+      schedulerTickMs: z.number().int().min(25).max(1000).default(100),
+      p1DebounceMs: z.number().int().min(0).default(100),
+      p1MaxWaitMs: z.number().int().positive().default(300),
+      p2DebounceMs: z.number().int().min(0).default(500),
+      p2MaxWaitMs: z.number().int().positive().default(1500),
+      p3DebounceMs: z.number().int().min(0).default(3000),
+      p3MaxWaitMs: z.number().int().positive().default(30000),
+      maxSituations: z.number().int().positive().default(128),
+      /** 仅限制普通态势唤醒；保命、危险升级和玩家指令不因额度延迟。 */
+      situationCallsPerMinute: z.number().positive().default(12),
+      situationBurst: z.number().positive().default(3),
+    })
+    .superRefine((cfg, ctx) => {
+      if (cfg.hostileUrgentRadius >= cfg.hostileDangerRadius) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileUrgentRadius"],
+          message: "hostileUrgentRadius 必须小于 hostileDangerRadius",
+        });
+      }
+      if (cfg.hostileDangerRadius > cfg.hostileObserveRadius) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileDangerRadius"],
+          message: "hostileDangerRadius 必须小于等于 hostileObserveRadius",
+        });
+      }
+      if (cfg.hostileUrgentRadius + cfg.hostileDistanceHysteresis >= cfg.hostileDangerRadius) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileDistanceHysteresis"],
+          message: "hostileUrgentRadius + hostileDistanceHysteresis 必须小于 hostileDangerRadius",
+        });
+      }
+      if (cfg.hostileDangerRadius + cfg.hostileDistanceHysteresis >= cfg.hostileLeaveRadius) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileDistanceHysteresis"],
+          message: "hostileDangerRadius + hostileDistanceHysteresis 必须小于 hostileLeaveRadius",
+        });
+      }
+      if (cfg.hostileLeaveRadius <= cfg.hostileObserveRadius) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileLeaveRadius"],
+          message: "hostileLeaveRadius 必须大于 hostileObserveRadius",
+        });
+      }
+      if (cfg.hostileDangerCount >= cfg.hostileUrgentCount) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["hostileDangerCount"],
+          message: "hostileDangerCount 必须小于 hostileUrgentCount",
+        });
+      }
+      if (cfg.schedulerTickMs > cfg.p1MaxWaitMs) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["schedulerTickMs"],
+          message: "schedulerTickMs 不能大于 p1MaxWaitMs",
+        });
+      }
+      for (const [debounce, maxWait, path] of [
+        [cfg.p1DebounceMs, cfg.p1MaxWaitMs, "p1DebounceMs"],
+        [cfg.p2DebounceMs, cfg.p2MaxWaitMs, "p2DebounceMs"],
+        [cfg.p3DebounceMs, cfg.p3MaxWaitMs, "p3DebounceMs"],
+      ] as const) {
+        if (debounce > maxWait) {
+          ctx.addIssue({
+            code: "custom",
+            path: [path],
+            message: `${path} 不能大于对应的 maxWaitMs`,
+          });
+        }
+      }
     })
     .prefault({}),
   cognition: z

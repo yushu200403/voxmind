@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-662%20通过-2EA44F" alt="662 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-698%20通过-2EA44F" alt="698 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -38,6 +38,12 @@
 3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
 
 > `.env` 与 `config/local.json` 已被 Git 忽略，请勿提交真实密钥。
+
+默认危险参数偏保守：32 格开始观测敌对生物，20 格进入危险态势，12 格进入紧急态势；3 只敌对生物进入危险，
+6 只进入紧急。可在 `.env` 中使用
+`VOXMIND_HOSTILE_*` 与 `VOXMIND_TRIGGER_*` 调整，完整变量见 [`.env.example`](./.env.example)；
+单个敌对生物进入 12 格紧急线时会直接执行本地逃离反射，不等待 LLM。距离阈值修改后需重启对应玩家
+Runtime；数量阈值会在下一次威胁事件时重新参与分级，调度 tick、态势时间窗和额度支持配置热更。
 
 ### Windows 一键启动
 
@@ -161,6 +167,7 @@ $env:TEST_MC_HOST = "127.0.0.1"
 | 文档 | 适合谁阅读 | 内容 |
 |---|---|---|
 | [`INIT.md`](./INIT.md) | 使用者、接手开发者 | 当前进度、运行手册和已知边界 |
+| [`CHANGELOG.md`](./CHANGELOG.md) | 使用者、开发者 | 未发布变更、修复和验证记录 |
 | [`docs/README.md`](./docs/README.md) | 架构与产品人员 | 全部设计文档导航和关键决策 |
 | [`ENGINEERING.md`](./ENGINEERING.md) | 开发者 | 工具链、代码规范和架构约束 |
 | [`docs/17-roadmap.md`](./docs/17-roadmap.md) | 计划与验收人员 | 里程碑、风险和后续路线 |

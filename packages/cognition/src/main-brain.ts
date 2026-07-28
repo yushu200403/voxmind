@@ -1,7 +1,7 @@
 /**
  * 主决策 Agent 循环（docs/03 · 3.5 / 3.6 / 3.10）：
- *  - 唤醒源：WAKE_NOW 判定 / digest 阈值 / 防饿死周期检查 / 技能收尾 / 显式 wake；
- *  - 合并窗口：决策结束后 minDecisionIntervalMs 内的普通唤醒合并到窗口末尾一轮；
+ *  - 唤醒源：态势调度 / 防饿死周期检查 / 技能收尾 / 显式 wake；
+ *  - 态势调度已处理主合并窗口；minDecisionIntervalMs 仅治理兼容唤醒路径；
  *    玩家指令与反射后续不受窗口约束；单决策在途，deciding 期间新唤醒置 pending 续跑；
  *  - 持续会话：事件/执行结果/assistant/tool 消息进入工作记忆并跨轮复用；最近 40 条保真，
  *    超过 50 条由小模型压缩旧段，KV 快照跨重启恢复；
@@ -61,12 +61,16 @@ export interface MainBrainDeps {
   prompts: { mainBrain: string; chatPersona: string };
   /** 当前任务一句话变化时回调（gatekeeper Tier2 输入缓存）。 */
   onTaskChanged: (desc: string) => void;
+  /** 每轮开始前交付尚未进入 digest 的态势。 */
+  beforeDecision?: () => void;
+  /** 每轮真正开始时通知成本调度器记账。 */
+  onDecisionStarted?: () => void;
 }
 
 export interface MainBrainHandle {
   wake(trigger: WakeTrigger, opts?: { immediate?: boolean }): void;
   deciding(): boolean;
-  /** 可重入最小修复：stop() 后允许重启（world.connect / lifecycle resume）——仅清除停止标记。 */
+  /** stop() 后允许因世界重连或生命周期恢复而再次启动。 */
   start(): void;
   /** clock 驱动定时器检查（timer.tick / 每次事件判定后调用）。 */
   checkTimers(): void;
@@ -74,6 +78,8 @@ export interface MainBrainHandle {
   onTick(): void;
   /** REFLEX 抢占标记：在途决策 goalOps 将整体作废（3.10）。 */
   notePreempt(): void;
+  /** 高优先级态势使在途决策失效；模型返回后不得应用其输出。 */
+  noteInvalidation(reason: string): void;
   stop(): Promise<void>;
 }
 
@@ -101,6 +107,8 @@ function triggerInputText(trigger: WakeTrigger): string {
       return `技能执行结果：${trigger.skill}，${trigger.ok ? "成功" : "失败"}${
         trigger.detail !== undefined ? `；详情：${trigger.detail}` : ""
       }`;
+    case "situation":
+      return `态势触发：[${trigger.lane}/r${trigger.revision}] ${trigger.summary}`;
     case "buffer-threshold":
       return "事件缓冲达到阈值，请重新评估当前策略";
     case "periodic":
@@ -128,6 +136,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let lastSpokeMs = Number.NEGATIVE_INFINITY;
   let failStreak = 0;
   let preempted = false;
+  let invalidationEpoch = 0;
+  let latestInvalidationReason = "";
   let currentRun: Promise<void> | null = null;
 
   // ── clock 驱动定时器（到期表 + checkTimers；不依赖真实 setTimeout）──
@@ -137,11 +147,15 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
 
   const mergePendingTrigger = (current: WakeTrigger | null, incoming: WakeTrigger): WakeTrigger => {
     if (current === null) return incoming;
-    const urgent = (t: WakeTrigger): boolean => t.kind === "player-command" || t.kind === "recovery";
-    if (urgent(incoming) || urgent(current)) return urgent(incoming) ? incoming : current;
-    if (incoming.kind === "skill-finished" || current.kind === "skill-finished") {
-      return incoming.kind === "skill-finished" ? incoming : current;
-    }
+    const rank = (t: WakeTrigger): number => {
+      if (t.kind === "player-command") return 0;
+      if (t.kind === "recovery") return 1;
+      if (t.kind === "situation" && t.lane === "P1") return 2;
+      if (t.kind === "skill-finished") return 3;
+      if (t.kind === "situation" && t.lane === "P2") return 4;
+      return 5;
+    };
+    if (rank(incoming) < rank(current)) return incoming;
     // 事件细节已经逐条进入 digest/会话历史；续跑只需要一个代表性触发器。
     return current;
   };
@@ -176,7 +190,12 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   const wake = (trigger: WakeTrigger, opts?: { immediate?: boolean }): void => {
     if (stopped) return;
     // 事件与技能收尾已由 cognition 入口记录；显式唤醒没有总线事件，补成持续会话中的 user 输入。
-    if (trigger.kind !== "event" && trigger.kind !== "skill-finished" && trigger.kind !== "player-command") {
+    if (
+      trigger.kind !== "event" &&
+      trigger.kind !== "skill-finished" &&
+      trigger.kind !== "player-command" &&
+      trigger.kind !== "situation"
+    ) {
       deps.workingMemory.appendEvent(triggerInputText(trigger), deps.clock.now(), {
         critical: trigger.kind === "recovery",
       });
@@ -238,6 +257,9 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     const correlationId = deps.idGen();
     const startedTs = deps.clock.now();
     const startedMono = deps.clock.monotonic();
+    deps.onDecisionStarted?.();
+    deps.beforeDecision?.();
+    const decisionEpoch = invalidationEpoch;
     deps.bus.publish("cognition", "agent.decision.requested", { trigger: trigger.kind }, { correlationId });
 
     const drained = digest.drain().sort((a, b) => b.importance - a.importance);
@@ -248,6 +270,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     let errorText: string | undefined;
     let outcomeNote: string | undefined;
     let wasPreempted = false;
+    let wasInvalidated = false;
 
     try {
       await deps.workingMemory.compact();
@@ -395,14 +418,17 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     } else {
       failStreak = 0;
       wasPreempted = preempted;
+      wasInvalidated = invalidationEpoch !== decisionEpoch;
       try {
-        if (wasPreempted) {
+        if (wasPreempted || wasInvalidated) {
           // 3.10：被中断的在途决策不产生任何目标栈变更，goalOps 整体作废
-          outcomeNote = "preempted";
+          outcomeNote = wasPreempted ? "preempted" : "stale";
           digest.add({
-            eventType: "agent.decision.preempted",
-            summary: "决策在途被反射抢占：本轮 goalOps 与动作整体作废",
-            importance: 0.7,
+            eventType: wasPreempted ? "agent.decision.preempted" : "agent.decision.stale",
+            summary: wasPreempted
+              ? "决策在途被反射抢占：本轮 goalOps 与动作整体作废"
+              : `决策期间出现使策略失效的新态势：${latestInvalidationReason || "态势已变化"}；本轮 goalOps 与动作整体作废`,
+            importance: wasPreempted ? 0.7 : 0.9,
             ts: deps.clock.now(),
             count: 1,
           });
@@ -437,7 +463,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       summary: {
         reasoningDigest: decision?.reasoningDigest ?? "",
         nextAction: decision?.nextAction.kind ?? "none",
-        goalChanged: decision !== null && decision.goalOps.length > 0 && !wasPreempted,
+        goalChanged: decision !== null && decision.goalOps.length > 0 && !wasPreempted && !wasInvalidated,
         ...(outcomeNote !== undefined ? { outcome: outcomeNote } : {}),
       },
       detail: {
@@ -654,6 +680,10 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     },
     notePreempt() {
       if (state === "deciding") preempted = true;
+    },
+    noteInvalidation(reason) {
+      invalidationEpoch += 1;
+      latestInvalidationReason = reason;
     },
     async stop() {
       stopped = true;

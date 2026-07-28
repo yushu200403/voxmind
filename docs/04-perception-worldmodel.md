@@ -77,22 +77,24 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 ```
 原始高频信号(每 tick, ~20Hz) ──▶ [感知聚合器] ──▶ 低频语义事件(按需)
-  · move/position         ──聚合──▶ 'arrived' / 'path.blocked'(卡住 N tick 无位移)
+  · move/position         ──更新黑板；到达/受阻由导航技能按移动意图判定
   · health 变化           ──阈值/去抖──▶ 'health.drop' / 'health.criticalDrop'
-  · entity spawn/move     ──空间聚合──▶ 'mob.hostileNear'(进入半径, 去重) / 'mob.leftArea'
+  · entity spawn/move     ──距离分级──▶ 'mob.hostileNear'(进入/跨级) / 'mob.leftArea'
   · time tick             ──跨阈值──▶ 'time.nightFalling' / 'time.dawn'
   · inventory change      ──节流──▶ 'inventory.full' / 'inventory.itemGained'(合并)
   · chat packet           ──直通(低频)──▶ 'chat.message'
 ```
 
 **聚合规则 `[必须]`：**
-- **去抖（debounce）**：同一语义事件短时间内只发一次（如「敌对怪临近」对同一实体不重复播报）。
+- **距离分级与滞回**：默认 32 格开始观测、20 格危险、12 格紧急、超过 40 格解除，跨级使用 3 格滞回；同一实体在同一距离等级内移动不重复发语义事件。
 - **阈值化（threshold）**：连续量（生命/饥饿/光照）跨越阈值才发事件，而非每次微变。
 - **状态跃迁（edge-triggered）**：只在状态**变化沿**发事件（白天→夜晚），不在持续态反复发。
-- **空间进出（enter/leave）**：实体进入/离开关注半径各发一次。
+- **空间进出（enter/leave）**：实体进入观测范围、跨越危险等级或离开解除半径时发事件。
 - **背压保护**：聚合器有速率上限；超限时合并为「摘要事件」（如「周围出现 5 个敌对生物」）。
 
-聚合后事件才进 Event Bus → Gatekeeper（03）。**这是控制 LLM 调用频率的第一道物理闸**，与 Gatekeeper 的分层判定共同构成成本护栏。
+聚合后事件才进 Event Bus → Gatekeeper → 态势调度器（03）。感知层只处理实体级距离沿与全局背压；
+3/6 只敌对数量阈值、整波威胁归并、P1/P2/P3 时间窗与调用额度由认知层负责，避免两层重复节流。
+**这是控制 LLM 调用频率的第一道物理闸**，与 Gatekeeper 和态势调度共同构成成本护栏。
 
 ---
 
@@ -135,7 +137,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 | `combat` | 战斗/撤退 | 威胁细节（血量、装备、朝向、可逃生方向） |
 | `navigation` | 寻路/探索 | 地形、障碍、地标、坐标、维度 |
 | `crafting` | 合成/建造 | 背包、工作站、材料齐备度 |
-| `gatekeeper-brief` | Tier2 判定 | 极简：威胁等级 + 当前任务 + 事件摘要 |
+| `gatekeeper-brief` | 预留的轻量投影 | 极简威胁摘要；当前 Tier2 未注入世界快照，只接收事件类型、截断载荷与当前任务 |
 | `chat` | 对话 | 社交上下文 + 近期动作摘要（不含冗余空间数据） |
 
 ---
@@ -186,7 +188,7 @@ interface IPerceptionQuery {
 ## 4.8 测试策略
 
 - **确定性回放**：录制 Adapter 状态流 → 回放 → 断言产生的语义事件与快照（快照测试）。
-- **合成场景**：构造「僵尸从 20 格逼近到 3 格」等脚本，验证 enter/leave/threshold 事件正确。
+- **合成场景**：构造「僵尸从 32 格外逼近并跨越 20/12 格，再退到 40 格外」等脚本，验证进入、跨级、滞回和离开事件；另构造 3/6 只敌对生物验证认知层态势升级。
 - **预算测试**：给定超大世界状态，验证快照仍在 Token 预算内且优先级正确。
 - 与 09 的契约测试联动：Adapter 升级后回放同一录制流，确保语义层不回归。
 

@@ -15,6 +15,7 @@ import { Tier2OutputSchema, type GatekeeperVerdict, type IGatekeeper } from "./c
 import { errMsg, safeJsonStringify } from "./util";
 
 const TIER2_CACHE_MS = 30_000;
+const TIER2_FAILURE_CACHE_MS = 5_000;
 const TIER2_PAYLOAD_MAX = 300;
 
 type Priority = GatekeeperVerdict["priority"];
@@ -63,8 +64,10 @@ export function createGatekeeper(deps: {
   playerId: string;
 }): IGatekeeper {
   const logger = deps.logger.child({ module: "gatekeeper" });
-  /** Tier2 结果按事件类型签名短时缓存。 */
-  const cache = new Map<string, { verdict: GatekeeperVerdict; at: number }>();
+  /** Tier2 结果按事件类型与载荷语义签名短时缓存。 */
+  const cache = new Map<string, { verdict: GatekeeperVerdict; at: number; ttlMs: number }>();
+  /** 同签名并发事件共享一次在途判定，避免缓存建立前形成请求风暴。 */
+  const inFlight = new Map<string, Promise<GatekeeperVerdict>>();
 
   const tier0 = (e: VoxEvent): GatekeeperVerdict | null => {
     switch (e.type) {
@@ -91,8 +94,13 @@ export function createGatekeeper(deps: {
     if (t === "skill.completed") return wakeNow("normal", 0.7, "技能完成，推进下一步");
     if (t === "skill.failed") return wakeNow("normal", 0.7, "技能失败，需重新决策");
     if (t === "perception.mob.hostileNear") return wakeNow("high", 0.8, "敌对生物接近（威胁类保守唤醒）");
-    if (t === "perception.player.died") return wakeNow("high", 0.9, "玩家死亡");
+    if (t === "perception.player.died") return buffer("high", 0.9, "玩家死亡，等待重生后统一恢复规划");
+    if (t === "perception.player.respawned") return wakeNow("high", 0.9, "玩家已重生，需恢复规划");
+    if (t === "perception.health.drop") return buffer("normal", 0.6, "生命值下降");
+    if (t === "perception.path.blocked") return buffer("normal", 0.6, "路径受阻");
+    if (t === "perception.arrived") return buffer("normal", 0.5, "已抵达目标位置");
     if (t === "perception.time.nightFalling") return buffer("normal", 0.5, "入夜");
+    if (t === "perception.time.dawn") return buffer("low", 0.4, "天亮");
     if (t === "perception.inventory.full") return buffer("normal", 0.5, "背包满");
     if (t === "perception.advancement.made") return buffer("low", 0.4, "达成成就");
     if (t === "perception.inventory.itemGained") return buffer("low", 0.3, "获得物品");
@@ -125,45 +133,70 @@ export function createGatekeeper(deps: {
         return { disposition: "BUFFER", priority: "normal", importance: 0.5, reason: "Tier2 关闭，默认缓冲", tier: 2 };
       }
       const now = deps.clock.now();
-      const cached = cache.get(e.type);
-      if (cached !== undefined && now - cached.at < TIER2_CACHE_MS) return cached.verdict;
-      try {
-        const payloadJson = safeJsonStringify(e.payload).slice(0, TIER2_PAYLOAD_MAX);
-        const r = await deps.router.chatStructured(
-          "gatekeeper",
-          {
-            system: deps.tier2Prompt,
-            messages: [
-              {
-                role: "user",
-                content: `事件类型：${e.type}\n事件内容：${payloadJson}\n当前任务：${deps.currentTask() || "（无）"}`,
-              },
-            ],
-            metadata: {
-              agentId: "gatekeeper",
-              correlationId: e.correlationId ?? e.id,
-              playerId: deps.playerId,
-            },
-          },
-          Tier2OutputSchema,
-        );
-        if (r.ok) {
-          const out = r.value.value;
-          const verdict: GatekeeperVerdict = {
-            disposition: out.disposition,
-            priority: out.priority,
-            importance: out.importance,
-            reason: out.reason,
-            tier: 2,
-          };
-          cache.set(e.type, { verdict, at: now });
-          return verdict;
-        }
-        logger.warn("gatekeeper.tier2-error", { type: e.type, error: r.error.kind });
-      } catch (err) {
-        logger.warn("gatekeeper.tier2-threw", { type: e.type, error: errMsg(err) });
+      const payloadJson = safeJsonStringify(e.payload).slice(0, TIER2_PAYLOAD_MAX);
+      const cacheKey = `${e.type}|${payloadJson}`;
+      const cached = cache.get(cacheKey);
+      if (cached !== undefined) {
+        if (now - cached.at < cached.ttlMs) return cached.verdict;
+        cache.delete(cacheKey);
       }
-      return { disposition: "BUFFER", priority: "normal", importance: 0.5, reason: "Tier2 判定失败，降级缓冲", tier: 2 };
+      const pending = inFlight.get(cacheKey);
+      if (pending !== undefined) return pending;
+
+      const task = (async (): Promise<GatekeeperVerdict> => {
+        try {
+          const r = await deps.router.chatStructured(
+            "gatekeeper",
+            {
+              system: deps.tier2Prompt,
+              messages: [
+                {
+                  role: "user",
+                  content: `事件类型：${e.type}\n事件内容：${payloadJson}\n当前任务：${deps.currentTask() || "（无）"}`,
+                },
+              ],
+              metadata: {
+                agentId: "gatekeeper",
+                correlationId: e.correlationId ?? e.id,
+                playerId: deps.playerId,
+              },
+            },
+            Tier2OutputSchema,
+          );
+          if (r.ok) {
+            const out = r.value.value;
+            const verdict: GatekeeperVerdict = {
+              disposition: out.disposition,
+              priority: out.priority,
+              importance: out.importance,
+              reason: out.reason,
+              tier: 2,
+            };
+            cache.set(cacheKey, { verdict, at: deps.clock.now(), ttlMs: TIER2_CACHE_MS });
+            return verdict;
+          }
+          logger.warn("gatekeeper.tier2-error", { type: e.type, error: r.error.kind });
+        } catch (err) {
+          logger.warn("gatekeeper.tier2-threw", { type: e.type, error: errMsg(err) });
+        }
+        const fallback: GatekeeperVerdict = {
+          disposition: "BUFFER",
+          priority: "normal",
+          importance: 0.5,
+          reason: "Tier2 判定失败，降级缓冲",
+          tier: 2,
+        };
+        cache.set(cacheKey, {
+          verdict: fallback,
+          at: deps.clock.now(),
+          ttlMs: TIER2_FAILURE_CACHE_MS,
+        });
+        return fallback;
+      })().finally(() => {
+        inFlight.delete(cacheKey);
+      });
+      inFlight.set(cacheKey, task);
+      return task;
     },
   };
 }

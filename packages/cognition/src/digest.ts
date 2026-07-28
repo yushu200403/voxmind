@@ -1,8 +1,8 @@
 /**
  * 事件 digest 缓冲（docs/03 · 3.4 [必须]）：
  *  - 同签名（eventType + summary 前 40 字符）重复 add 合并 count++；
- *  - 超 maxDigestEntries 淘汰最低 importance 条目，被淘汰的按 eventType 合并为
- *    计数条目（「… ×12」）保留于尾部——模型层长时间不可用时内存有界；
+ *  - 超 maxDigestEntries 淘汰最低 importance 条目，被淘汰项折叠为一个计数摘要，
+ *    该摘要也计入容量——模型层长时间不可用时内存严格有界；
  *  - drain 取出并清空（唤醒时注入决策上下文）。
  */
 import type { VoxEvent } from "@voxmind/core";
@@ -13,13 +13,13 @@ const SIG_SUMMARY_LEN = 40;
 
 export function createDigestBuffer(opts: { maxEntries: () => number }): IDigestBuffer {
   const entries: DigestEntry[] = [];
-  /** 被淘汰条目的按 eventType 计数合并（保留于尾部）。 */
-  const overflow = new Map<string, { base: string; entry: DigestEntry }>();
+  let overflow: DigestEntry | null = null;
 
-  const signature = (e: DigestEntry): string => `${e.eventType}|${e.summary.slice(0, SIG_SUMMARY_LEN)}`;
+  const signature = (e: DigestEntry): string =>
+    e.signature ?? `${e.eventType}|${e.summary.slice(0, SIG_SUMMARY_LEN)}`;
 
-  const renderOverflowSummary = (base: string, count: number): string =>
-    count > 1 ? `${base} ×${count}` : base;
+  const renderOverflowSummary = (sample: string, count: number): string =>
+    `已压缩 ${count} 条低优先级事件；示例：${sample}`;
 
   const evictOne = (): void => {
     if (entries.length === 0) return;
@@ -31,29 +31,28 @@ export function createDigestBuffer(opts: { maxEntries: () => number }): IDigestB
     }
     const [evicted] = entries.splice(idx, 1);
     if (evicted === undefined) return;
-    const merged = overflow.get(evicted.eventType);
-    if (merged === undefined) {
-      overflow.set(evicted.eventType, {
-        base: evicted.summary,
-        entry: {
-          eventType: evicted.eventType,
-          summary: renderOverflowSummary(evicted.summary, evicted.count),
-          importance: evicted.importance,
-          ts: evicted.ts,
-          count: evicted.count,
-        },
-      });
+    if (overflow === null) {
+      overflow = {
+        eventType: "digest.overflow",
+        summary: renderOverflowSummary(evicted.summary, evicted.count),
+        importance: evicted.importance,
+        ts: evicted.ts,
+        count: evicted.count,
+      };
     } else {
-      merged.entry.count += evicted.count;
-      merged.entry.ts = Math.max(merged.entry.ts, evicted.ts);
-      merged.entry.importance = Math.max(merged.entry.importance, evicted.importance);
-      merged.entry.summary = renderOverflowSummary(merged.base, merged.entry.count);
+      overflow.count += evicted.count;
+      overflow.ts = Math.max(overflow.ts, evicted.ts);
+      overflow.importance = Math.max(overflow.importance, evicted.importance);
+      overflow.summary = renderOverflowSummary(
+        overflow.summary.replace(/^已压缩 \d+ 条低优先级事件；示例：/, ""),
+        overflow.count,
+      );
     }
   };
 
   const snapshotAll = (): DigestEntry[] => [
     ...entries.map((e) => ({ ...e })),
-    ...[...overflow.values()].map((o) => ({ ...o.entry })),
+    ...(overflow !== null ? [{ ...overflow }] : []),
   ];
 
   return {
@@ -62,22 +61,23 @@ export function createDigestBuffer(opts: { maxEntries: () => number }): IDigestB
       const existing = entries.find((x) => signature(x) === s);
       if (existing !== undefined) {
         existing.count += entry.count;
+        if (entry.ts >= existing.ts) existing.summary = entry.summary;
         existing.ts = Math.max(existing.ts, entry.ts);
         existing.importance = Math.max(existing.importance, entry.importance);
         return;
       }
       entries.push({ ...entry });
       const max = Math.max(1, opts.maxEntries());
-      while (entries.length > max) evictOne();
+      while (entries.length + (overflow === null ? 0 : 1) > max) evictOne();
     },
     drain() {
       const out = snapshotAll();
       entries.length = 0;
-      overflow.clear();
+      overflow = null;
       return out;
     },
     peek: snapshotAll,
-    size: () => entries.length + overflow.size,
+    size: () => entries.length + (overflow === null ? 0 : 1),
     totalImportance() {
       return snapshotAll().reduce((sum, e) => sum + e.importance, 0);
     },
@@ -118,7 +118,16 @@ export function summarizeEvent(e: VoxEvent): string {
     case "perception.inventory.full":
       return "背包已满";
     case "perception.inventory.itemGained":
-      return "获得了新物品";
+      return `获得物品：${
+        Array.isArray(p["items"])
+          ? p["items"]
+              .map((item) => {
+                const record = asRecord(item);
+                return `${str(record["name"])}×${typeof record["count"] === "number" ? record["count"] : "?"}`;
+              })
+              .join("、")
+          : "未知"
+      }`;
     case "perception.hunger.low":
       return `饥饿值偏低（${typeof p["food"] === "number" ? p["food"] : "?"}）`;
     case "perception.summary":

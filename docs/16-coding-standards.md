@@ -20,16 +20,19 @@
 
 | 项 | 约定 |
 |----|------|
-| Node | 最低 22（Mineflayer 4.37.1 engines 要求 ≥22）；开发/CI/镜像基线建议 **Node 24**（现 Active LTS；Node 22 已进入 Maintenance，2027-04 EOL）；`package.json` `engines` + `.node-version` 锁定；发布前按支持矩阵核验 |
+| Node | 最低 22（Mineflayer 4.37.1 engines 要求 ≥22）；当前开发基线为 **Node 24**；`package.json` 已声明 `engines`，仓库尚无 `.node-version` |
 | 包管理 | pnpm（workspaces）；lockfile 提交；依赖**精确版本**（10.4） |
 | 构建 | TypeScript project references + `tsc`；应用按需使用 Vite/esbuild。Turbo 仅在实测构建瓶颈后引入 |
-| Lint/Format | ESLint（+ import 边界规则）+ Prettier；提交前 hook |
+| Lint/Format | 当前已配置 ESLint；Prettier 与提交前 hook 尚未接入 |
 | 校验 | zod（运行时校验：配置/协议/工具参数/结构化输出） |
-| 测试 | Vitest（单测/契约）+ 端到端脚本；覆盖率门禁 |
+| 测试 | 当前使用 Vitest（单测/契约）+ 端到端脚本；覆盖率阈值属于发布前待接门禁 |
 | 依赖方向 | dependency-cruiser（15.4 强制） |
-| Git hooks | lint-staged + commitlint（Conventional Commits） |
+| Git hooks | 尚未配置 lint-staged / commitlint；Conventional Commits 为协作约定 |
 
-当前审计机只有 Node.js `v22.22.2`、npm 与 pnpm。没有 Docker/PostgreSQL/真实 Minecraft 环境时，不得把相关集成测试伪装为已执行；CI 或专用测试机补齐环境后再更新支持矩阵。Minecraft 服务端本身虽由 Java 实现，但它是用户提供的外部系统，不属于 VoxMind 代码或运行时制品。
+当前开发 Node 为 `v24.18.0`，可运行全仓 Node 门禁；本机命令行未发现 Docker 与 PostgreSQL
+客户端。真实 Minecraft 1.21.1 有历史 M0 证据，但涉及游戏行为改动后仍需重跑，不能用历史记录
+替代当前验收。Minecraft 服务端虽由 Java 实现，但它是用户提供的外部系统，不属于 VoxMind
+代码或运行时制品。
 
 ---
 
@@ -139,7 +142,9 @@ Agent 的系统提示是「代码级资产」，须工程化管理：
 - **回链**：模块/包头注释 `@doc docs/NN-xxx.md#锚点`；README 指向所属文档。
 - **契约即文档**：`contracts.ts` 是活文档；重大接口变更同步更新对应 `docs/`。
 - **ADR（架构决策记录）**：重大决策写 `docs/adr/NNNN-title.md`（背景/选项/决定/后果）。本次四项定型决策（README 决策表）应各补一条 ADR。
-- **CHANGELOG**：按包维护；版本矩阵变更（10）单独记录。
+- **CHANGELOG**：统一维护根 [`CHANGELOG.md`](../CHANGELOG.md)，采用 Keep a Changelog 风格。
+  所有未发布的用户行为、配置、接口、Schema、修复与验证基线先进入 `[未发布]`；只有将来出现
+  独立发版包时才增加包级变更日志。版本矩阵变更（10）还需同步支持矩阵。
 
 ---
 
@@ -168,6 +173,6 @@ Agent 的系统提示是「代码级资产」，须工程化管理：
 
 ## 16.13 协作与代码评审
 
-- **Conventional Commits** + 语义化版本；PR 模板含「关联 docs 章节 + 测试证据」。
+- **Conventional Commits** + 语义化版本；PR 模板含「关联 docs 章节 + CHANGELOG + 测试证据」。
 - **评审重点**：契约变更、依赖方向、错误/超时处理、成本影响、可测试性、i18n 完整性。
 - **小步提交、纵向切片**（17）；每 PR 可独立通过门禁。

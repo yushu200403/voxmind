@@ -43,6 +43,13 @@ describe("默认层", () => {
     expect(cfg.model.defaults.timeoutMs).toBe(60000);
     expect(cfg.telemetry.decisionTraceLimitPerPlayer).toBe(200);
     expect(cfg.gatekeeper.minDecisionIntervalMs).toBe(2000);
+    expect(cfg.gatekeeper.hostileObserveRadius).toBe(32);
+    expect(cfg.gatekeeper.hostileDangerRadius).toBe(20);
+    expect(cfg.gatekeeper.hostileUrgentRadius).toBe(12);
+    expect(cfg.gatekeeper.hostileLeaveRadius).toBe(40);
+    expect(cfg.gatekeeper.schedulerTickMs).toBe(100);
+    expect(cfg.gatekeeper.p1MaxWaitMs).toBe(300);
+    expect(cfg.gatekeeper.situationCallsPerMinute).toBe(12);
     expect(cfg.player.owners).toEqual([]);
     expect(cfg.control.apiPort).toBe(7860);
   });
@@ -96,6 +103,76 @@ describe("环境变量层", () => {
     const file = makeTmpFile("config.json", JSON.stringify({ server: { port: 25001 } }));
     const cfg = load({ globalFile: file, env: { VOXMIND_SERVER_PORT: "25002" } }).current();
     expect(cfg.server.port).toBe(25002);
+  });
+
+  it("态势距离、时间窗和调用额度可由环境变量覆盖", () => {
+    const cfg = load({
+      env: {
+        VOXMIND_HOSTILE_OBSERVE_RADIUS: "36",
+        VOXMIND_HOSTILE_DANGER_RADIUS: "22",
+        VOXMIND_HOSTILE_URGENT_RADIUS: "13",
+        VOXMIND_HOSTILE_LEAVE_RADIUS: "44",
+        VOXMIND_TRIGGER_TICK_MS: "80",
+        VOXMIND_TRIGGER_P1_DEBOUNCE_MS: "60",
+        VOXMIND_TRIGGER_P1_MAX_WAIT_MS: "240",
+        VOXMIND_TRIGGER_CALLS_PER_MINUTE: "18",
+        VOXMIND_TRIGGER_BURST: "4",
+      },
+    }).current();
+    expect(cfg.gatekeeper.hostileObserveRadius).toBe(36);
+    expect(cfg.gatekeeper.hostileDangerRadius).toBe(22);
+    expect(cfg.gatekeeper.hostileUrgentRadius).toBe(13);
+    expect(cfg.gatekeeper.hostileLeaveRadius).toBe(44);
+    expect(cfg.gatekeeper.schedulerTickMs).toBe(80);
+    expect(cfg.gatekeeper.p1DebounceMs).toBe(60);
+    expect(cfg.gatekeeper.p1MaxWaitMs).toBe(240);
+    expect(cfg.gatekeeper.situationCallsPerMinute).toBe(18);
+    expect(cfg.gatekeeper.situationBurst).toBe(4);
+  });
+
+  it("危险距离与双时间窗组合矛盾时拒绝配置", () => {
+    const badRadius = loadConfig({
+      env: {
+        VOXMIND_HOSTILE_OBSERVE_RADIUS: "18",
+        VOXMIND_HOSTILE_DANGER_RADIUS: "20",
+      },
+    });
+    expect(badRadius.ok).toBe(false);
+
+    const badWindow = loadConfig({
+      env: {
+        VOXMIND_TRIGGER_P1_DEBOUNCE_MS: "500",
+        VOXMIND_TRIGGER_P1_MAX_WAIT_MS: "300",
+      },
+    });
+    expect(badWindow.ok).toBe(false);
+  });
+
+  it.each([
+    {
+      env: {
+        VOXMIND_HOSTILE_URGENT_RADIUS: "17",
+        VOXMIND_HOSTILE_DISTANCE_HYSTERESIS: "3",
+      },
+      name: "紧急半径加滞回触及危险半径",
+    },
+    {
+      env: {
+        VOXMIND_HOSTILE_DANGER_RADIUS: "20",
+        VOXMIND_HOSTILE_LEAVE_RADIUS: "23",
+        VOXMIND_HOSTILE_DISTANCE_HYSTERESIS: "3",
+      },
+      name: "危险半径加滞回触及解除半径",
+    },
+    {
+      env: {
+        VOXMIND_TRIGGER_TICK_MS: "301",
+        VOXMIND_TRIGGER_P1_MAX_WAIT_MS: "300",
+      },
+      name: "调度 tick 慢于 P1 最迟唤醒",
+    },
+  ])("$name 时拒绝配置", ({ env }) => {
+    expect(loadConfig({ env }).ok).toBe(false);
   });
 });
 

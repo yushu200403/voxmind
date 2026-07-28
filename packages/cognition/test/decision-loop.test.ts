@@ -125,17 +125,29 @@ describe("决策循环：唤醒治理", () => {
     rig.bus.publish("test", "perception.chat.message", { username: "OwnerA", text: "在吗", isOwner: true });
     await flush();
     expect(rig.traces.length).toBe(1);
-    // 决策刚结束，窗口(2000ms)内两个威胁唤醒 → 只挂一轮
+    // 两个近距离威胁进入同一 P1 微批窗口
     rig.bus.publish("test", "perception.mob.hostileNear", {
-      entity: { id: 1, kind: "zombie", category: "hostile", position: { x: 3, y: 64, z: 3 }, distance: 5 },
+      entity: {
+        id: 1,
+        kind: "zombie",
+        category: "hostile",
+        position: { x: 18, y: 64, z: 0 },
+        distance: 18,
+      },
     });
     rig.bus.publish("test", "perception.mob.hostileNear", {
-      entity: { id: 2, kind: "skeleton", category: "hostile", position: { x: 8, y: 64, z: 8 }, distance: 9 },
+      entity: {
+        id: 2,
+        kind: "skeleton",
+        category: "hostile",
+        position: { x: 20, y: 64, z: 0 },
+        distance: 20,
+      },
     });
     await flush();
-    expect(rig.traces.length).toBe(1); // 窗口未到，不新开轮
-    rig.clock.advance(2001);
-    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    expect(rig.traces.length).toBe(1); // 100ms 微批窗口未到
+    rig.clock.advance(101);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
     await flush();
     expect(rig.traces.length).toBe(2); // 两个唤醒合并为一轮
     const ctx = userTextOf(rig.fpMain, rig.fpMain.calls.length - 1);
@@ -163,14 +175,16 @@ describe("决策循环：唤醒治理", () => {
     rig.bus.publish("test", "perception.inventory.full", {});
     await flush();
     expect(rig.traces.length).toBe(1);
-    expect(rig.traces[0]?.trigger).toBe("buffer-threshold");
+    expect(rig.traces[0]?.trigger).toBe("situation");
     const ctx = userTextOf(rig.fpMain, 0);
     expect(ctx).toContain("夜幕将至");
     expect(ctx).toContain("背包已满");
   });
 
-  it("防饿死：digest 非空且距上次决策超 bufferMaxSec，由 timer.tick 触发", async () => {
-    const rig = createRig({ gatekeeperCfg: { bufferMaxSec: 10, bufferMaxEvents: 99 } });
+  it("背景态势超过 P3 双时间窗后由 timer.tick 触发", async () => {
+    const rig = createRig({
+      gatekeeperCfg: { p3DebounceMs: 10_000, p3MaxWaitMs: 10_000, bufferMaxEvents: 99 },
+    });
     rig.cognition.start();
     rig.bus.publish("test", "perception.time.nightFalling", {});
     await flush();
@@ -179,7 +193,145 @@ describe("决策循环：唤醒治理", () => {
     rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
     await flush();
     expect(rig.traces.length).toBe(1);
-    expect(rig.traces[0]?.trigger).toBe("periodic");
+    expect(rig.traces[0]?.trigger).toBe("situation");
+  });
+
+  it("20 格敌对生物按 P1 危险态势处理，同批 20 只只调用一次主Agent", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    for (let id = 1; id <= 20; id++) {
+      rig.bus.publish("test", "perception.mob.hostileNear", {
+        entity: {
+          id,
+          kind: "zombie",
+          category: "hostile",
+          position: { x: id, y: 64, z: 0 },
+          distance: 20,
+        },
+      });
+    }
+    await flush();
+    expect(rig.traces).toHaveLength(0);
+
+    rig.clock.advance(101);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush(10);
+
+    expect(rig.traces).toHaveLength(1);
+    expect(rig.traces[0]?.trigger).toBe("situation");
+    const context = userTextOf(rig.fpMain, 0);
+    expect(context).toContain("附近敌对态势");
+    expect(context).toContain("zombie×20");
+    expect(context).toContain("最近约 20 格");
+  });
+
+  it("同批 20 只怪进入 12 格紧急线时只提交一次本地逃离反射", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    for (let id = 1; id <= 20; id++) {
+      rig.bus.publish("test", "perception.mob.hostileNear", {
+        entity: {
+          id,
+          kind: "zombie",
+          category: "hostile",
+          position: { x: 12, y: 64, z: 0 },
+          distance: 12,
+        },
+      });
+    }
+    await flush();
+    expect(rig.engine.invocations.filter((item) => item.name === "survive.fleeDanger")).toHaveLength(1);
+    expect(rig.traces).toHaveLength(0);
+
+    rig.clock.advance(101);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush();
+    expect(rig.traces).toHaveLength(1);
+  });
+
+  it("危险升级使在途决策过时，旧 goalOps 与动作不落地并续跑新一轮", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "toolCall", name: "goal.view", args: {} },
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "stale-goal", kind: "task", desc: "继续采木" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续采木", origin: "ui" });
+    rig.bus.publish("test", "perception.mob.hostileNear", {
+      entity: {
+        id: 7,
+        kind: "skeleton",
+        category: "hostile",
+        position: { x: 20, y: 64, z: 0 },
+        distance: 20,
+      },
+    });
+    rig.clock.advance(101);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush(12);
+
+    const tree = await rig.stores.goals.tree();
+    expect(tree.find((node) => node.id === "stale-goal")).toBeUndefined();
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("stale");
+    expect(rig.traces.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("拾取事件由态势吸收，技能边界时一次性交付物品总量", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.inventory.itemGained", {
+      items: [{ name: "oak_log", count: 4 }],
+    });
+    rig.bus.publish("test", "perception.inventory.itemGained", {
+      items: [{ name: "oak_log", count: 6 }, { name: "apple", count: 1 }],
+    });
+    await flush();
+    expect(rig.traces).toHaveLength(0);
+
+    rig.bus.publish("test", "skill.completed", {
+      skill: "gather.wood",
+      invocationId: "gather-1",
+      observations: "采集完成",
+    });
+    rig.clock.advance(501);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush();
+
+    expect(rig.traces).toHaveLength(1);
+    const context = userTextOf(rig.fpMain, 0);
+    expect(context).toContain("oak_log×10");
+    expect(context).toContain("apple×1");
+    expect(context).toContain("技能 gather.wood 完成");
+  });
+
+  it("死亡只使旧策略失效，重生后才触发一次恢复决策", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.player.died", { message: "被僵尸杀死" });
+    await flush();
+    expect(rig.traces).toHaveLength(0);
+
+    rig.clock.advance(30_001);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush();
+    expect(rig.traces).toHaveLength(0);
+
+    rig.bus.publish("test", "perception.player.respawned", {});
+    rig.clock.advance(101);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 100 });
+    await flush();
+
+    expect(rig.traces).toHaveLength(1);
+    expect(userTextOf(rig.fpMain, 0)).toContain("玩家已重生");
   });
 
   it("deciding() 在途可观测；stop 等在途决策落定后不再接新唤醒", async () => {
@@ -480,6 +632,18 @@ describe("反射层集成（REFLEX）", () => {
 });
 
 describe("显式唤醒", () => {
+  it("start 前的恢复唤醒只缓存，正式启动后才决策", async () => {
+    const rig = createRig();
+    rig.cognition.wake({ kind: "recovery", note: "等待世界连接" });
+    await flush();
+    expect(rig.traces).toHaveLength(0);
+
+    rig.cognition.start();
+    await flush();
+    expect(rig.traces).toHaveLength(1);
+    expect(rig.traces[0]?.trigger).toBe("recovery");
+  });
+
   it("cognition.wake(player-command) 立即决策并携带指令上下文", async () => {
     const rig = createRig();
     rig.cognition.start();

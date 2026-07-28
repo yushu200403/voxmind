@@ -620,6 +620,58 @@ describe("WorkingMemory: 持续会话与多粒度压缩", () => {
     wm.setActiveTools([]);
   });
 
+  it("压缩切点不拆分 assistant 工具调用与工具结果", async () => {
+    const { wm, clock } = setupWm();
+    for (let i = 0; i < 10; i++) wm.appendEvent(`前序事件 ${i}`, clock.now() + i);
+    wm.appendMessage(
+      {
+        role: "assistant",
+        toolCalls: [
+          { id: "call-a", name: "kb.exists", args: { name: "iron_pickaxe" } },
+          { id: "call-b", name: "goal.view", args: {} },
+        ],
+      },
+      { kind: "assistant", ts: clock.now() + 10 },
+    );
+    wm.appendMessage(
+      { role: "tool", callId: "call-a", name: "kb.exists", content: "{\"exists\":true}" },
+      { kind: "tool", ts: clock.now() + 11 },
+    );
+    wm.appendMessage(
+      { role: "tool", callId: "call-b", name: "goal.view", content: "{\"active\":[]}" },
+      { kind: "tool", ts: clock.now() + 12 },
+    );
+    for (let i = 0; i < 39; i++) wm.appendEvent(`后续事件 ${i}`, clock.now() + 13 + i);
+
+    const result = await wm.compact();
+    expect(result.retainedCount).toBe(42);
+    const messages = wm.conversationMessages();
+    expect(messages.some((m) => m.role === "tool" && m.callId === "call-a")).toBe(true);
+    expect(messages.some((m) => m.role === "tool" && m.callId === "call-b")).toBe(true);
+  });
+
+  it("恢复时丢弃缺少完整结果的工具调用组", () => {
+    const { wm, clock } = setupWm();
+    wm.appendMessage(
+      {
+        role: "assistant",
+        toolCalls: [
+          { id: "call-a", name: "kb.exists", args: { name: "iron_pickaxe" } },
+          { id: "call-b", name: "goal.view", args: {} },
+        ],
+      },
+      { kind: "assistant", ts: clock.now() },
+    );
+    wm.appendMessage(
+      { role: "tool", callId: "call-a", name: "kb.exists", content: "{\"exists\":true}" },
+      { kind: "tool", ts: clock.now() + 1 },
+    );
+
+    const messages = wm.conversationMessages();
+    expect(messages.some((m) => m.role === "assistant" && (m.toolCalls?.length ?? 0) > 0)).toBe(false);
+    expect(messages.some((m) => m.role === "tool")).toBe(false);
+  });
+
   it("优先用小模型 memory-extract 生成新摘要", async () => {
     const calls: Array<{ key: string; req: ChatRequest }> = [];
     const stores = createInMemoryPlayerStores();

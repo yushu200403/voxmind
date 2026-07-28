@@ -4,7 +4,7 @@
  */
 export * from "./contracts";
 export { createPerception } from "./perception";
-// 新增导出（契约补充；未改动已有签名）：
+// 供装配、诊断与测试复用的感知基础组件。
 export { estimateTokens } from "./projector";
 export { INTEREST_BLOCKS, STALE_DEFAULTS } from "./world-model";
 export { resolveTuning, type ResolvedTuning } from "./aggregator";

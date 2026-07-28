@@ -60,6 +60,22 @@
     "lang": "zh-CN"
   },
   "gatekeeper": {
-    "sameTypeCooldownMs": 1500
+    "hostileObserveRadius": 32,
+    "hostileDangerRadius": 20,
+    "hostileUrgentRadius": 12,
+    "hostileLeaveRadius": 40,
+    "hostileDistanceHysteresis": 3,
+    "hostileDangerCount": 3,
+    "hostileUrgentCount": 6,
+    "schedulerTickMs": 100,
+    "p1DebounceMs": 100,
+    "p1MaxWaitMs": 300,
+    "p2DebounceMs": 500,
+    "p2MaxWaitMs": 1500,
+    "p3DebounceMs": 3000,
+    "p3MaxWaitMs": 30000,
+    "maxSituations": 128,
+    "situationCallsPerMinute": 12,
+    "situationBurst": 3
   }
 }
