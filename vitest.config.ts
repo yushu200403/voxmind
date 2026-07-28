@@ -7,6 +7,7 @@ export default defineConfig({
       "apps/control-plane/test/**/*.test.ts",
       "apps/runtime-host/test/**/*.test.ts",
       "apps/player-runtime/test/**/*.test.ts",
+      "apps/web-ui/test/**/*.test.ts",
       "scripts/*/test/**/*.test.ts",
       "test/**/*.test.ts",
     ],

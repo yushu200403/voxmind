@@ -24,6 +24,7 @@ import {
   type WsClient,
 } from "../api";
 import { useToast } from "./Toast";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { StatBar, StatusBadge } from "./widgets";
 import { PlayerScene3DCard } from "../three/lazy";
 
@@ -142,16 +143,17 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
   );
 
   return (
-    <main className="page">
-      <div className="page-head">
+    <main className="page page-detail">
+      <header className="page-titlebar detail-titlebar">
         <button type="button" className="btn" onClick={onBack}>
           ← {t("common.back")}
         </button>
-        <h1>{player?.name ?? playerId}</h1>
+        <div className="detail-title">
+          <h1>{player?.name ?? playerId}</h1>
+          <span>{playerId}</span>
+        </div>
         {player !== null ? <StatusBadge status={player.status} /> : null}
-      </div>
-
-      <PlayerScene3DCard key={playerId} playerId={playerId} player={player} stats={stats} />
+      </header>
 
       <ControlBar
         status={player?.status}
@@ -161,13 +163,15 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         }}
       />
 
-      <div className="detail-grid">
-        <section className="card state-panel">
-          <h2>{t("detail.stateTitle")}</h2>
+      <div className="detail-workspace">
+        <PlayerScene3DCard key={playerId} playerId={playerId} player={player} />
+
+        <section className="sheet-panel state-panel">
+          <h2 className="panel-heading">{t("detail.stateTitle")}</h2>
           {player === null ? (
-            <p className="muted">{t("common.loading")}</p>
+            <p className="sheet-message">{t("common.loading")}</p>
           ) : (
-            <>
+            <div className="state-content">
               <StatBar label={t("players.health")} value={player.health} max={20} kind="health" />
               <StatBar label={t("players.food")} value={player.food} max={20} kind="food" />
               <dl className="kv">
@@ -196,7 +200,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
                   <dd>{player.currentGoal ?? t("common.none")}</dd>
                 </div>
               </dl>
-            </>
+            </div>
           )}
 
           <CommandBox
@@ -215,10 +219,10 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
           />
         </section>
 
-        <section className="card traces-panel">
-          <h2>{t("detail.tracesTitle")}</h2>
+        <section className="sheet-panel traces-panel">
+          <h2 className="panel-heading">{t("detail.tracesTitle")}</h2>
           {traces.length === 0 ? (
-            <p className="muted">{t("detail.tracesEmpty")}</p>
+            <p className="sheet-message">{t("detail.tracesEmpty")}</p>
           ) : (
             <ol className="trace-list">
               {traces.map((tr) => (
@@ -244,15 +248,17 @@ interface ControlBarProps {
 
 function ControlBar({ status, playerName, onAction }: ControlBarProps) {
   const { t } = useTranslation();
+  const [confirmStop, setConfirmStop] = useState(false);
   // 可用性跟随状态：进程不在跑才能启动；在跑（含瞬态）才能停止/重启；
   // 只有 running 才允许 AI 暂停/恢复与世界断开/重连（Runtime 在线才有人受理）。
   const canStart = status === "stopped" || status === "crashed" || status === "quarantined";
   const canStop = status === "running" || status === "starting" || status === "restarting";
   const isRunning = status === "running";
   return (
-    <section className="card control-bar" aria-label={t("detail.controlsTitle")}>
-      <span className="control-bar-label">{t("detail.controlsTitle")}</span>
-      <div className="control-group">
+    <>
+      <section className="control-bar" aria-label={t("detail.controlsTitle")}>
+        <span className="control-bar-label">{t("detail.controlsTitle")}</span>
+        <div className="control-group">
         <button
           type="button"
           className="btn btn-small"
@@ -268,9 +274,7 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
           className="btn btn-small"
           disabled={!canStop}
           onClick={() => {
-            if (window.confirm(t("players.confirmStop", { name: playerName }))) {
-              onAction(api.stopPlayer, "toast.stopped");
-            }
+            setConfirmStop(true);
           }}
         >
           {t("players.action.stop")}
@@ -285,8 +289,8 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
         >
           {t("players.action.restart")}
         </button>
-      </div>
-      <div className="control-group">
+        </div>
+        <div className="control-group">
         <button
           type="button"
           className="btn btn-small"
@@ -307,8 +311,8 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
         >
           {t("players.action.resume")}
         </button>
-      </div>
-      <div className="control-group">
+        </div>
+        <div className="control-group">
         <button
           type="button"
           className="btn btn-small"
@@ -329,8 +333,23 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
         >
           {t("players.action.worldConnect")}
         </button>
-      </div>
-    </section>
+        </div>
+      </section>
+      <ConfirmDialog
+        open={confirmStop}
+        title={t("players.confirmStopTitle")}
+        message={t("players.confirmStop", { name: playerName })}
+        confirmLabel={t("players.action.stop")}
+        destructive
+        onConfirm={() => {
+          setConfirmStop(false);
+          onAction(api.stopPlayer, "toast.stopped");
+        }}
+        onCancel={() => {
+          setConfirmStop(false);
+        }}
+      />
+    </>
   );
 }
 
@@ -347,12 +366,12 @@ function StatsPanel({ stats }: { stats: PlayerStats | null }) {
   }, [stats]);
 
   return (
-    <section className="card stats-panel">
-      <h2>{t("detail.statsTitle")}</h2>
+    <section className="sheet-panel stats-panel">
+      <h2 className="panel-heading">{t("detail.statsTitle")}</h2>
       {stats === null ? (
-        <p className="muted">{t("detail.stats.empty")}</p>
+        <p className="sheet-message">{t("detail.stats.empty")}</p>
       ) : (
-        <>
+        <div className="stats-content">
           <div className="stats-grid">
             <StatTile
               label={t("detail.stats.deaths")}
@@ -422,7 +441,7 @@ function StatsPanel({ stats }: { stats: PlayerStats | null }) {
               </tbody>
             </table>
           )}
-        </>
+        </div>
       )}
     </section>
   );

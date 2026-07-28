@@ -110,6 +110,23 @@ export interface MineflayerAdapterOpts {
 const PATHFINDER_THINK_TIMEOUT_MS = 2000;
 const PATHFINDER_TICK_TIMEOUT_MS = 40;
 const TARGET_MC_VERSION = "1.21.1";
+const MINEFLAYER_MAX_OXYGEN_LEVEL = 20;
+const MINECRAFT_AIR_TICKS_PER_LEVEL = 15;
+const MINECRAFT_MAX_AIR_TICKS =
+  MINEFLAYER_MAX_OXYGEN_LEVEL * MINECRAFT_AIR_TICKS_PER_LEVEL;
+
+/**
+ * Mineflayer 使用 0–20 个气泡表示氧气，核心契约统一使用 0–300 air ticks。
+ * 协议元数据偶尔会短暂上报超范围值；按满氧限界，避免由异常值造成假溺水反射。
+ */
+export function normalizeMineflayerAir(oxygenLevel: number): number {
+  if (!Number.isFinite(oxygenLevel)) return MINECRAFT_MAX_AIR_TICKS;
+  const boundedLevel = Math.min(
+    MINEFLAYER_MAX_OXYGEN_LEVEL,
+    Math.max(0, oxygenLevel),
+  );
+  return Math.round(boundedLevel * MINECRAFT_AIR_TICKS_PER_LEVEL);
+}
 
 // mineflayer 派生类型（不直接依赖 prismarine-*，避免额外声明依赖）
 type MfBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
@@ -295,7 +312,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       health: b.health,
       food: b.food,
       saturation: b.foodSaturation,
-      air: b.oxygenLevel, // mineflayer 语义为氧气值 [M0-VERIFY 量纲：气泡数还是 tick]
+      air: normalizeMineflayerAir(b.oxygenLevel),
       xpLevel: b.experience.level,
       onGround: ent.onGround,
       inWater: feetBlock?.name === "water",

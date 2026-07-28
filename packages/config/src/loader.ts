@@ -13,7 +13,7 @@ import {
 } from "./contracts";
 
 /** 环境变量别名表：VOXMIND_<别名> → 配置路径。 */
-const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" }> = {
+const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" | "boolean" }> = {
   SERVER_HOST: { path: ["server", "host"], kind: "string" },
   SERVER_PORT: { path: ["server", "port"], kind: "number" },
   SERVER_USERNAME: { path: ["server", "username"], kind: "string" },
@@ -40,6 +40,8 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" }>
   TRIGGER_MAX_SITUATIONS: { path: ["gatekeeper", "maxSituations"], kind: "number" },
   TRIGGER_CALLS_PER_MINUTE: { path: ["gatekeeper", "situationCallsPerMinute"], kind: "number" },
   TRIGGER_BURST: { path: ["gatekeeper", "situationBurst"], kind: "number" },
+  ALLOW_SERVER_COMMANDS: { path: ["cognition", "allowServerCommands"], kind: "boolean" },
+  MEMORY_RECENT_HISTORY_LIMIT: { path: ["memory", "recentHistoryLimit"], kind: "number" },
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -72,7 +74,16 @@ function envOverlay(env: Record<string, string | undefined>): Record<string, unk
   for (const [alias, spec] of Object.entries(ENV_ALIASES)) {
     const raw = env[`VOXMIND_${alias}`];
     if (raw === undefined || raw === "") continue;
-    const value = spec.kind === "number" ? Number(raw) : raw;
+    const value =
+      spec.kind === "number"
+        ? Number(raw)
+        : spec.kind === "boolean"
+          ? raw === "true" || raw === "1"
+            ? true
+            : raw === "false" || raw === "0"
+              ? false
+              : raw
+          : raw;
     if (spec.kind === "number" && !Number.isFinite(value as number)) continue;
     setPath(out, spec.path, value);
   }

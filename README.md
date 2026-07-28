@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-698%20通过-2EA44F" alt="698 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-728%20通过-2EA44F" alt="728 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -28,11 +28,11 @@
 
 ### 首次配置
 
-1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。示例默认使用 VVEAI 的 OpenAI Chat Completions 兼容接口：主 Agent 为 `gemini-3.6-flash`，小 Agent 为 `gemini-3.1-flash-lite`。
+1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。当前示例使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容接口，主 Agent 与子 Agent 均为 `gemini-3.5-flash`。
 2. 复制 [`.env.example`](./.env.example) 为 `.env`，写入配置中 `apiKeyEnv` 对应的密钥。例如：
 
    ```dotenv
-   VOXMIND_KEY_VVEAI=你的模型服务密钥
+   VOXMIND_KEY_IM33=你的模型服务密钥
    ```
 
 3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
@@ -44,6 +44,10 @@
 `VOXMIND_HOSTILE_*` 与 `VOXMIND_TRIGGER_*` 调整，完整变量见 [`.env.example`](./.env.example)；
 单个敌对生物进入 12 格紧急线时会直接执行本地逃离反射，不等待 LLM。距离阈值修改后需重启对应玩家
 Runtime；数量阈值会在下一次威胁事件时重新参与分级，调度 tick、态势时间窗和额度支持配置热更。
+
+Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` 等命令破坏普通生存逻辑；只有明确接受风险时才设置
+`VOXMIND_ALLOW_SERVER_COMMANDS=true`。连续上下文超过 50 条后会压缩旧段，默认完整保留最近 32 条，可用
+`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT` 在 25–50 之间调整。
 
 ### Windows 一键启动
 
@@ -77,7 +81,9 @@ $node = "D:\MainProgram\NodeJS\node.exe"
 ## 你可以做什么
 
 - 通过 Web UI 创建、启停、暂停、恢复、断开或重连独立 AI 玩家。
+- 使用黑白线框、紧凑表格式界面管理玩家，并在亮色、暗色、跟随系统三种主题间切换。
 - 实时查看生命、饥饿、坐标、维度、当前目标、当前技能和连接状态。
+- 在玩家详情查看真实局部态势：坐标与朝向、本页会话轨迹、48 格内最多 32 个附近实体、环境、昼夜阶段和天气。
 - 查看决策摘要与可展开的执行追踪；下发自然语言指令和游戏内聊天。
 - 查看死亡、成就、在线时长、移动距离、物品等累计统计。
 - 在进程重启后恢复目标、检查点和长期记忆。
@@ -90,6 +96,8 @@ $node = "D:\MainProgram\NodeJS\node.exe"
 | 感知 → 模型决策 → 知识接地 → 技能执行的真机闭环 | 从木石阶段稳定发展到铁器阶段 |
 | 多个独立 AI 的控制面与实时 Web 管理 | 下界、末地与末影龙通关能力 |
 | 检查点、重启恢复、结构化日志、成本记录 | Docker、远程部署、备份恢复和正式发行包 |
+
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、728 项自动化测试、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 
@@ -112,14 +120,13 @@ Minecraft 服务器
 
 ## 模型路由建议
 
-当前示例配置使用 VVEAI 的 OpenAI Chat Completions 兼容接口（`https://api.vveai.com/v1`）。已对网关模型清单和真实协议做过最小验证：
+当前示例配置使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容接口。已通过持续真服运行验证文本、工具调用、工具结果多轮与结构化 JSON：
 
 | 路由角色 | 默认模型 | 已验证能力 | 使用建议 |
 |---|---|---|---|
-| 主 Agent、反思 | `gemini-3.6-flash` | 文本、工具调用、工具结果多轮、结构化 JSON | 适合主决策与需要完整工具闭环的角色 |
-| 小 Agent、研究、门卫、记忆提炼、对话 | `gemini-3.1-flash-lite` | 文本、工具调用、结构化 JSON | 适合低成本角色；工具循环必须保留步数上限和无工具最终输出兜底 |
+| 主 Agent、研究、门卫、记忆提炼、反思、对话 | `gemini-3.5-flash` | 文本、工具调用、工具结果多轮、结构化 JSON | 保留工具步数上限、结构校验与无工具最终输出兜底 |
 
-实测中，小模型在“工具结果回灌后仍把工具放在可选列表”时可能再次调用工具而不直接给文本答案。因此不要把它替换到主决策路由；项目现有研究循环（最多 3 步）和主决策循环（可配置上限，达到上限后强制最终输出）应保持启用。
+真服实测中，一轮主决策可能发生多次模型往返；决策追踪会同时记录本轮模型调用次数、累计请求字符数和供应商 Token 用量，便于区分“当前快照大小”与“持续历史及工具循环重发成本”。当前中转响应曾达到 30–50 秒，危险事件仍必须依赖本地反射和分层触发治理，不能等待 LLM。
 
 ## 项目结构
 

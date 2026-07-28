@@ -26,6 +26,19 @@ const CreatePlayerSchema = z.object({
   personaStyle: z.string().optional(),
 });
 
+const UpdatePlayerSchema = z
+  .object({
+    serverHost: z.string().min(1).optional(),
+    serverPort: z.number().int().min(1).max(65535).optional(),
+    owners: z.array(z.string()).optional(),
+    lang: z.string().min(2).optional(),
+    personaStyle: z.string().optional(),
+  })
+  .strict()
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: "at least one player setting is required",
+  });
+
 const TextBodySchema = z.object({ text: z.string().min(1) });
 
 const TracesQuerySchema = z.object({
@@ -119,6 +132,85 @@ export function registerPlayerRoutes(app: FastifyInstance, ctx: RouteCtx): void 
     const row = await byIdOr404(id);
     if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
     return reply.send(await enrich(row));
+  });
+
+  // ── 更新（停止态生效；保留玩家 ID、目录与历史）────────
+  app.patch("/players/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = UpdatePlayerSchema.safeParse(req.body);
+    if (!body.success) return apiError(reply, 400, "bad-request", body.error.message);
+    const row = await byIdOr404(id);
+    if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
+    if (row.status === "running") {
+      return apiError(reply, 409, "player.running", "stop the player before updating settings");
+    }
+
+    const parsedOverrides = safeJsonParse(row.configOverridesJson);
+    const currentOverrides =
+      parsedOverrides !== null &&
+      typeof parsedOverrides === "object" &&
+      !Array.isArray(parsedOverrides)
+        ? (parsedOverrides as Record<string, unknown>)
+        : {};
+    const effective = deepMerge(ctx.config.current(), currentOverrides) as ReturnType<
+      typeof ctx.config.current
+    >;
+    const b = body.data;
+    const connectionChanged = b.serverHost !== undefined || b.serverPort !== undefined;
+    const nextHost = b.serverHost ?? effective.server.host;
+    const nextPort = b.serverPort ?? effective.server.port;
+
+    const overridesPatch: Record<string, unknown> = {};
+    if (connectionChanged) {
+      overridesPatch["server"] = {
+        ...(b.serverHost !== undefined ? { host: b.serverHost } : {}),
+        ...(b.serverPort !== undefined ? { port: b.serverPort } : {}),
+      };
+    }
+    const playerPatch: Record<string, unknown> = {};
+    if (b.owners !== undefined) playerPatch["owners"] = b.owners;
+    if (b.lang !== undefined) playerPatch["lang"] = b.lang;
+    if (b.personaStyle !== undefined) playerPatch["persona"] = { style: b.personaStyle };
+    if (Object.keys(playerPatch).length > 0) overridesPatch["player"] = playerPatch;
+
+    let nextPersonaJson = row.personaJson;
+    if (b.personaStyle !== undefined) {
+      const parsedPersona = safeJsonParse(row.personaJson);
+      const currentPersona =
+        parsedPersona !== null &&
+        typeof parsedPersona === "object" &&
+        !Array.isArray(parsedPersona)
+          ? (parsedPersona as Record<string, unknown>)
+          : {};
+      nextPersonaJson = JSON.stringify({
+        ...currentPersona,
+        name: row.name,
+        style: b.personaStyle,
+      });
+    }
+
+    const nextOverrides = deepMerge(currentOverrides, overridesPatch);
+    await ctx.stores.players.updateSettings(id, {
+      serverRef: `${nextHost}:${nextPort}`,
+      personaJson: nextPersonaJson,
+      lang: b.lang ?? row.lang,
+      configOverridesJson: JSON.stringify(nextOverrides),
+    });
+    await ctx.audit({
+      playerId: id,
+      action: "player.update",
+      detail: {
+        ...(connectionChanged ? { serverRef: `${nextHost}:${nextPort}` } : {}),
+        ...(b.owners !== undefined ? { owners: b.owners } : {}),
+        ...(b.lang !== undefined ? { lang: b.lang } : {}),
+        ...(b.personaStyle !== undefined ? { personaStyle: b.personaStyle } : {}),
+      },
+    });
+    const updated = await byIdOr404(id);
+    if (updated === null) {
+      return apiError(reply, 404, "player.not-found", `player ${id} not found after update`);
+    }
+    return reply.send(await enrich(updated));
   });
 
   // ── 删除（须已停止；?purge=true 连数据目录一起删）────

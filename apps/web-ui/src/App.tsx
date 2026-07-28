@@ -1,5 +1,5 @@
 /**
- * 应用外壳：顶栏 + 简单视图路由（列表/详情，useState 条件渲染）+ 单例 WS 连接。
+ * 应用外壳：固定顶栏 + 内部滚动工作区 + 简单视图路由 + 单例 WS 连接。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { useEffect, useRef, useState } from "react";
@@ -30,24 +30,28 @@ export function App() {
 
   return (
     <ToastProvider>
-      <TopBar wsStatus={wsStatus} />
-      {route.view === "list" ? (
-        <PlayerList
-          ws={ws}
-          onOpenPlayer={(p) => {
-            setRoute({ view: "detail", playerId: p.id, initial: p });
-          }}
-        />
-      ) : (
-        <PlayerDetail
-          ws={ws}
-          playerId={route.playerId}
-          initial={route.initial}
-          onBack={() => {
-            setRoute({ view: "list" });
-          }}
-        />
-      )}
+      <div className="app-shell">
+        <TopBar wsStatus={wsStatus} />
+        <div className="app-workspace">
+          {route.view === "list" ? (
+            <PlayerList
+              ws={ws}
+              onOpenPlayer={(p) => {
+                setRoute({ view: "detail", playerId: p.id, initial: p });
+              }}
+            />
+          ) : (
+            <PlayerDetail
+              ws={ws}
+              playerId={route.playerId}
+              initial={route.initial}
+              onBack={() => {
+                setRoute({ view: "list" });
+              }}
+            />
+          )}
+        </div>
+      </div>
     </ToastProvider>
   );
 }

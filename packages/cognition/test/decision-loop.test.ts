@@ -62,6 +62,8 @@ describe("决策循环：工具循环与决策应用", () => {
     expect(t?.detail.modelUsed).toBe("m-test");
     expect(t?.detail.contextBlocks).toContain("event-digest");
     expect(t?.detail.modelInputChars).toBeGreaterThan(0);
+    expect(t?.detail.modelCalls).toBe(2);
+    expect(t?.detail.modelRequestChars).toBeGreaterThan(t?.detail.modelInputChars ?? 0);
     expect(t?.correlationId).toBeTruthy();
   });
 
@@ -355,6 +357,55 @@ describe("决策循环：唤醒治理", () => {
 });
 
 describe("决策应用：接地闸与动作分发", () => {
+  it("只读工具被错投为技能时安全执行并回灌结果", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: {
+              kind: "skill",
+              skill: { name: "perception.query", args: { what: "inventory" } },
+            },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "检查背包后继续", origin: "ui" });
+    await flush(10);
+
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.traces[0]?.summary.outcome).toBe("read-tool-replayed");
+    const ctx2 = userTextOf(rig.fpMain, 1);
+    expect(ctx2).toContain("只读工具纠偏执行 perception.query");
+    expect(ctx2).toContain('"freeSlots":36');
+  });
+
+  it("已注册技能参数不合法时立即反馈并续跑", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "skill", skill: { name: "craft.item", args: {} } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "制作物品", origin: "ui" });
+    await flush(10);
+
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.traces[0]?.summary.outcome).toBe("skill-validation-failed");
+    expect(userTextOf(rig.fpMain, 1)).toContain("craft.item 参数不合法");
+  });
+
   it("接地否决：craft.item(generator) 不执行，否决反馈入 digest 并立即续跑下一轮", async () => {
     const rig = createRig({
       main: [
@@ -425,6 +476,7 @@ describe("决策应用：接地闸与动作分发", () => {
         },
         { kind: "structured", value: decision() },
       ],
+      cognitionCfg: { allowServerCommands: true },
     });
     rig.cognition.start();
     rig.bus.publish("test", "control.command", { text: "调成白天", origin: "ui" });
@@ -439,6 +491,57 @@ describe("决策应用：接地闸与动作分发", () => {
     rig.bus.publish("test", "perception.chat.message", { username: "OwnerA", text: "好了吗", isOwner: true });
     await flush();
     expect(userTextOf(rig.fpMain, rig.fpMain.calls.length - 1)).toContain("回执");
+  });
+
+  it("server_command 失败会标记失败并立即唤醒自纠", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "server_command", serverCommand: { text: "/tp 0 80 0" } } }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+      serverCommandError: "服务器命令已禁用",
+      cognitionCfg: { allowServerCommands: true },
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续生存", origin: "ui" });
+    await flush();
+    expect(rig.serverCommands).toEqual(["/tp 0 80 0"]);
+    expect(rig.traces[0]?.summary.outcome).toBe("server-command-failed");
+    expect(rig.audits.find((a) => a.action === "server_command")?.detail["error"]).toContain("已禁用");
+    expect(rig.fpMain.calls.length).toBe(2);
+  });
+
+  it("server_command 配置禁用时不触达回调且不应用目标变更", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [
+              {
+                op: "push",
+                node: { id: "unsafe", kind: "task", desc: "通过 /kill 自杀脱困" },
+              },
+            ],
+            nextAction: { kind: "server_command", serverCommand: { text: "/kill" } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续普通生存", origin: "ui" });
+    await flush();
+    expect(rig.serverCommands).toEqual([]);
+    expect(rig.traces[0]?.summary).toMatchObject({
+      outcome: "server-command-disabled",
+      goalChanged: false,
+    });
+    expect(await rig.cognition.goalStack.tree()).toEqual([]);
+    expect(rig.fpMain.calls.length).toBe(2);
   });
 
   it("wait untilEvent：事件到达即唤醒（一次性订阅）", async () => {

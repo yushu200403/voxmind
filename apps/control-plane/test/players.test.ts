@@ -105,6 +105,100 @@ describe("玩家 CRUD", () => {
     expect((missing.json() as { error: { code: string } }).error.code).toBe("player.not-found");
   });
 
+  it("PATCH /players/:id：停止态原子更新设置，保留身份并让下次启动使用新地址", async () => {
+    const row = await createPlayer(env, {
+      name: "Mover",
+      serverHost: "old.example",
+      serverPort: 25565,
+      owners: ["OldOwner"],
+      personaStyle: "谨慎",
+    });
+    await env.stores.players.updateStatus(row.id, "stopped");
+
+    const res = await env.app.inject({
+      method: "PATCH",
+      url: `/api/v1/players/${row.id}`,
+      payload: {
+        serverHost: "new.example",
+        serverPort: 25570,
+        owners: ["Yushu"],
+        lang: "en-US",
+        personaStyle: "沉稳",
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: row.id,
+      name: "Mover",
+      serverRef: "new.example:25570",
+      lang: "en-US",
+      status: "stopped",
+    });
+
+    const stored = await env.stores.players.byId(row.id);
+    expect(stored).toMatchObject({
+      id: row.id,
+      serverRef: "new.example:25570",
+      lang: "en-US",
+    });
+    expect(JSON.parse(stored?.personaJson ?? "{}")).toMatchObject({
+      name: "Mover",
+      style: "沉稳",
+    });
+    expect(JSON.parse(stored?.configOverridesJson ?? "{}")).toMatchObject({
+      server: { host: "new.example", port: 25570, username: "Mover" },
+      player: {
+        owners: ["Yushu"],
+        lang: "en-US",
+        persona: { name: "Mover", style: "沉稳" },
+      },
+    });
+    expect(env.dirs.has(join(TEST_DATA_DIR, "players", row.id))).toBe(true);
+
+    const start = await env.app.inject({
+      method: "POST",
+      url: `/api/v1/players/${row.id}/start`,
+    });
+    expect(start.statusCode).toBe(202);
+    const sent = env.sentToHost.at(-1) as Envelope;
+    const cmd = unwrapOk(parseHostCommand(sent.payload));
+    if (cmd.op !== "host.spawn") throw new Error(`expected host.spawn, got ${cmd.op}`);
+    const config = cmd.config as { server: { host: string; port: number } };
+    expect(config.server).toMatchObject({ host: "new.example", port: 25570 });
+
+    const audits = await env.stores.audit.list({ playerId: row.id, limit: 10 });
+    expect(audits.some((audit) => audit.action === "player.update")).toBe(true);
+  });
+
+  it("PATCH /players/:id：运行态拒绝更新，空请求与未知玩家返回统一错误", async () => {
+    const row = await createPlayer(env);
+    await env.stores.players.updateStatus(row.id, "running");
+    const denied = await env.app.inject({
+      method: "PATCH",
+      url: `/api/v1/players/${row.id}`,
+      payload: { serverHost: "new.example" },
+    });
+    expect(denied.statusCode).toBe(409);
+    expect((denied.json() as { error: { code: string } }).error.code).toBe("player.running");
+    expect((await env.stores.players.byId(row.id))?.serverRef).toBe(row.serverRef);
+
+    const empty = await env.app.inject({
+      method: "PATCH",
+      url: `/api/v1/players/${row.id}`,
+      payload: {},
+    });
+    expect(empty.statusCode).toBe(400);
+    expect((empty.json() as { error: { code: string } }).error.code).toBe("bad-request");
+
+    const missing = await env.app.inject({
+      method: "PATCH",
+      url: "/api/v1/players/nope",
+      payload: { lang: "zh-CN" },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect((missing.json() as { error: { code: string } }).error.code).toBe("player.not-found");
+  });
+
   it("DELETE：running 拒绝 409；stopped 可删；?purge=true 删数据目录", async () => {
     const row = await createPlayer(env);
     await env.stores.players.updateStatus(row.id, "running");

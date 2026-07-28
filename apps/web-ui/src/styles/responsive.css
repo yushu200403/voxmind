@@ -1,0 +1,258 @@
+@media (max-width: 900px) {
+  html,
+  body,
+  #root {
+    height: auto;
+    min-height: 100%;
+    overflow: auto;
+  }
+
+  .app-shell {
+    width: 100%;
+    height: auto;
+    min-height: 100dvh;
+    grid-template-rows: auto auto;
+  }
+
+  .app-workspace,
+  .page {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .topbar {
+    grid-template-columns: 1fr;
+  }
+
+  .brand {
+    min-height: var(--topbar-height);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .topbar-right {
+    min-height: 48px;
+  }
+
+  .connection-indicator {
+    flex: 1;
+    border-left: 0;
+  }
+
+  .summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-cell:nth-child(2) {
+    border-right: 0;
+  }
+
+  .summary-cell:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .data-sheet {
+    overflow: visible;
+  }
+
+  .table-scroll {
+    overflow: visible;
+  }
+
+  .player-table,
+  .player-table tbody,
+  .player-table tr,
+  .player-table td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .player-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .player-table tr {
+    border-bottom: 2px solid var(--line);
+  }
+
+  .player-table td {
+    min-height: 42px;
+    border-width: 0 0 1px;
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .player-table td::before {
+    content: attr(data-label);
+    align-self: stretch;
+    margin: -8px 0 -8px -9px;
+    padding: 9px;
+    border-right: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+
+  .detail-workspace {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .sheet-panel,
+  .scene-panel {
+    min-height: 360px;
+    border-right: 0;
+  }
+
+  .scene-panel {
+    min-height: 520px;
+  }
+
+  .scene-panel.scene3d-fallback {
+    min-height: 0;
+  }
+
+  .scene3d-layout {
+    grid-template-columns: minmax(0, 1fr) 230px;
+  }
+
+  .control-bar {
+    min-height: 48px;
+  }
+
+  .trace-list,
+  .state-content,
+  .stats-content {
+    max-height: 520px;
+  }
+}
+
+@media (max-width: 620px) {
+  .topbar-right {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .connection-indicator {
+    grid-column: 1 / -1;
+    min-height: 42px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .topbar-field {
+    border-left: 0;
+  }
+
+  .topbar-field + .topbar-field {
+    border-left: 1px solid var(--line);
+  }
+
+  .topbar-field > span {
+    display: none;
+  }
+
+  .topbar-field select {
+    width: 100%;
+    min-height: 42px;
+    border-left: 0;
+  }
+
+  .page-titlebar {
+    min-height: 62px;
+  }
+
+  .page-titlebar p {
+    display: none;
+  }
+
+  .page-titlebar > .btn {
+    min-width: 112px;
+  }
+
+  .summary-cell {
+    min-height: 52px;
+  }
+
+  .summary-cell strong {
+    font-size: 20px;
+  }
+
+  .detail-titlebar {
+    flex-wrap: wrap;
+  }
+
+  .detail-titlebar > .btn:first-child {
+    min-width: 88px;
+  }
+
+  .detail-titlebar > .badge {
+    margin-right: 8px;
+  }
+
+  .control-bar-label {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--paper);
+  }
+
+  .scene-panel {
+    min-height: 700px;
+  }
+
+  .scene-panel.scene3d-fallback {
+    min-height: 0;
+  }
+
+  .scene3d-layout {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .scene3d-host {
+    min-height: 360px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .scene-readout {
+    max-height: 270px;
+  }
+
+  .trace-row summary {
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+
+  .trace-row summary > span:nth-child(n + 3) {
+    display: none;
+  }
+
+  .form-row {
+    grid-template-columns: 108px minmax(0, 1fr);
+  }
+
+  .dialog {
+    box-shadow: 6px 6px 0 var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}

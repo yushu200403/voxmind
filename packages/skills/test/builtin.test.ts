@@ -5,7 +5,7 @@
  * nav 移动与失败映射、flee/retreat、collect.drops、注册表全量注册。
  */
 import { describe, expect, it } from "vitest";
-import type { ActFailure } from "@voxmind/core";
+import { ok, type ActFailure } from "@voxmind/core";
 import { BUILTIN_SKILL_NAMES, createSkillRegistry, registerBuiltinSkills } from "@voxmind/skills";
 import { createRig } from "./helpers";
 
@@ -13,7 +13,7 @@ const actionNames = (rig: ReturnType<typeof createRig>): string[] =>
   rig.handle.ctl.actionLog().map((l) => l.action);
 
 describe("registerBuiltinSkills", () => {
-  it("注册全部 12 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
+  it("注册全部 13 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
     const registry = createSkillRegistry();
     registerBuiltinSkills(registry);
     const list = registry.list();
@@ -113,6 +113,40 @@ describe("craft.item（接地闸 + 核验）", () => {
     const craftArgs = rig.handle.ctl.actionLog()[1]?.args as { craftingTable?: unknown };
     expect(craftArgs.craftingTable).toEqual({ x: 3, y: 64, z: 0 });
   });
+
+  it("服务器延迟同步合成结果时在有限窗口内等待背包增量", async () => {
+    const rig = createRig({
+      world: { inventory: [{ name: "oak_log", count: 1 }] },
+      fake: {
+        recipes: [
+          {
+            result: { name: "oak_planks", count: 4 },
+            ingredients: [{ name: "oak_log", count: 1 }],
+          },
+        ],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async craft(itemName, count, opts) {
+          const result = await act.craft(itemName, count, opts);
+          if (!result.ok) return result;
+          const synced = handle.adapter.world.view().inventory()?.items ?? [];
+          handle.ctl.setInventory([]);
+          setTimeout(() => {
+            handle.ctl.setInventory(synced);
+          }, 20);
+          return result;
+        },
+      }),
+    });
+
+    const r = await rig.engine.invoke("craft.item", { item: "oak_planks", count: 4 });
+    expect(r.status).toBe("success");
+    expect(rig.handle.adapter.world.view().inventory()?.items).toContainEqual({
+      name: "oak_planks",
+      count: 4,
+    });
+  });
 });
 
 describe("gather.wood", () => {
@@ -132,8 +166,39 @@ describe("gather.wood", () => {
     expect(inv).toContainEqual({ name: "oak_log", count: 1 });
     expect(inv).toContainEqual({ name: "birch_log", count: 1 });
     expect(actionNames(rig).filter((a) => a === "dig")).toHaveLength(2);
+    const move = rig.handle.ctl.actionLog().find((entry) => entry.action === "moveTo");
+    expect(move?.args).toMatchObject({
+      goal: { kind: "pos", range: 4 },
+    });
     // 有进度上报
     expect(rig.skillEvents.some((e) => e.type === "skill.progress")).toBe(true);
+  });
+
+  it("服务器延迟同步掉落物时在有限窗口内等待背包增量", async () => {
+    const rig = createRig({
+      world: {
+        blocks: [{ name: "oak_log", position: { x: 2, y: 64, z: 0 } }],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async dig(pos, opts) {
+          const result = await act.dig(pos, opts);
+          if (!result.ok) return result;
+          handle.ctl.setInventory([]);
+          setTimeout(() => {
+            handle.ctl.setInventory([{ name: "oak_log", count: 1 }]);
+          }, 20);
+          return ok({});
+        },
+      }),
+    });
+
+    const r = await rig.engine.invoke("gather.wood", { count: 1 });
+    expect(r.status).toBe("success");
+    expect(rig.handle.adapter.world.view().inventory()?.items).toContainEqual({
+      name: "oak_log",
+      count: 1,
+    });
   });
 
   it("附近没有树 → resource-depleted", async () => {
@@ -184,6 +249,10 @@ describe("mine.block", () => {
     if (r.status === "success") expect(r.value).toEqual({ mined: 2 });
     const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
     expect(inv).toContainEqual({ name: "stone", count: 2 });
+    const move = rig.handle.ctl.actionLog().find((entry) => entry.action === "moveTo");
+    expect(move?.args).toMatchObject({
+      goal: { kind: "pos", range: 4 },
+    });
   });
 
   it("目标方块挖完 → resource-depleted", async () => {
@@ -196,6 +265,49 @@ describe("mine.block", () => {
       expect(r.reason.kind).toBe("resource-depleted");
       expect(r.observations).toContain("1/5");
     }
+  });
+});
+
+describe("place.block", () => {
+  it("把背包方块放在附近地面并核验背包与世界状态", async () => {
+    const rig = createRig({
+      world: {
+        self: { position: { x: 0.5, y: 64, z: 0.5 } },
+        inventory: [{ name: "crafting_table", count: 1 }],
+        blocks: [{ name: "stone", position: { x: 2, y: 63, z: 0 } }],
+      },
+    });
+
+    const r = await rig.engine.invoke("place.block", { item: "crafting_table" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") {
+      expect(r.value).toEqual({
+        item: "crafting_table",
+        position: { x: 2, y: 64, z: 0 },
+      });
+    }
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([]);
+    expect(rig.perception.query.nearestBlock({ names: ["crafting_table"] }, 8)).toEqual({
+      name: "crafting_table",
+      position: { x: 2, y: 64, z: 0 },
+    });
+    expect(rig.handle.ctl.actionLog().find((entry) => entry.action === "placeBlock")?.args).toEqual({
+      refPos: { x: 2, y: 63, z: 0 },
+      face: { x: 0, y: 1, z: 0 },
+      itemName: "crafting_table",
+    });
+  });
+
+  it("背包缺少方块时在前置校验阶段失败", async () => {
+    const rig = createRig();
+    const r = await rig.engine.invoke("place.block", { item: "crafting_table" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toContain("crafting_table");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
   });
 });
 

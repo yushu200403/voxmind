@@ -1,6 +1,6 @@
 /**
  * 目标/任务栈（docs/03 · 3.7）：GoalRepo 之上的领域封装。
- *  - apply 顺序执行 goalOps（决策收束后由编排器一次性提交，见 3.5.2）；
+ *  - apply 在内存顺序计算整批 goalOps，再由仓库原子替换（见 3.5.2）；
  *  - push 无 parentId 时挂到当前最深 active 节点；新节点 ord = 全树 maxOrd+1；
  *  - activePath 沿 status==='active' 从根到叶（同层多 active 取 ord 最大=最新压入）；
  *  - reprioritize = 把 ord 提到 maxOrd+1（插队语义，activePath 选择即生效）；
@@ -55,17 +55,18 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
 
   const maxOrdOf = (nodes: GoalNodeRow[]): number => nodes.reduce((m, n) => Math.max(m, n.ord), 0);
 
-  const doPush = async (op: GoalOp, ts: number): Promise<void> => {
-    const nodes = await repo.tree();
+  const pushInto = (nodes: GoalNodeRow[], op: GoalOp, ts: number): GoalNodeRow[] => {
+    const existing = nodes.find((n) => n.id === op.node.id);
     let parentId: string | null;
     if (op.node.parentId !== undefined) {
       parentId = op.node.parentId;
+    } else if (existing !== undefined) {
+      parentId = existing.parentId;
     } else {
       const path = activePathOf(nodes);
       parentId = path[path.length - 1]?.id ?? null;
     }
     if (parentId === op.node.id) parentId = null; // 防自指
-    const existing = nodes.find((n) => n.id === op.node.id);
     const row: GoalNodeRow = {
       id: op.node.id,
       parentId,
@@ -77,23 +78,43 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
       ord: existing?.ord ?? maxOrdOf(nodes) + 1,
       ts,
     };
-    await repo.upsert(row);
+    return existing === undefined ? [...nodes, row] : nodes.map((n) => (n.id === row.id ? row : n));
+  };
+
+  const archiveActiveBelowTerminalAncestors = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const terminal = new Set<GoalStatus>(["completed", "abandoned", "failed"]);
+    return nodes.map((node) => {
+      if (node.status !== "active") return node;
+      const seen = new Set<string>([node.id]);
+      let parentId = node.parentId;
+      while (parentId !== null) {
+        if (seen.has(parentId)) return { ...node, status: "abandoned" };
+        seen.add(parentId);
+        const parent = byId.get(parentId);
+        if (parent === undefined) break;
+        if (terminal.has(parent.status)) return { ...node, status: "abandoned" };
+        parentId = parent.parentId;
+      }
+      return node;
+    });
   };
 
   return {
     tree: () => repo.tree(),
 
     async apply(ops, ts) {
+      let nodes = await repo.tree();
       for (const op of ops) {
         switch (op.op) {
           case "push":
-            await doPush(op, ts);
+            nodes = pushInto(nodes, op, ts);
             break;
           case "update": {
-            const existing = await repo.byId(op.node.id);
-            if (existing === null) {
+            const existing = nodes.find((n) => n.id === op.node.id);
+            if (existing === undefined) {
               // 容错：update 不存在的节点按 push 处理（upsert 合并语义）
-              await doPush(op, ts);
+              nodes = pushInto(nodes, op, ts);
             } else {
               const row: GoalNodeRow = {
                 ...existing,
@@ -103,26 +124,30 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
                 ...(op.node.parentId !== undefined ? { parentId: op.node.parentId } : {}),
                 ts,
               };
-              await repo.upsert(row);
+              if (row.parentId === row.id) row.parentId = null;
+              nodes = nodes.map((n) => (n.id === row.id ? row : n));
             }
             break;
           }
-          case "complete":
-            await repo.updateStatus(op.node.id, "completed");
+          case "complete": {
+            nodes = nodes.map((n) => (n.id === op.node.id ? { ...n, status: "completed" } : n));
             break;
-          case "abandon":
-            await repo.updateStatus(op.node.id, "abandoned");
+          }
+          case "abandon": {
+            nodes = nodes.map((n) => (n.id === op.node.id ? { ...n, status: "abandoned" } : n));
             break;
+          }
           case "reprioritize": {
-            const existing = await repo.byId(op.node.id);
-            if (existing !== null) {
-              const nodes = await repo.tree();
-              await repo.upsert({ ...existing, ord: maxOrdOf(nodes) + 1, ts });
+            const existing = nodes.find((n) => n.id === op.node.id);
+            if (existing !== undefined) {
+              const row = { ...existing, ord: maxOrdOf(nodes) + 1, ts };
+              nodes = nodes.map((n) => (n.id === row.id ? row : n));
             }
             break;
           }
         }
       }
+      await repo.replaceAll(archiveActiveBelowTerminalAncestors(nodes));
     },
 
     async activePath() {

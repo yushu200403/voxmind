@@ -1,22 +1,25 @@
 /**
- * Web UI 入口（Wave E 实现）：React SPA。
- * M1 视图：玩家列表卡片（状态/目标/健康/成本）、创建玩家表单、启停控制、
- * 玩家详情（实时状态 WS）、决策追踪列表（摘要+折叠详情，200 条）、指令下发、i18n 切换（zh-CN/en）。
+ * Web UI 入口：React SPA。
+ * 视图包含玩家表格、创建与运行控制、玩家局部态势、实时状态、
+ * 决策追踪、累计统计和指令下发，并支持中英文与亮暗主题。
  * 只访问 /api/v1 与 WS，不 import 后端模块（docs/11.1）。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./i18n";
-import "./styles.css";
+import "./styles/index.css";
 import { App } from "./App";
+import { ThemeProvider } from "./theme";
 
 const rootEl = document.getElementById("root");
 if (rootEl === null) {
-  throw new Error("missing #root element");
+  throw new Error("未找到 #root 根节点");
 }
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <ThemeProvider>
+      <App />
+    </ThemeProvider>
   </StrictMode>,
 );

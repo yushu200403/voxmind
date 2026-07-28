@@ -17,12 +17,14 @@
  */
 import type {
   Clock,
+  EntityObs,
   IdGenerator,
   IEventBus,
   ILogger,
   ItemReq,
   Rng,
   Sleeper,
+  WorldStateBatch,
 } from "@voxmind/core";
 import { createEventBus, realSleeper, withRetryResult } from "@voxmind/core";
 import type { AppConfig, IConfigStore } from "@voxmind/config";
@@ -37,7 +39,13 @@ import type { McAdapter, McServerConfig } from "@voxmind/mc-adapter";
 import { createLongTermMemory, createWorkingMemory } from "@voxmind/memory";
 import { createPerception, type LandmarkRef } from "@voxmind/perception";
 import type { GoalNodeRow, PlayerStores } from "@voxmind/persistence";
-import type { Envelope, EnvelopeKind, StateSummary, Telemetry } from "@voxmind/protocol";
+import type {
+  Envelope,
+  EnvelopeKind,
+  StateSummary,
+  Telemetry,
+  WorldView,
+} from "@voxmind/protocol";
 import { makeEnvelope, parseControlCommand, parseEnvelope, PROTOCOL_VERSION } from "@voxmind/protocol";
 import { CHECKPOINT_SCHEMA_VERSION, createCheckpointStore, type Checkpoint } from "@voxmind/reliability";
 import {
@@ -55,6 +63,17 @@ const STATS_INTERVAL_MS = 30_000;
 const CONNECT_MAX_ATTEMPTS = 3;
 const CONNECT_MAX_BACKOFF_MS = 8000;
 const APP_VERSION = "0.1.0";
+const WORLD_VIEW_ENTITY_LIMIT = 32;
+const PENDING_OWNER_COMMAND_LIMIT = 32;
+
+const ENTITY_CATEGORY_ORDER: Readonly<Record<EntityObs["category"], number>> = {
+  hostile: 0,
+  player: 1,
+  neutral: 2,
+  passive: 3,
+  other: 4,
+  unknown: 5,
+};
 
 // ── 注入契约 ──────────────────────────────────────────
 
@@ -169,6 +188,64 @@ function isLandmarkRef(v: unknown): v is LandmarkRef {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+function buildWorldView(batch: WorldStateBatch): WorldView {
+  const self = batch.self;
+  const env = batch.env;
+  const entities = batch.entities;
+  return {
+    observedAt: batch.ts,
+    worldVersion: batch.seq,
+    ...(self !== undefined
+      ? {
+          self: {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            velocity: { ...self.velocity },
+            air: self.air,
+            onGround: self.onGround,
+            inWater: self.inWater,
+            inLava: self.inLava,
+            gameMode: self.gameMode,
+          },
+        }
+      : {}),
+    ...(env !== undefined
+      ? {
+          env: {
+            timeOfDay: env.timeOfDay,
+            phase: env.phase,
+            weather: env.weather,
+            dimension: env.dimension,
+            ...(env.biome !== undefined ? { biome: env.biome } : {}),
+            ...(env.lightLevel !== undefined ? { lightLevel: env.lightLevel } : {}),
+          },
+        }
+      : {}),
+    ...(entities !== undefined
+      ? {
+          nearbyEntities: [...entities]
+            .sort(
+              (a, b) =>
+                ENTITY_CATEGORY_ORDER[a.category] - ENTITY_CATEGORY_ORDER[b.category] ||
+                a.distance - b.distance ||
+                a.id - b.id,
+            )
+            .slice(0, WORLD_VIEW_ENTITY_LIMIT)
+            .map((entity) => ({
+              id: entity.id,
+              kind: entity.kind,
+              category: entity.category,
+              position: { ...entity.position },
+              distance: entity.distance,
+              ...(entity.health !== undefined ? { health: entity.health } : {}),
+              ...(entity.username !== undefined ? { username: entity.username } : {}),
+              ...(entity.aimingAtMe !== undefined ? { aimingAtMe: entity.aimingAtMe } : {}),
+            })),
+        }
+      : {}),
+  };
+}
+
 // ── 装配 ──────────────────────────────────────────────
 
 export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandle {
@@ -185,6 +262,37 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   let deliberateOffline = false;
   /** lifecycle pause 挂起标记（在线挂机）。 */
   let paused = false;
+  /** 正在等待 cognition.stop() 完成；用于串行化快速 pause→resume。 */
+  let pausePromise: Promise<void> | null = null;
+  /** 最近一次完整采集时刻对应的真实局部态势；离线或连接代际变化时立即失效。 */
+  let latestWorldView: WorldView | null = null;
+  let worldViewCaptureUnsubs: Array<() => void> = [];
+
+  const clearWorldView = (): void => {
+    latestWorldView = null;
+  };
+  const startWorldViewCapture = (): void => {
+    if (worldViewCaptureUnsubs.length > 0) return;
+    worldViewCaptureUnsubs = [
+      adapter.world.onState((batch) => {
+        if (deliberateOffline || shuttingDown) return;
+        latestWorldView = buildWorldView(batch);
+      }),
+      adapter.lifecycle.onConnected(clearWorldView),
+      adapter.lifecycle.onKicked(clearWorldView),
+      adapter.lifecycle.onEnd(clearWorldView),
+    ];
+  };
+  const stopWorldViewCapture = (): void => {
+    for (const unsub of worldViewCaptureUnsubs.splice(0)) {
+      try {
+        unsub();
+      } catch (e) {
+        logger.warn("world-view.unsubscribe-failed", { error: errText(e) });
+      }
+    }
+    clearWorldView();
+  };
 
   // ── 出站信封 ──
   const sendEnvelope = (kind: EnvelopeKind, payload: unknown, correlationId?: string): void => {
@@ -312,6 +420,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     logger,
     kv: stores.kv,
     persistenceKey: `working-memory.v1:${playerId}`,
+    recentHistoryLimit: cfg().memory.recentHistoryLimit,
   });
   const checkpointStore = createCheckpointStore({ repo: stores.checkpoints, clock, idGen, logger });
 
@@ -355,6 +464,9 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       if (!r.ok) throw new Error(`say failed: ${r.error.reason.kind}`);
     },
     serverCommand: async (text) => {
+      if (!cfg().cognition.allowServerCommands) {
+        throw new Error("服务器命令已由 cognition.allowServerCommands 配置禁用");
+      }
       const r = await adapter.chat.command(text);
       if (!r.ok) {
         throw new Error(
@@ -373,13 +485,65 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     skillCtxBase: ctxBase,
   });
   let cognitionActive = false;
+  const pendingOwnerCommands: Array<{ text: string; correlationId?: string }> = [];
+
+  const publishOwnerCommand = (command: { text: string; correlationId?: string }): void => {
+    bus.publish(
+      "player-runtime",
+      "control.command",
+      { text: command.text, origin: "ui" },
+      command.correlationId === undefined ? {} : { correlationId: command.correlationId },
+    );
+  };
+
+  const flushPendingOwnerCommands = (): void => {
+    if (!cognitionActive || pendingOwnerCommands.length === 0) return;
+    const pending = pendingOwnerCommands.splice(0);
+    for (const command of pending) {
+      publishOwnerCommand(command);
+    }
+    logger.info("runtime.owner-commands.replayed", { count: pending.length });
+  };
+
+  const activateCognition = (): void => {
+    if (!cognitionActive) {
+      cognition.start();
+      cognitionActive = true;
+    }
+    flushPendingOwnerCommands();
+  };
+
+  const acceptOwnerCommand = (text: string, correlationId: string | undefined): void => {
+    if (shuttingDown) {
+      logger.warn("runtime.owner-command.ignored", { reason: "shutting-down" });
+      return;
+    }
+    if (paused || pausePromise !== null || deliberateOffline || !cognitionActive) {
+      if (pendingOwnerCommands.length >= PENDING_OWNER_COMMAND_LIMIT) {
+        pendingOwnerCommands.shift();
+        logger.warn("runtime.owner-command.queue-overflow", {
+          limit: PENDING_OWNER_COMMAND_LIMIT,
+        });
+      }
+      pendingOwnerCommands.push({
+        text,
+        ...(correlationId === undefined ? {} : { correlationId }),
+      });
+      logger.info("runtime.owner-command.queued", { count: pendingOwnerCommands.length });
+      return;
+    }
+    publishOwnerCommand({
+      text,
+      ...(correlationId === undefined ? {} : { correlationId }),
+    });
+  };
+
   bus.subscribe("perception.connection.restored", () => {
     if (!started || paused || deliberateOffline || shuttingDown) return;
     if (cognitionActive) {
       cognition.wake({ kind: "recovery", note: "世界连接已恢复" });
     } else {
-      cognition.start();
-      cognitionActive = true;
+      activateCognition();
     }
   });
 
@@ -406,6 +570,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       const path = await cognition.goalStack.activePath();
       const leaf = path[path.length - 1];
       const running = skillEngine.current();
+      const worldView =
+        adapter.lifecycle.status() === "connected" ? latestWorldView : null;
       sendTelemetry({
         op: "state",
         snapshot: {
@@ -421,6 +587,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
             : {}),
           ...(leaf !== undefined ? { currentGoal: leaf.desc } : {}),
           ...(running !== null ? { currentSkill: running.name } : {}),
+          ...(worldView !== null ? { worldView } : {}),
         },
       });
     } catch (e) {
@@ -550,7 +717,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         else void handleWorldConnect();
         return;
       case "command":
-        bus.publish("player-runtime", "control.command", { text: c.nl, origin: "ui" }, pubOpts);
+        acceptOwnerCommand(c.nl, env.correlationId);
         return;
       case "chat":
         bus.publish("player-runtime", "control.chat", { text: c.text }, pubOpts);
@@ -688,6 +855,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       return;
     }
     deliberateOffline = true;
+    clearWorldView();
     logger.info("runtime.world.disconnect", {});
     try {
       await cognition.stop(); // 挂起思考（等在途决策落定）
@@ -713,13 +881,11 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       return;
     }
     deliberateOffline = false;
+    clearWorldView();
     await connectWithRetry(); // 既有退避重试；失败已报 connect-failed 遥测
     if (adapter.lifecycle.status() === "connected") {
       paused = false;
-      if (!cognitionActive) {
-        cognition.start();
-        cognitionActive = true;
-      }
+      activateCognition();
       cognition.wake({ kind: "recovery", note: "重新连接世界" });
       sendTelemetry({
         op: "event",
@@ -729,23 +895,39 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   }
 
   async function handlePause(): Promise<void> {
-    if (paused) {
-      logger.info("runtime.pause.ignored", { reason: "already-paused" });
+    if (paused || pausePromise !== null) {
+      logger.info("runtime.pause.ignored", { reason: "pause-in-progress" });
       return;
     }
     paused = true;
+    const currentPause = (async (): Promise<void> => {
+      try {
+        await cognition.stop(); // 保持在线挂机，仅停思考
+      } catch (e) {
+        logger.warn("pause.cognition-stop-failed", { error: errText(e) });
+      } finally {
+        cognitionActive = false;
+      }
+      if (!paused && !deliberateOffline && !shuttingDown) {
+        activateCognition();
+        cognition.wake({ kind: "recovery", note: "恢复运行" });
+        logger.info("runtime.resumed", { deferredBy: "pause-in-progress" });
+      } else {
+        logger.info("runtime.paused", {});
+      }
+    })();
+    pausePromise = currentPause;
     try {
-      await cognition.stop(); // 保持在线挂机，仅停思考
-    } catch (e) {
-      logger.warn("pause.cognition-stop-failed", { error: errText(e) });
+      await currentPause;
     } finally {
-      cognitionActive = false;
+      if (pausePromise === currentPause) {
+        pausePromise = null;
+      }
     }
-    logger.info("runtime.paused", {});
   }
 
   function handleResume(): void {
-    if (!paused) {
+    if (!paused && pausePromise === null) {
       logger.info("runtime.resume.ignored", { reason: "not-paused" });
       return;
     }
@@ -754,8 +936,11 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       logger.info("runtime.resume.deferred", { reason: "world-offline" }); // 重连时统一恢复
       return;
     }
-    cognition.start();
-    cognitionActive = true;
+    if (pausePromise !== null) {
+      logger.info("runtime.resume.deferred", { reason: "pause-in-progress" });
+      return;
+    }
+    activateCognition();
     cognition.wake({ kind: "recovery", note: "恢复运行" });
     logger.info("runtime.resumed", {});
   }
@@ -787,6 +972,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       }
       statsTracker.stop();
       perception.stop();
+      stopWorldViewCapture();
       // 遥测最后一拍：告知控制面本进程按序收尾完成
       sendTelemetry({
         op: "heartbeat",
@@ -811,13 +997,13 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         appVersion: APP_VERSION,
         playerId,
       });
+      startWorldViewCapture();
       perception.start();
       await statsTracker.start(); // kv 载入续算（since 保留首次）+ 订阅计数事件
       await restoreAndWake();
       await connectWithRetry();
       if (adapter.lifecycle.status() === "connected") {
-        cognition.start();
-        cognitionActive = true;
+        activateCognition();
       } else {
         logger.info("runtime.cognition.deferred", {
           reason: "world-not-connected",

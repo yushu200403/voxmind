@@ -1,10 +1,11 @@
 /**
- * 顶栏：项目名 + WS 活性状态点 + 语言切换（zh-CN/en 即时切换）。
+ * 顶栏：项目名、WS 活性状态、主题与语言切换。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { useTranslation } from "react-i18next";
 import type { WsStatus } from "../api";
 import { SUPPORTED_LOCALES } from "../i18n";
+import { useTheme, type ThemePreference } from "../theme";
 
 const LOCALE_LABELS: Record<string, string> = {
   "zh-CN": "简体中文",
@@ -19,14 +20,35 @@ const STATUS_KEY: Record<WsStatus, string> = {
 
 export function TopBar({ wsStatus }: { wsStatus: WsStatus }) {
   const { t, i18n } = useTranslation();
+  const { preference, setPreference } = useTheme();
   return (
     <header className="topbar">
-      <div className="brand">VoxMind</div>
+      <div className="brand" aria-label="VoxMind">
+        <span className="brand-mark" aria-hidden="true">
+          VM
+        </span>
+        <span>VoxMind</span>
+      </div>
       <div className="topbar-right">
-        <span className={`ws-dot ws-${wsStatus}`} aria-hidden="true" />
-        <span className="ws-label">{t(STATUS_KEY[wsStatus])}</span>
-        <label className="lang-switch">
-          <span className="sr-only">{t("app.language")}</span>
+        <div className={`connection-indicator connection-${wsStatus}`}>
+          <span className="connection-mark" aria-hidden="true" />
+          <span>{t(STATUS_KEY[wsStatus])}</span>
+        </div>
+        <label className="topbar-field">
+          <span>{t("app.theme")}</span>
+          <select
+            value={preference}
+            onChange={(event) => {
+              setPreference(event.target.value as ThemePreference);
+            }}
+          >
+            <option value="system">{t("app.theme.system")}</option>
+            <option value="light">{t("app.theme.light")}</option>
+            <option value="dark">{t("app.theme.dark")}</option>
+          </select>
+        </label>
+        <label className="topbar-field">
+          <span>{t("app.language")}</span>
           <select
             value={i18n.language}
             onChange={(e) => {

@@ -2,7 +2,7 @@
  * 创建玩家表单弹层：名称/服务器地址/端口/owners（逗号分隔）/语言。
  * @doc docs/11-web-ui-api.md#112-后端-apirest
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { useToast } from "./Toast";
@@ -14,6 +14,7 @@ interface Props {
 
 export function CreatePlayerModal({ onClose, onCreated }: Props) {
   const { t } = useTranslation();
+  const titleId = useId();
   const toast = useToast();
   const [name, setName] = useState("");
   const [host, setHost] = useState("127.0.0.1");
@@ -21,6 +22,16 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
   const [owners, setOwners] = useState("");
   const [locale, setLocale] = useState<"zh-CN" | "en">("zh-CN");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose, submitting]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -63,13 +74,30 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
   return (
     <div
       className="modal-overlay"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !submitting) onClose();
       }}
     >
-      <form className="modal" onSubmit={submit}>
-        <h2>{t("create.title")}</h2>
-        <label>
+      <form
+        className="dialog create-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onSubmit={submit}
+      >
+        <header className="dialog-titlebar">
+          <h2 id={titleId}>{t("create.title")}</h2>
+          <button
+            type="button"
+            className="icon-button"
+            disabled={submitting}
+            onClick={onClose}
+            aria-label={t("common.close")}
+          >
+            ×
+          </button>
+        </header>
+        <label className="form-row">
           {t("create.name")}
           <input
             value={name}
@@ -79,7 +107,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
             autoFocus
           />
         </label>
-        <label>
+        <label className="form-row">
           {t("create.host")}
           <input
             value={host}
@@ -88,7 +116,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
             }}
           />
         </label>
-        <label>
+        <label className="form-row">
           {t("create.port")}
           <input
             value={port}
@@ -98,7 +126,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
             }}
           />
         </label>
-        <label>
+        <label className="form-row">
           {t("create.owners")}
           <input
             value={owners}
@@ -108,7 +136,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
             }}
           />
         </label>
-        <label>
+        <label className="form-row">
           {t("create.locale")}
           <select
             value={locale}
@@ -120,7 +148,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
             <option value="en">English</option>
           </select>
         </label>
-        <div className="modal-actions">
+        <div className="dialog-actions">
           <button type="button" className="btn" onClick={onClose}>
             {t("common.cancel")}
           </button>

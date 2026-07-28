@@ -17,7 +17,7 @@ import type { IKnowledgeBase } from "@voxmind/knowledge";
 import type { IWorkingMemory } from "@voxmind/memory";
 import type { IModelRouter, Msg, ToolDef } from "@voxmind/model-gateway";
 import type { ISnapshotProjector } from "@voxmind/perception";
-import type { ISkillEngine } from "@voxmind/skills";
+import type { ISkillEngine, ISkillRegistry } from "@voxmind/skills";
 import {
   DecisionOutputSchema,
   type DecisionOutput,
@@ -37,7 +37,7 @@ const SNAPSHOT_TOKEN_BUDGET = 2000;
 const MEMORY_RECALL_K = 5;
 const MEMORY_KEYWORDS_MAX = 5;
 const FAIL_STREAK_STUCK = 3;
-const GROUNDED_PREFIXES = ["craft.", "mine.", "build."] as const;
+const GROUNDED_PREFIXES = ["craft.", "mine.", "place.", "build."] as const;
 
 export interface MainBrainDeps {
   bus: IEventBus;
@@ -45,6 +45,7 @@ export interface MainBrainDeps {
   goalStack: IGoalStack;
   toolRegistry: IToolRegistry;
   skillEngine: ISkillEngine;
+  skillRegistry: ISkillRegistry;
   projector: ISnapshotProjector;
   workingMemory: IWorkingMemory;
   knowledge: IKnowledgeBase;
@@ -271,9 +272,12 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     let outcomeNote: string | undefined;
     let wasPreempted = false;
     let wasInvalidated = false;
+    let wasActionRejected = false;
 
     try {
-      await deps.workingMemory.compact();
+      void deps.workingMemory.compact().catch((e: unknown) => {
+        logger.warn("working-memory.compact-schedule-failed", { error: errMsg(e) });
+      });
       const eventDigestText =
         drained.length > 0
           ? drained
@@ -317,6 +321,11 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       let parseRetried = false;
       for (;;) {
         const useTools = !forcedFinal;
+        collector.addRequest(
+          assembled.systemText.length +
+            JSON.stringify(messages).length +
+            (useTools ? JSON.stringify(tools).length : 0),
+        );
         const r = await deps.router.chat("main-brain", {
           system: assembled.systemText,
           messages,
@@ -433,15 +442,38 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             count: 1,
           });
         } else {
-          if (decision.goalOps.length > 0) await deps.goalStack.apply(decision.goalOps, deps.clock.now());
-          const path2 = await deps.goalStack.activePath();
-          deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
-          outcomeNote = await dispatchAction(decision, correlationId);
-          await handleSay(decision, correlationId, cfg);
+          const serverCommandDisabled =
+            decision.nextAction.kind === "server_command" && !cfg.cognition.allowServerCommands;
+          if (serverCommandDisabled && decision.nextAction.kind === "server_command") {
+            wasActionRejected = true;
+            outcomeNote = "server-command-disabled";
+            const text = decision.nextAction.serverCommand.text;
+            const summary = `服务器命令 ${text} 已由 cognition.allowServerCommands 配置禁用；本轮目标变更未应用，请改用普通生存技能。`;
+            deps.audit("server_command", { text, error: "disabled-by-config", correlationId });
+            digest.add({
+              eventType: "server.command.disabled",
+              summary,
+              importance: 0.95,
+              ts: deps.clock.now(),
+              count: 1,
+            });
+            wake({ kind: "recovery", note: "server-command-disabled" });
+          } else {
+            if (decision.goalOps.length > 0) await deps.goalStack.apply(decision.goalOps, deps.clock.now());
+            const path2 = await deps.goalStack.activePath();
+            deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
+            outcomeNote = await dispatchAction(decision, correlationId);
+            await handleSay(decision, correlationId, cfg);
+          }
           deps.workingMemory.appendExecution(
             `主Agent动作 ${decision.nextAction.kind} 执行阶段：${outcomeNote}`,
             deps.clock.now(),
-            { critical: outcomeNote.includes("failed") || outcomeNote.includes("vetoed") },
+            {
+              critical:
+                outcomeNote.includes("failed") ||
+                outcomeNote.includes("vetoed") ||
+                outcomeNote.includes("disabled"),
+            },
           );
         }
         deps.workingMemory.appendAction(
@@ -463,12 +495,19 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       summary: {
         reasoningDigest: decision?.reasoningDigest ?? "",
         nextAction: decision?.nextAction.kind ?? "none",
-        goalChanged: decision !== null && decision.goalOps.length > 0 && !wasPreempted && !wasInvalidated,
+        goalChanged:
+          decision !== null &&
+          decision.goalOps.length > 0 &&
+          !wasPreempted &&
+          !wasInvalidated &&
+          !wasActionRejected,
         ...(outcomeNote !== undefined ? { outcome: outcomeNote } : {}),
       },
       detail: {
         contextBlocks,
         modelInputChars,
+        modelCalls: collector.modelCalls,
+        modelRequestChars: collector.modelRequestChars,
         toolCalls: collector.toolCalls,
         decision,
         ...(errorText !== undefined ? { error: errorText } : {}),
@@ -498,9 +537,67 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     switch (action.kind) {
       case "skill": {
         const { name, args } = action.skill;
+        const rejectInvalidSkill = (summary: string): string => {
+          digest.add({
+            eventType: "skill.validation.failed",
+            summary,
+            importance: 0.9,
+            ts: deps.clock.now(),
+            count: 1,
+          });
+          logger.warn("skill.validation-failed", { skill: name, summary });
+          wake({ kind: "recovery", note: "skill-validation-failed" });
+          return "skill-validation-failed";
+        };
+        const registered = deps.skillRegistry.get(name);
+        if (registered === null) {
+          const readTool = deps.toolRegistry.forAgent("main-brain").find((tool) => tool.name === name);
+          if (readTool !== undefined) {
+            try {
+              const observation = await deps.toolRegistry.invoke("main-brain", name, args, { correlationId });
+              const summary = `只读工具纠偏执行 ${name}：${preview(observation, 300)}`;
+              deps.workingMemory.appendExecution(summary, deps.clock.now());
+              digest.add({
+                eventType: "tool.replayed",
+                summary,
+                importance: 0.8,
+                ts: deps.clock.now(),
+                count: 1,
+              });
+              wake({ kind: "recovery", note: "read-tool-replayed" });
+              return "read-tool-replayed";
+            } catch (e) {
+              const summary = `只读工具纠偏失败 ${name}：${preview(errMsg(e), 180)}`;
+              deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+              digest.add({
+                eventType: "tool.replay.failed",
+                summary,
+                importance: 0.9,
+                ts: deps.clock.now(),
+                count: 1,
+              });
+              wake({ kind: "recovery", note: "read-tool-replay-failed" });
+              return "read-tool-replay-failed";
+            }
+          }
+          return rejectInvalidSkill(
+            `技能提交失败：${name} 未注册。请先通过 skills.describe 查询可执行技能；只读工具只能在工具调用阶段使用，不能作为 nextAction.skill。`,
+          );
+        }
+        const parsedArgs = registered.argsSchema.safeParse(args);
+        if (!parsedArgs.success) {
+          const detail = parsedArgs.error.issues
+            .map((issue) => {
+              const path = issue.path.map((part) => String(part)).join(".") || "(root)";
+              return `${path}: ${issue.message}`;
+            })
+            .join("; ");
+          return rejectInvalidSkill(`技能提交失败：${name} 参数不合法（${detail}）`);
+        }
+        const normalizedArgs = parsedArgs.data as Record<string, unknown>;
         // 接地闸（3.14 / 07.6）：craft./mine./build. 类技能先过 guard
         if (GROUNDED_PREFIXES.some((p) => name.startsWith(p))) {
-          const target = firstStringValue(args);
+          const target = firstStringValue(normalizedArgs);
           if (target !== undefined) {
             const verdict = deps.knowledge.guard.check(target);
             if (!verdict.allowed) {
@@ -528,7 +625,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         }
         if (running !== null) await deps.skillEngine.abortCurrent("cancelled");
         // 引擎外提交制：不 await 完成——skill.completed/failed 事件驱动下一轮
-        deps.skillEngine.invoke(name, args, { correlationId }).catch((e: unknown) => {
+        deps.skillEngine.invoke(name, normalizedArgs, { correlationId }).catch((e: unknown) => {
           logger.error("skill.invoke-error", { skill: name, error: errMsg(e) });
         });
         return "skill-submitted";
@@ -545,6 +642,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             ts: deps.clock.now(),
             count: 1,
           });
+          return "server-command-sent";
         } catch (e) {
           const msg = errMsg(e);
           deps.audit("server_command", { text, error: msg, correlationId });
@@ -555,8 +653,9 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             ts: deps.clock.now(),
             count: 1,
           });
+          wake({ kind: "recovery", note: "server-command-failed" });
+          return "server-command-failed";
         }
-        return "server-command-sent";
       }
       case "delegate": {
         const res = await runResearchDelegation(

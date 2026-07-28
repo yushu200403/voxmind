@@ -432,13 +432,18 @@ function fullInput(over?: Partial<AssembleInput>): AssembleInput {
   };
 }
 
-function setupWm(opts?: { estimator?: (t: string) => number; actionLogWindow?: number }) {
+function setupWm(opts?: {
+  estimator?: (t: string) => number;
+  actionLogWindow?: number;
+  recentHistoryLimit?: number;
+}) {
   const base = setupLtm();
   const wm = createWorkingMemory({
     clock: base.clock,
     memory: base.ltm,
     ...(opts?.estimator !== undefined ? { estimator: opts.estimator } : {}),
     ...(opts?.actionLogWindow !== undefined ? { actionLogWindow: opts.actionLogWindow } : {}),
+    ...(opts?.recentHistoryLimit !== undefined ? { recentHistoryLimit: opts.recentHistoryLimit } : {}),
   });
   return { ...base, wm };
 }
@@ -574,7 +579,7 @@ describe("WorkingMemory: 动作日志窗口", () => {
 });
 
 describe("WorkingMemory: 持续会话与多粒度压缩", () => {
-  it("最近 40 条保真，超过 50 条压缩旧记录并保留失败记录", async () => {
+  it("默认最近 32 条保真，超过 50 条压缩旧记录并保留失败记录", async () => {
     const stores = createInMemoryPlayerStores();
     const clock = new ManualClock(1_000_000);
     const base = setupLtm();
@@ -595,8 +600,8 @@ describe("WorkingMemory: 持续会话与多粒度压缩", () => {
 
     const result = await wm.compact();
     expect(result.compacted).toBe(true);
-    expect(result.retainedCount).toBe(40);
-    expect(wm.conversationMessages()).toHaveLength(41); // 摘要 user + 40 条近期消息
+    expect(result.retainedCount).toBe(32);
+    expect(wm.conversationMessages()).toHaveLength(33); // 摘要 user + 32 条近期消息
     expect(wm.conversationText()).toContain("技能 mine.block 失败");
     await wm.flush();
 
@@ -608,7 +613,15 @@ describe("WorkingMemory: 持续会话与多粒度压缩", () => {
     });
     await restored.compact();
     expect(restored.conversationText()).toContain("技能 mine.block 失败");
-    expect(restored.conversationMessages().length).toBe(41);
+    expect(restored.conversationMessages().length).toBe(33);
+  });
+
+  it("保真窗口可在 25–50 条内配置", async () => {
+    const { wm, clock } = setupWm({ recentHistoryLimit: 28 });
+    for (let i = 0; i < 51; i++) wm.appendEvent(`事件 ${i}`, clock.now() + i);
+    const result = await wm.compact();
+    expect(result.retainedCount).toBe(28);
+    expect(wm.conversationMessages()).toHaveLength(29);
   });
 
   it("工具在途事件带当前工具详情", () => {
@@ -621,7 +634,7 @@ describe("WorkingMemory: 持续会话与多粒度压缩", () => {
   });
 
   it("压缩切点不拆分 assistant 工具调用与工具结果", async () => {
-    const { wm, clock } = setupWm();
+    const { wm, clock } = setupWm({ recentHistoryLimit: 40 });
     for (let i = 0; i < 10; i++) wm.appendEvent(`前序事件 ${i}`, clock.now() + i);
     wm.appendMessage(
       {

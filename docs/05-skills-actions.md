@@ -131,6 +131,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `craft.toolchain(target)` `[高阶]`：从现有资源推导「补齐工具链到目标装备」的步骤序列（确定性规划）。
 
 ### 建造与营地
+- `place.block(item)` `[核心]`：把背包方块放在玩家附近地面；尝试多个支撑面，并核验背包消耗与世界方块出现。当前用于放置工作台等基础交互方块。
 - `build.wall/pillar/platform/roof` `[帮手]`：结构化建造原语。
 - `build.blueprint(bp)` `[高阶]`：按蓝图（相对坐标+方块表）建造，带材料核算与放置顺序规划。
 - `base.establish` `[高阶]`：选址 + 放置床/箱子/工作台/熔炉，登记为地标（04/06）。
@@ -156,7 +157,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `assist.follow(player)` / `assist.comeHere` / `assist.deliver(items, player)`。
 - 玩家自然语言任务由主决策转化为目标栈，不伪装成一个“万能技能”。
 - `chat.say`：面向玩家发声（由 Chat Agent 生成内容，见 03/14）。
-- `server.command`：把以 `/` 开头的命令发到服务器。VoxMind 不添加命令白名单；能否执行由账户权限和服务器决定。结果必须根据服务器反馈或世界状态核验，完整写入决策追踪与审计。
+- `server.command`：受认知层总闸门保护的特殊动作，默认关闭；关闭时不触达 Adapter，相关目标变更也不落库。显式开启后可把以 `/` 开头的命令发到服务器，VoxMind 不添加逐命令白名单；能否执行由账户权限和服务器决定，结果必须根据服务器反馈或世界状态核验并完整审计。
 
 ---
 
@@ -201,6 +202,8 @@ type FailureReason =
 技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
 
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。
+- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；掉落物与合成结果允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因背包更新稍晚而误报失败。
+- `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
 

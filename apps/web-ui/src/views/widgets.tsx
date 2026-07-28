@@ -1,6 +1,5 @@
 /**
- * 小组件：状态徽章（running=绿 stopped=灰 crashed/quarantined=红 starting/restarting=黄）
- * 与生命/饥饿条。
+ * 小组件：黑白状态标记与生命/饱食度进度条。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { useTranslation } from "react-i18next";
@@ -27,7 +26,14 @@ export function StatBar({ label, value, max, kind }: StatBarProps) {
   return (
     <div className="stat-bar-row">
       <span className="stat-bar-label">{label}</span>
-      <div className="stat-bar-track">
+      <div
+        className="stat-bar-track"
+        role={value === undefined ? undefined : "progressbar"}
+        aria-label={label}
+        aria-valuemin={value === undefined ? undefined : 0}
+        aria-valuemax={value === undefined ? undefined : max}
+        aria-valuenow={value}
+      >
         <div className={`stat-bar-fill fill-${kind}`} style={{ width: `${String(pct)}%` }} />
       </div>
       <span className="stat-bar-value">

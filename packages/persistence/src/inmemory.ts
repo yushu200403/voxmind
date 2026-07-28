@@ -362,6 +362,16 @@ export function createInMemoryControlStores(opts?: OpenStoresOptions): ControlSt
         const r = players.get(id);
         if (r !== undefined) r.status = status;
       }),
+    updateSettings: (id, update) =>
+      write("players.updateSettings", () => {
+        const r = players.get(id);
+        if (r !== undefined) {
+          r.serverRef = update.serverRef;
+          r.personaJson = update.personaJson;
+          r.lang = update.lang;
+          r.configOverridesJson = update.configOverridesJson;
+        }
+      }),
     updateConfig: (id, configOverridesJson) =>
       write("players.updateConfig", () => {
         const r = players.get(id);

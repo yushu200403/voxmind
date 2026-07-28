@@ -30,6 +30,7 @@ function repo(rows: PlayerRow[]): { repo: PlayerRepo; statuses: Map<string, Play
     async updateStatus(id, status) {
       statuses.set(id, status);
     },
+    async updateSettings() {},
     async updateConfig() {},
     async updatePersona() {},
     async delete() {},

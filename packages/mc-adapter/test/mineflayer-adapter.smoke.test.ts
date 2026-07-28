@@ -4,8 +4,18 @@
  */
 import { describe, expect, it } from "vitest";
 import { createMineflayerAdapter } from "@voxmind/mc-adapter";
+import { normalizeMineflayerAir } from "../src/mineflayer-adapter";
 
 describe("createMineflayerAdapter（不连接）", () => {
+  it("把 Mineflayer 的 0–20 气泡数归一化为 0–300 air ticks", () => {
+    expect(normalizeMineflayerAir(0)).toBe(0);
+    expect(normalizeMineflayerAir(1)).toBe(15);
+    expect(normalizeMineflayerAir(4)).toBe(60);
+    expect(normalizeMineflayerAir(20)).toBe(300);
+    expect(normalizeMineflayerAir(400)).toBe(300);
+    expect(normalizeMineflayerAir(Number.NaN)).toBe(300);
+  });
+
   it("工厂可构造，聚合契约五面俱全", () => {
     const adapter = createMineflayerAdapter({ stateIntervalMs: 250 });
     expect(typeof adapter.act.moveTo).toBe("function");

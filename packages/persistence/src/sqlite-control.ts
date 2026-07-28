@@ -155,6 +155,20 @@ function makePlayerRepo(h: SqliteHandle): PlayerRepo {
       h.write("players.updateStatus", () => {
         db.prepare("UPDATE players SET status = ? WHERE id = ?").run(status, id);
       }),
+    updateSettings: (id, update) =>
+      h.write("players.updateSettings", () => {
+        db.prepare(
+          `UPDATE players
+           SET server_ref = ?, persona_json = ?, lang = ?, config_overrides_json = ?
+           WHERE id = ?`,
+        ).run(
+          update.serverRef,
+          update.personaJson,
+          update.lang,
+          update.configOverridesJson,
+          id,
+        );
+      }),
     updateConfig: (id, configOverridesJson) =>
       h.write("players.updateConfig", () => {
         db.prepare("UPDATE players SET config_overrides_json = ? WHERE id = ?").run(

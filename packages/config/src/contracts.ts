@@ -221,6 +221,7 @@ export const AppConfigSchema = z.object({
       maxToolSteps: z.number().int().positive().default(6),
       decisionTimeoutSec: z.number().positive().default(90),
       maxDecisionTokens: z.number().int().positive().default(24000),
+      allowServerCommands: z.boolean().default(false),
     })
     .prefault({}),
   memory: z
@@ -228,6 +229,7 @@ export const AppConfigSchema = z.object({
       reflectEverySec: z.number().positive().default(600),
       maxLongTermMB: z.number().positive().default(512),
       persistPlayerChat: z.boolean().default(false),
+      recentHistoryLimit: z.number().int().min(25).max(50).default(32),
     })
     .prefault({}),
   knowledge: z

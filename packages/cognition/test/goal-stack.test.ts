@@ -40,6 +40,31 @@ describe("GoalStack", () => {
     expect(tree.find((n) => n.id === "t1")?.status).toBe("completed");
   });
 
+  it("终态祖先下的活动后代会自动归档", async () => {
+    const { stack } = setup();
+    await stack.apply(
+      [push("g", "goal", "通关"), push("m", "milestone", "基础工具"), push("t", "task", "制作木剑")],
+      1,
+    );
+    await stack.apply([{ op: "complete", node: { id: "m", kind: "milestone", desc: "基础工具" } }], 2);
+    const tree = await stack.tree();
+    expect(tree.find((n) => n.id === "m")?.status).toBe("completed");
+    expect(tree.find((n) => n.id === "t")?.status).toBe("abandoned");
+    expect((await stack.activePath()).map((n) => n.id)).toEqual(["g"]);
+  });
+
+  it("重复 push 已存在节点时保留原父级", async () => {
+    const { stack } = setup();
+    await stack.apply(
+      [push("g", "goal", "通关"), push("t1", "task", "任务一", "g"), push("t2", "task", "任务二", "g")],
+      1,
+    );
+    await stack.apply([push("t1", "task", "任务一更新")], 2);
+    const tree = await stack.tree();
+    expect(tree.find((n) => n.id === "t1")?.parentId).toBe("g");
+    expect(tree.find((n) => n.id === "t1")?.desc).toBe("任务一更新");
+  });
+
   it("update 合并字段；abandon 置状态", async () => {
     const { stack } = setup();
     await stack.apply([push("g", "goal", "旧描述")], 1);

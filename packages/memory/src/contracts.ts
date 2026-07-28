@@ -152,6 +152,8 @@ export interface WorkingMemoryDeps {
   estimator?: TokenEstimator;
   memory: ILongTermMemory;
   actionLogWindow?: number;
+  /** 压缩后保留的最近完整记录数；必须位于 25–50，默认 32。 */
+  recentHistoryLimit?: number;
   /** 压缩模型（默认复用 memory-extract 小模型路由，缺失时使用确定性降级摘要）。 */
   router?: import("@voxmind/model-gateway").IModelRouter;
   playerId?: string;

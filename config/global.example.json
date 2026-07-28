@@ -9,48 +9,48 @@
   },
   "model": {
     "endpoints": {
-      "vveai": {
-        "baseUrl": "https://api.vveai.com/v1",
-        "apiKeyEnv": "VOXMIND_KEY_VVEAI"
+      "im33": {
+        "baseUrl": "https://im33.xyz/v1",
+        "apiKeyEnv": "VOXMIND_KEY_IM33"
       }
     },
     "routes": {
       "main-brain": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.6-flash",
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
         "timeoutMs": 120000
       },
       "research": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.1-flash-lite",
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
         "timeoutMs": 120000
       },
       "gatekeeper": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.1-flash-lite",
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
         "timeoutMs": 2500,
         "retries": 0
       },
       "memory-extract": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.1-flash-lite",
-        "fallbacks": [
-          { "adapter": "openai-chat-completions", "endpointId": "vveai", "model": "gemini-3.6-flash" }
-        ]
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
+        "timeoutMs": 120000
       },
       "reflection": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.6-flash"
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
+        "timeoutMs": 120000
       },
       "chat-persona": {
         "adapter": "openai-chat-completions",
-        "endpointId": "vveai",
-        "model": "gemini-3.1-flash-lite"
+        "endpointId": "im33",
+        "model": "gemini-3.5-flash",
+        "timeoutMs": 120000
       }
     },
     "budgets": { "perPlayerPerHourUsd": 2.0 }
@@ -58,6 +58,12 @@
   "player": {
     "owners": [],
     "lang": "zh-CN"
+  },
+  "cognition": {
+    "allowServerCommands": false
+  },
+  "memory": {
+    "recentHistoryLimit": 32
   },
   "gatekeeper": {
     "hostileObserveRadius": 32,

@@ -368,8 +368,10 @@ const SOURCE_LABEL: Record<MemorySource, string> = {
   inferred: "推断",
 };
 
-/** 用户要求的多粒度窗口：最近 40 条保真，超过 50 条才压缩旧段。 */
-const HISTORY_RECENT_MAX = 40;
+/** 多粒度窗口：超过 50 条才压缩旧段，压缩后默认保留最近 32 条完整记录。 */
+const HISTORY_RECENT_DEFAULT = 32;
+const HISTORY_RECENT_MIN = 25;
+const HISTORY_RECENT_MAX = 50;
 const HISTORY_COMPACT_THRESHOLD = 50;
 const HISTORY_SCHEMA_VERSION = 1 as const;
 const COMPACT_ROUTE = "memory-extract";
@@ -450,8 +452,8 @@ function normalizeHistoryMessages(entries: AgentHistoryEntry[]): import("@voxmin
   return out;
 }
 
-function recentHistoryEntries(entries: AgentHistoryEntry[]): AgentHistoryEntry[] {
-  let start = Math.max(0, entries.length - HISTORY_RECENT_MAX);
+function recentHistoryEntries(entries: AgentHistoryEntry[], limit: number): AgentHistoryEntry[] {
+  let start = Math.max(0, entries.length - limit);
   while (start > 0 && entries[start]?.message.role === "tool") start -= 1;
   return entries.slice(start);
 }
@@ -501,7 +503,15 @@ function fallbackCompactSummary(previous: string, entries: AgentHistoryEntry[]):
 
 export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
   const estimate = deps.estimator ?? estimateTokens;
-  const windowSize = deps.actionLogWindow ?? HISTORY_RECENT_MAX;
+  const recentHistoryLimit = deps.recentHistoryLimit ?? HISTORY_RECENT_DEFAULT;
+  if (
+    !Number.isInteger(recentHistoryLimit) ||
+    recentHistoryLimit < HISTORY_RECENT_MIN ||
+    recentHistoryLimit > HISTORY_RECENT_MAX
+  ) {
+    throw new Error(`recentHistoryLimit 必须是 ${HISTORY_RECENT_MIN}–${HISTORY_RECENT_MAX} 的整数`);
+  }
+  const windowSize = deps.actionLogWindow ?? recentHistoryLimit;
   const logger = deps.logger?.child({ module: "working-memory" });
   const actions: Array<{ note: string; ts: number }> = [];
   let summary = "";
@@ -599,7 +609,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
     }
     if (compactionPromise !== null) return compactionPromise;
     compactionPromise = (async () => {
-      let cutoff = Math.max(1, history.length - HISTORY_RECENT_MAX);
+      let cutoff = Math.max(1, history.length - recentHistoryLimit);
       // 不从 assistant toolCalls 与其 tool 结果之间切开；向前保留完整调用组。
       while (cutoff > 0 && history[cutoff]?.message.role === "tool") cutoff -= 1;
       const oldEntries = history.slice(0, cutoff);
@@ -727,7 +737,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
             summary.trim() === "" ? "[持续会话已恢复：以下为最近事件与执行记录]" : `[历史上下文压缩摘要]\n${summary}`,
         },
       ];
-      const entries = recentHistoryEntries([...history, ...pendingBeforeLoad]);
+      const entries = recentHistoryEntries([...history, ...pendingBeforeLoad], recentHistoryLimit);
       messages.push(...normalizeHistoryMessages(entries));
       return messages;
     },
@@ -735,7 +745,9 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
     conversationText(): string {
       const lines: string[] = [];
       if (summary.trim() !== "") lines.push(`[历史上下文压缩摘要]\n${summary}`);
-      lines.push(...recentHistoryEntries([...history, ...pendingBeforeLoad]).map(renderHistoryEntry));
+      lines.push(
+        ...recentHistoryEntries([...history, ...pendingBeforeLoad], recentHistoryLimit).map(renderHistoryEntry),
+      );
       return lines.join("\n");
     },
 

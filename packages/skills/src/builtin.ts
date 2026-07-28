@@ -29,6 +29,40 @@ export const LOG_NAMES = [
 
 const CHEST_NAMES = ["chest", "trapped_chest", "barrel"];
 const FURNACE_NAMES = ["furnace", "blast_furnace", "smoker"];
+const BLOCK_INTERACTION_RANGE = 4;
+const INVENTORY_SYNC_POLL_MS = 100;
+const INVENTORY_SYNC_POLLS = 20;
+
+const waitForCondition = async (
+  ctx: SkillContext,
+  predicate: () => boolean,
+): Promise<boolean> => {
+  for (let i = 0; i < INVENTORY_SYNC_POLLS; i++) {
+    if (predicate()) return true;
+    if (ctx.signal.aborted) return false;
+    const continued = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (value: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        ctx.signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const onAbort = (): void => finish(false);
+      const timer = setTimeout(() => finish(true), INVENTORY_SYNC_POLL_MS);
+      ctx.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    if (!continued) return false;
+  }
+  return predicate();
+};
+
+const waitForInventoryIncrease = (
+  ctx: SkillContext,
+  readCount: () => number,
+  before: number,
+): Promise<boolean> => waitForCondition(ctx, () => readCount() > before);
 
 /** 燃料优先级（简化名单；FakeAdapter/真实冶炼均逐个查背包）。 */
 const FUEL_PRIORITY = [
@@ -228,13 +262,17 @@ const gatherWood: ISkill<GatherWoodArgs, { gathered: number }> = {
       if (block === null) {
         return failed({ kind: "resource-depleted" }, true, `附近找不到原木；已采集 ${gained}/${args.count}`);
       }
-      const mv = await ctx.act.moveTo({ kind: "pos", pos: block.position, range: 1 }, { signal: ctx.signal });
+      const mv = await ctx.act.moveTo(
+        { kind: "pos", pos: block.position, range: BLOCK_INTERACTION_RANGE },
+        { signal: ctx.signal },
+      );
       if (!mv.ok) return fromAct(ctx, mv.error);
       const before = invCountOfAny(ctx, LOG_NAMES);
       const dig = await ctx.act.dig(block.position, { signal: ctx.signal });
       if (!dig.ok) return fromAct(ctx, dig.error);
-      // 执行后核验：背包原木必须有增量
-      if (invCountOfAny(ctx, LOG_NAMES) <= before) {
+      // 掉落物生成、吸附与背包状态批存在网络延迟；在有限窗口内等待真实增量。
+      if (!(await waitForInventoryIncrease(ctx, () => invCountOfAny(ctx, LOG_NAMES), before))) {
+        if (ctx.signal.aborted) return cancelled();
         return failed({ kind: "unknown", detail: "dig-no-log-gained" }, true, "挖掘后背包原木未增加");
       }
       ctx.reportProgress({
@@ -273,19 +311,109 @@ const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
       if (block === null) {
         return failed({ kind: "resource-depleted" }, true, `附近找不到 ${args.block}；已挖 ${mined}/${args.count}`);
       }
-      const mv = await ctx.act.moveTo({ kind: "pos", pos: block.position, range: 1 }, { signal: ctx.signal });
+      const mv = await ctx.act.moveTo(
+        { kind: "pos", pos: block.position, range: BLOCK_INTERACTION_RANGE },
+        { signal: ctx.signal },
+      );
       if (!mv.ok) return fromAct(ctx, mv.error);
       const beforeTotal = invTotal(ctx);
       const dig = await ctx.act.dig(block.position, { signal: ctx.signal });
       if (!dig.ok) return fromAct(ctx, dig.error);
-      // 执行后核验：背包总量有增量（掉落物名可能与方块名不同，如 stone→cobblestone）
-      if (invTotal(ctx) <= beforeTotal) {
+      // 掉落物名可能与方块名不同（如 stone→cobblestone），等待背包总量真实增量。
+      if (!(await waitForInventoryIncrease(ctx, () => invTotal(ctx), beforeTotal))) {
+        if (ctx.signal.aborted) return cancelled();
         return failed({ kind: "unknown", detail: "dig-no-drop-gained" }, true, "挖掘后背包无新增掉落物");
       }
       mined += 1;
       ctx.reportProgress({ note: `已挖 ${mined}/${args.count}`, percent: Math.round((mined / args.count) * 100) });
     }
     return success({ mined }, `已挖掘 ${args.block} x${mined}`);
+  },
+};
+
+// ── place.block ──────────────────────────────────────────
+const placeBlockSchema = z.object({
+  item: z.string().describe("要从背包放置的方块物品 canonical 英文名，如 'crafting_table'"),
+});
+type PlaceBlockArgs = z.infer<typeof placeBlockSchema>;
+
+const PLACE_OFFSETS = [
+  { x: 2, z: 0 },
+  { x: -2, z: 0 },
+  { x: 0, z: 2 },
+  { x: 0, z: -2 },
+  { x: 2, z: 2 },
+  { x: -2, z: 2 },
+  { x: 2, z: -2 },
+  { x: -2, z: -2 },
+] as const;
+
+const placeBlock: ISkill<PlaceBlockArgs, { item: string; position: Vec3 }> = {
+  name: "place.block",
+  description:
+    "把背包中的方块放在玩家附近地面上。会核验物品、尝试多个安全候选支撑面，并确认背包减少且世界中出现目标方块。",
+  argsSchema: placeBlockSchema,
+  tags: ["core", "interruptible"],
+  preconditions(args, ctx) {
+    if (!ctx.kb.exists(args.item)) return preFail(`unknown-item:${args.item}`);
+    const items = ctx.world.hasItems([{ name: args.item, count: 1 }]);
+    return items.ok ? ok(undefined) : preFail(missingList(items.missing));
+  },
+  async run(args, ctx) {
+    const self = ctx.world.self();
+    if (self === null) return failed({ kind: "precondition", missing: "self" }, true);
+    const base = {
+      x: Math.floor(self.position.x),
+      y: Math.floor(self.position.y) - 1,
+      z: Math.floor(self.position.z),
+    };
+    const before = invCountOf(ctx, args.item);
+    let lastFailure: ActFailure | undefined;
+
+    for (const offset of PLACE_OFFSETS) {
+      if (ctx.signal.aborted) return cancelled();
+      const refPos = { x: base.x + offset.x, y: base.y, z: base.z + offset.z };
+      const targetPos = { x: refPos.x, y: refPos.y + 1, z: refPos.z };
+      const placed = await ctx.act.placeBlock(
+        refPos,
+        { x: 0, y: 1, z: 0 },
+        args.item,
+        { signal: ctx.signal },
+      );
+      if (!placed.ok) {
+        lastFailure = placed.error;
+        continue;
+      }
+
+      const verified = await waitForCondition(ctx, () => {
+        const itemConsumed = invCountOf(ctx, args.item) < before;
+        const blockPresent = ctx.world
+          .blocksInRadius({ names: [args.item] }, 8, 32)
+          .some(
+            (block) =>
+              block.position.x === targetPos.x &&
+              block.position.y === targetPos.y &&
+              block.position.z === targetPos.z,
+          );
+        return itemConsumed && blockPresent;
+      });
+      if (ctx.signal.aborted) return cancelled();
+      if (!verified) {
+        return failed(
+          { kind: "unknown", detail: "place-verify-failed" },
+          true,
+          `放置动作返回成功，但未确认 ${args.item} 出现在 ${fmtVec(targetPos)}`,
+        );
+      }
+      return success(
+        { item: args.item, position: targetPos },
+        `已放置 ${args.item} 于 ${fmtVec(targetPos)}`,
+      );
+    }
+
+    return lastFailure !== undefined
+      ? fromAct(ctx, lastFailure)
+      : failed({ kind: "unreachable", target: base }, true, "附近没有可用的放置支撑面");
   },
 };
 
@@ -357,7 +485,9 @@ const craftItem: ISkill<CraftItemArgs, { crafted: number }> = {
       ...(tablePos !== undefined ? { craftingTable: tablePos } : {}),
     });
     if (!r.ok) return fromAct(ctx, r.error);
-    // 执行后核验：背包产物增量
+    // 合成结果经服务器背包更新到达，允许短暂同步延迟后再判定。
+    await waitForCondition(ctx, () => invCountOf(ctx, args.item) - before >= count);
+    if (ctx.signal.aborted) return cancelled();
     const gained = invCountOf(ctx, args.item) - before;
     if (gained < count) {
       return failed(
@@ -620,6 +750,7 @@ export const BUILTIN_SKILL_NAMES = [
   "nav.returnHome",
   "gather.wood",
   "mine.block",
+  "place.block",
   "craft.item",
   "smelt.item",
   "survive.eat",
@@ -635,6 +766,7 @@ export function registerBuiltinSkills(registry: ISkillRegistry): void {
   registry.register(toRegistrable(navReturnHome));
   registry.register(toRegistrable(gatherWood));
   registry.register(toRegistrable(mineBlock));
+  registry.register(toRegistrable(placeBlock));
   registry.register(toRegistrable(craftItem));
   registry.register(toRegistrable(smeltItem));
   registry.register(toRegistrable(surviveEat));

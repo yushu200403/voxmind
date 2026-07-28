@@ -7,6 +7,7 @@
  */
 
 export const API_BASE = "/api/v1";
+const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
 
 // ── 领域类型（与 @voxmind/protocol 的线上形状对齐，但不 import 后端包）──
 
@@ -42,6 +43,8 @@ export interface PlayerSummary {
   dimension?: string;
   currentGoal?: string;
   currentSkill?: string;
+  /** 玩家进程最近一次有界世界观测；仅包含实际采集到的数据。 */
+  worldView?: WorldViewSnapshot;
   costPerHourUsd?: number;
   lastHeartbeatTs?: number;
 }
@@ -56,6 +59,54 @@ export interface StateSummaryLite {
   dimension?: string;
   currentGoal?: string;
   currentSkill?: string;
+  worldView?: WorldViewSnapshot;
+}
+
+export type EntityCategory =
+  | "player"
+  | "hostile"
+  | "passive"
+  | "neutral"
+  | "other"
+  | "unknown";
+
+export interface NearbyEntityView {
+  id: number;
+  kind: string;
+  category: EntityCategory;
+  position: Vec3;
+  distance: number;
+  health?: number;
+  username?: string;
+  aimingAtMe?: boolean | "unknown";
+}
+
+export interface WorldViewSelf {
+  yaw: number;
+  pitch: number;
+  velocity: Vec3;
+  air: number;
+  onGround: boolean;
+  inWater: boolean;
+  inLava: boolean;
+  gameMode: string;
+}
+
+export interface WorldViewEnvironment {
+  timeOfDay: number;
+  phase: "day" | "dusk" | "night" | "dawn";
+  weather: "clear" | "rain" | "thunder";
+  dimension: string;
+  biome?: string;
+  lightLevel?: number;
+}
+
+export interface WorldViewSnapshot {
+  observedAt: number;
+  worldVersion: number;
+  self?: WorldViewSelf;
+  env?: WorldViewEnvironment;
+  nearbyEntities?: NearbyEntityView[];
 }
 
 /** 最近一次死亡信息（protocol.PlayerStats.lastDeath 对齐）。 */
@@ -125,6 +176,32 @@ function num(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+function nonNegative(v: unknown): number | undefined {
+  const value = num(v);
+  return value !== undefined && value >= 0 ? value : undefined;
+}
+
+function nonNegativeInteger(v: unknown): number | undefined {
+  const value = num(v);
+  return value !== undefined && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function timestamp(v: unknown): number | undefined {
+  const value = nonNegative(v);
+  return value !== undefined && value <= MAX_TIMESTAMP_MS ? value : undefined;
+}
+
+function integerInRange(v: unknown, min: number, max: number): number | undefined {
+  const value = num(v);
+  return value !== undefined && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : undefined;
+}
+
+function bool(v: unknown): boolean | undefined {
+  return typeof v === "boolean" ? v : undefined;
+}
+
 function oneOf<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
   return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
 }
@@ -136,6 +213,122 @@ function vec3(v: unknown): Vec3 | undefined {
   const y = num(r["y"]);
   const z = num(r["z"]);
   return x !== undefined && y !== undefined && z !== undefined ? { x, y, z } : undefined;
+}
+
+const ENTITY_CATEGORIES: readonly EntityCategory[] = [
+  "player",
+  "hostile",
+  "passive",
+  "neutral",
+  "other",
+  "unknown",
+];
+const DAY_PHASES = ["day", "dusk", "night", "dawn"] as const;
+const WEATHER_STATES = ["clear", "rain", "thunder"] as const;
+
+function normalizeNearbyEntity(raw: unknown): NearbyEntityView | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const id = nonNegativeInteger(rec["id"]);
+  const kind = str(rec["kind"]);
+  const category = oneOf(rec["category"], ENTITY_CATEGORIES);
+  const position = vec3(rec["position"]);
+  const distance = nonNegative(rec["distance"]);
+  if (
+    id === undefined ||
+    kind === undefined ||
+    category === undefined ||
+    position === undefined ||
+    distance === undefined
+  ) {
+    return null;
+  }
+  const health = num(rec["health"]);
+  const username = str(rec["username"]);
+  const aimingRaw = rec["aimingAtMe"];
+  const aimingAtMe =
+    aimingRaw === "unknown" ? "unknown" : typeof aimingRaw === "boolean" ? aimingRaw : undefined;
+  return {
+    id,
+    kind,
+    category,
+    position,
+    distance,
+    ...(health !== undefined ? { health } : {}),
+    ...(username !== undefined ? { username } : {}),
+    ...(aimingAtMe !== undefined ? { aimingAtMe } : {}),
+  };
+}
+
+function normalizeWorldView(raw: unknown): WorldViewSnapshot | undefined {
+  const rec = asRecord(raw);
+  if (rec === null) return undefined;
+  const observedAt = timestamp(rec["observedAt"]);
+  const worldVersion = nonNegativeInteger(rec["worldVersion"]);
+  if (observedAt === undefined || worldVersion === undefined) return undefined;
+
+  const selfRec = asRecord(rec["self"]);
+  const yaw = num(selfRec?.["yaw"]);
+  const pitch = num(selfRec?.["pitch"]);
+  const velocity = vec3(selfRec?.["velocity"]);
+  const air = num(selfRec?.["air"]);
+  const onGround = bool(selfRec?.["onGround"]);
+  const inWater = bool(selfRec?.["inWater"]);
+  const inLava = bool(selfRec?.["inLava"]);
+  const gameMode = str(selfRec?.["gameMode"]);
+  const self =
+    yaw !== undefined &&
+    pitch !== undefined &&
+    velocity !== undefined &&
+    air !== undefined &&
+    onGround !== undefined &&
+    inWater !== undefined &&
+    inLava !== undefined &&
+    gameMode !== undefined
+      ? { yaw, pitch, velocity, air, onGround, inWater, inLava, gameMode }
+      : undefined;
+
+  const envRec = asRecord(rec["env"]);
+  const timeOfDay = num(envRec?.["timeOfDay"]);
+  const phase = oneOf(envRec?.["phase"], DAY_PHASES);
+  const weather = oneOf(envRec?.["weather"], WEATHER_STATES);
+  const dimension = str(envRec?.["dimension"]);
+  const biome = str(envRec?.["biome"]);
+  const lightLevel = integerInRange(envRec?.["lightLevel"], 0, 15);
+  const env =
+    timeOfDay !== undefined &&
+    phase !== undefined &&
+    weather !== undefined &&
+    dimension !== undefined
+      ? {
+          timeOfDay,
+          phase,
+          weather,
+          dimension,
+          ...(biome !== undefined ? { biome } : {}),
+          ...(lightLevel !== undefined ? { lightLevel } : {}),
+        }
+      : undefined;
+
+  const entitiesRaw = rec["nearbyEntities"];
+  let nearbyEntities: NearbyEntityView[] | undefined;
+  if (Array.isArray(entitiesRaw)) {
+    nearbyEntities = [];
+    for (const rawEntity of entitiesRaw) {
+      const entity = normalizeNearbyEntity(rawEntity);
+      if (entity === null) continue;
+      nearbyEntities.push(entity);
+      if (nearbyEntities.length === 32) break;
+    }
+  }
+
+  return {
+    observedAt,
+    worldVersion,
+    ...(self !== undefined ? { self } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(nearbyEntities !== undefined ? { nearbyEntities } : {}),
+  };
 }
 
 /** 列表响应可能是裸数组或 { data|items|players: [...] } 包装。 */
@@ -171,6 +364,7 @@ export function normalizeStateSummary(raw: unknown): StateSummaryLite | null {
   const dimension = str(rec["dimension"]);
   const currentGoal = str(rec["currentGoal"]) ?? str(rec["goal"]);
   const currentSkill = str(rec["currentSkill"]) ?? str(rec["skill"]);
+  const worldView = normalizeWorldView(rec["worldView"]);
   return {
     ...(connection !== undefined ? { connection } : {}),
     ...(health !== undefined ? { health } : {}),
@@ -180,6 +374,7 @@ export function normalizeStateSummary(raw: unknown): StateSummaryLite | null {
     ...(dimension !== undefined ? { dimension } : {}),
     ...(currentGoal !== undefined ? { currentGoal } : {}),
     ...(currentSkill !== undefined ? { currentSkill } : {}),
+    ...(worldView !== undefined ? { worldView } : {}),
   };
 }
 
@@ -223,6 +418,7 @@ export function normalizePlayer(raw: unknown): PlayerSummary | null {
     ...(state.dimension !== undefined ? { dimension: state.dimension } : {}),
     ...(currentGoal !== undefined ? { currentGoal } : {}),
     ...(state.currentSkill !== undefined ? { currentSkill: state.currentSkill } : {}),
+    ...(state.worldView !== undefined ? { worldView: state.worldView } : {}),
     ...(costPerHourUsd !== undefined ? { costPerHourUsd } : {}),
     ...(lastHeartbeatTs !== undefined ? { lastHeartbeatTs } : {}),
   };
@@ -240,6 +436,7 @@ export function mergePlayerState(p: PlayerSummary, s: StateSummaryLite): PlayerS
     ...(s.dimension !== undefined ? { dimension: s.dimension } : {}),
     ...(s.currentGoal !== undefined ? { currentGoal: s.currentGoal } : {}),
     ...(s.currentSkill !== undefined ? { currentSkill: s.currentSkill } : {}),
+    ...(s.worldView !== undefined ? { worldView: s.worldView } : {}),
   };
 }
 

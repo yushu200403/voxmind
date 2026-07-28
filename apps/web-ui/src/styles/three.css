@@ -1,0 +1,239 @@
+.scene-panel {
+  background: var(--paper);
+}
+
+.panel-titlebar > div {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.panel-titlebar span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: var(--muted-opacity);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.observation-state {
+  flex: 0 0 auto;
+  min-height: 22px;
+  border: 1px dashed var(--line);
+  padding: 3px 7px;
+  opacity: 1 !important;
+  font-weight: 800;
+}
+
+.observation-state.is-live {
+  border-style: solid;
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+}
+
+.scene3d-layout {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  overflow: hidden;
+}
+
+.scene3d-host {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.scene3d-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.scene3d-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 20px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.scene3d-empty strong {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  text-transform: uppercase;
+}
+
+.scene3d-empty span {
+  max-width: 360px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 10px;
+}
+
+.scene-axis-labels span {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.axis-x {
+  right: 8px;
+  bottom: 8px;
+}
+
+.axis-z {
+  right: 34px;
+  bottom: 8px;
+}
+
+.scene-readout {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.readout-grid {
+  border-bottom: 1px solid var(--line);
+}
+
+.readout-grid > div {
+  min-height: 34px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+}
+
+.readout-grid > div:last-child {
+  border-bottom: 0;
+}
+
+.readout-grid dt,
+.readout-grid dd {
+  padding: 7px 8px;
+}
+
+.readout-grid dt {
+  border-right: 1px solid var(--line);
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.readout-grid dd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+
+.entity-summary h3 {
+  min-height: 30px;
+  border-bottom: 1px solid var(--line);
+  padding: 7px 8px;
+  text-transform: uppercase;
+}
+
+.entity-summary p {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--line);
+  opacity: var(--muted-opacity);
+  font-size: 10px;
+}
+
+.entity-legend,
+.nearest-entities {
+  list-style: none;
+  padding: 0;
+}
+
+.entity-legend li,
+.nearest-entities li {
+  min-height: 28px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  align-items: center;
+  padding: 5px 8px;
+  font-size: 10px;
+}
+
+.entity-legend li {
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 7px;
+}
+
+.nearest-entities li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.nearest-entities li span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity-symbol {
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--line);
+  display: inline-block;
+}
+
+.entity-hostile {
+  background: var(--ink);
+  transform: rotate(45deg);
+}
+
+.entity-player {
+  border-width: 2px;
+}
+
+.entity-neutral {
+  border-style: dashed;
+}
+
+.entity-passive {
+  transform: scale(0.75);
+}
+
+.entity-other {
+  transform: rotate(45deg) scale(0.72);
+}
+
+.entity-unknown {
+  border-style: dotted;
+}
+
+.scene-note {
+  flex: 0 0 auto;
+  min-height: 26px;
+  border-top: 1px solid var(--line);
+  padding: 6px 9px;
+  opacity: var(--muted-opacity);
+  font-size: 9px;
+}
+
+.scene3d-loading {
+  min-height: 260px;
+}

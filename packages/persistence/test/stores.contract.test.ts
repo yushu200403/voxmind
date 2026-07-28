@@ -491,7 +491,7 @@ for (const engine of engines) {
 
     // ── control: players ──
     describe("players", () => {
-      it("create/byId/list/updateStatus/updateConfig/updatePersona/delete", async () => {
+      it("create/byId/list/updateStatus/updateSettings/updateConfig/updatePersona/delete", async () => {
         const p = ctx.control.players;
         const row = playerRow({ id: "p1", createdAt: 1000 });
         await p.create(row);
@@ -502,6 +502,18 @@ for (const engine of engines) {
 
         await p.updateStatus("p1", "running");
         expect((await p.byId("p1"))?.status).toBe("running");
+        await p.updateSettings("p1", {
+          serverRef: "new.example:25570",
+          personaJson: '{"name":"新身份"}',
+          lang: "zh-CN",
+          configOverridesJson: '{"server":{"host":"new.example","port":25570}}',
+        });
+        expect(await p.byId("p1")).toMatchObject({
+          serverRef: "new.example:25570",
+          personaJson: '{"name":"新身份"}',
+          lang: "zh-CN",
+          configOverridesJson: '{"server":{"host":"new.example","port":25570}}',
+        });
         await p.updateConfig("p1", '{"model":{"timeoutMs":30000}}');
         expect((await p.byId("p1"))?.configOverridesJson).toBe('{"model":{"timeoutMs":30000}}');
         await p.updatePersona("p1", '{"tone":"沉稳"}', "en-US");

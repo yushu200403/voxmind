@@ -1,6 +1,5 @@
 /**
- * 玩家列表页：卡片（状态徽章/生命饥饿条/目标/成本/心跳）+ 创建/启停/重启/删除。
- * 数据源：GET /players 轮询 10s + WS state/events 频道实时合并（docs/11.4 Dashboard）。
+ * 玩家总览：权威列表轮询与实时 WS 状态合并，并提供创建、启停、重启和删除控制。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,35 +14,37 @@ import {
   type PlayerSummary,
   type WsClient,
 } from "../api";
-import { useToast } from "./Toast";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { CreatePlayerModal } from "./CreatePlayerModal";
+import { useToast } from "./Toast";
 import { StatBar, StatusBadge } from "./widgets";
-import { HeroBanner } from "../three/lazy";
 
 interface Props {
   ws: WsClient;
   onOpenPlayer: (player: PlayerSummary) => void;
 }
 
+type PendingAction =
+  | { kind: "stop"; player: PlayerSummary }
+  | { kind: "delete"; player: PlayerSummary };
+
 export function PlayerList({ ws, onOpenPlayer }: Props) {
   const { t } = useTranslation();
   const toast = useToast();
   const [players, setPlayers] = useState<PlayerSummary[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
 
   const refresh = useCallback(() => {
     api
       .listPlayers()
-      .then((list) => {
-        setPlayers(list);
-      })
+      .then(setPlayers)
       .catch((err: unknown) => {
         const message = err instanceof ApiError ? err.message : String(err);
         toast(t("toast.fetchError", { message }), "error");
       });
   }, [t, toast]);
 
-  // 轮询 10s
   useEffect(() => {
     refresh();
     const timer = window.setInterval(refresh, 10_000);
@@ -52,7 +53,6 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
     };
   }, [refresh]);
 
-  // WS 实时刷新：state 频道合并快照，events 频道更新状态并拉权威列表
   const idsKey = useMemo(() => (players ?? []).map((p) => p.id).sort().join(","), [players]);
   useEffect(() => {
     if (idsKey === "") return;
@@ -60,31 +60,37 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
       .split(",")
       .flatMap((id) => [playerChannel(id, "state"), playerChannel(id, "events")]);
     ws.subscribe(channels);
-    const off = ws.onEvent((ev) => {
-      const m = /^player:(.+):(state|events)$/.exec(ev.channel);
-      const id = m?.[1];
-      const kind = m?.[2];
+    const off = ws.onEvent((event) => {
+      const match = /^player:(.+):(state|events)$/.exec(event.channel);
+      const id = match?.[1];
+      const kind = match?.[2];
       if (id === undefined || kind === undefined) return;
-      if (ev.kind === "resync") {
+      if (event.kind === "resync") {
         refresh();
         return;
       }
       if (kind === "state") {
-        const snap = normalizeStateSummary(ev.payload);
-        if (snap !== null) {
-          setPlayers((cur) =>
-            cur === null ? cur : cur.map((p) => (p.id === id ? mergePlayerState(p, snap) : p)),
+        const snapshot = normalizeStateSummary(event.payload);
+        if (snapshot !== null) {
+          setPlayers((current) =>
+            current === null
+              ? current
+              : current.map((player) =>
+                  player.id === id ? mergePlayerState(player, snapshot) : player,
+                ),
           );
         }
-      } else {
-        const status = extractPlayerStatus(ev.payload);
-        if (status !== null) {
-          setPlayers((cur) =>
-            cur === null ? cur : cur.map((p) => (p.id === id ? { ...p, status } : p)),
-          );
-        }
-        refresh();
+        return;
       }
+      const status = extractPlayerStatus(event.payload);
+      if (status !== null) {
+        setPlayers((current) =>
+          current === null
+            ? current
+            : current.map((player) => (player.id === id ? { ...player, status } : player)),
+        );
+      }
+      refresh();
     });
     return () => {
       off();
@@ -107,55 +113,100 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
     [refresh, t, toast],
   );
 
+  const counts = useMemo(() => {
+    const list = players ?? [];
+    return {
+      total: list.length,
+      running: list.filter((player) => player.status === "running").length,
+      connected: list.filter((player) => player.connection === "connected").length,
+      attention: list.filter(
+        (player) => player.status === "crashed" || player.status === "quarantined",
+      ).length,
+    };
+  }, [players]);
+
+  const confirmPending = () => {
+    const pending = pendingAction;
+    setPendingAction(null);
+    if (pending === null) return;
+    if (pending.kind === "stop") {
+      doAction(() => api.stopPlayer(pending.player.id), "toast.stopped");
+    } else {
+      doAction(() => api.deletePlayer(pending.player.id), "toast.deleted");
+    }
+  };
+
   return (
-    <main className="page">
-      <HeroBanner />
-      <div className="page-head">
-        <h1>{t("players.title")}</h1>
+    <main className="page page-list">
+      <header className="page-titlebar">
+        <div>
+          <h1>{t("players.title")}</h1>
+          <p>{t("players.subtitle")}</p>
+        </div>
         <button
           type="button"
-          className="btn btn-primary"
+          className="btn btn-inverse"
           onClick={() => {
             setShowCreate(true);
           }}
         >
           {t("players.create")}
         </button>
-      </div>
+      </header>
 
-      {players === null ? (
-        <p className="muted">{t("common.loading")}</p>
-      ) : players.length === 0 ? (
-        <p className="muted">{t("players.empty")}</p>
-      ) : (
-        <div className="card-grid">
-          {players.map((p) => (
-            <PlayerCard
-              key={p.id}
-              player={p}
-              onOpen={() => {
-                onOpenPlayer(p);
-              }}
-              onStart={() => {
-                doAction(() => api.startPlayer(p.id), "toast.started");
-              }}
-              onStop={() => {
-                if (window.confirm(t("players.confirmStop", { name: p.name }))) {
-                  doAction(() => api.stopPlayer(p.id), "toast.stopped");
-                }
-              }}
-              onRestart={() => {
-                doAction(() => api.restartPlayer(p.id), "toast.restarted");
-              }}
-              onDelete={() => {
-                if (window.confirm(t("players.confirmDelete", { name: p.name }))) {
-                  doAction(() => api.deletePlayer(p.id), "toast.deleted");
-                }
-              }}
-            />
-          ))}
-        </div>
-      )}
+      <section className="summary-strip" aria-label={t("players.summary")}>
+        <SummaryCell label={t("players.summary.total")} value={counts.total} />
+        <SummaryCell label={t("players.summary.running")} value={counts.running} />
+        <SummaryCell label={t("players.summary.connected")} value={counts.connected} />
+        <SummaryCell label={t("players.summary.attention")} value={counts.attention} />
+      </section>
+
+      <section className="data-sheet player-sheet" aria-label={t("players.title")}>
+        {players === null ? (
+          <p className="sheet-message">{t("common.loading")}</p>
+        ) : players.length === 0 ? (
+          <p className="sheet-message">{t("players.empty")}</p>
+        ) : (
+          <div className="table-scroll">
+            <table className="player-table">
+              <thead>
+                <tr>
+                  <th>{t("players.column.player")}</th>
+                  <th>{t("players.column.runtime")}</th>
+                  <th>{t("players.column.vitals")}</th>
+                  <th>{t("players.goal")}</th>
+                  <th>{t("players.costPerHour")}</th>
+                  <th>{t("players.heartbeat")}</th>
+                  <th>{t("players.column.actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {players.map((player) => (
+                  <PlayerRow
+                    key={player.id}
+                    player={player}
+                    onOpen={() => {
+                      onOpenPlayer(player);
+                    }}
+                    onStart={() => {
+                      doAction(() => api.startPlayer(player.id), "toast.started");
+                    }}
+                    onStop={() => {
+                      setPendingAction({ kind: "stop", player });
+                    }}
+                    onRestart={() => {
+                      doAction(() => api.restartPlayer(player.id), "toast.restarted");
+                    }}
+                    onDelete={() => {
+                      setPendingAction({ kind: "delete", player });
+                    }}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {showCreate ? (
         <CreatePlayerModal
@@ -168,11 +219,44 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction?.kind === "delete"
+            ? t("players.confirmDeleteTitle")
+            : t("players.confirmStopTitle")
+        }
+        message={
+          pendingAction?.kind === "delete"
+            ? t("players.confirmDelete", { name: pendingAction.player.name })
+            : t("players.confirmStop", { name: pendingAction?.player.name ?? "" })
+        }
+        confirmLabel={
+          pendingAction?.kind === "delete"
+            ? t("players.action.delete")
+            : t("players.action.stop")
+        }
+        destructive
+        onConfirm={confirmPending}
+        onCancel={() => {
+          setPendingAction(null);
+        }}
+      />
     </main>
   );
 }
 
-interface CardProps {
+function SummaryCell({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="summary-cell">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+interface RowProps {
   player: PlayerSummary;
   onOpen: () => void;
   onStart: () => void;
@@ -181,56 +265,74 @@ interface CardProps {
   onDelete: () => void;
 }
 
-function PlayerCard({ player: p, onOpen, onStart, onStop, onRestart, onDelete }: CardProps) {
+function PlayerRow({ player, onOpen, onStart, onStop, onRestart, onDelete }: RowProps) {
   const { t } = useTranslation();
   const heartbeat =
-    p.lastHeartbeatTs === undefined
+    player.lastHeartbeatTs === undefined
       ? t("players.heartbeat.never")
       : t("players.heartbeat.ago", {
-          s: Math.max(0, Math.round((Date.now() - p.lastHeartbeatTs) / 1000)),
+          s: Math.max(0, Math.round((Date.now() - player.lastHeartbeatTs) / 1000)),
         });
+  const canStart =
+    player.status === "stopped" ||
+    player.status === "crashed" ||
+    player.status === "quarantined";
+  const canStop =
+    player.status === "running" ||
+    player.status === "starting" ||
+    player.status === "restarting";
+
   return (
-    <section className="card player-card">
-      <button type="button" className="card-main" onClick={onOpen}>
-        <div className="card-title-row">
-          <span className="player-name">{p.name}</span>
-          <StatusBadge status={p.status} />
+    <tr>
+      <td data-label={t("players.column.player")}>
+        <button type="button" className="player-link" onClick={onOpen}>
+          <strong>{player.name}</strong>
+          <span>{player.id}</span>
+        </button>
+      </td>
+      <td data-label={t("players.column.runtime")}>
+        <div className="status-stack">
+          <StatusBadge status={player.status} />
+          <span>
+            {player.connection === undefined
+              ? t("common.none")
+              : t(`detail.connection.${player.connection}`)}
+          </span>
         </div>
-        <StatBar label={t("players.health")} value={p.health} max={20} kind="health" />
-        <StatBar label={t("players.food")} value={p.food} max={20} kind="food" />
-        <dl className="card-meta">
-          <div>
-            <dt>{t("players.goal")}</dt>
-            <dd>{p.currentGoal ?? t("common.none")}</dd>
-          </div>
-          <div>
-            <dt>{t("players.costPerHour")}</dt>
-            <dd>
-              {p.costPerHourUsd === undefined
-                ? t("common.none")
-                : t("players.costValue", { usd: p.costPerHourUsd.toFixed(4) })}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("players.heartbeat")}</dt>
-            <dd>{heartbeat}</dd>
-          </div>
-        </dl>
-      </button>
-      <div className="card-actions">
-        <button type="button" className="btn btn-small" onClick={onStart}>
-          {t("players.action.start")}
-        </button>
-        <button type="button" className="btn btn-small" onClick={onStop}>
-          {t("players.action.stop")}
-        </button>
-        <button type="button" className="btn btn-small" onClick={onRestart}>
-          {t("players.action.restart")}
-        </button>
-        <button type="button" className="btn btn-small btn-danger" onClick={onDelete}>
-          {t("players.action.delete")}
-        </button>
-      </div>
-    </section>
+      </td>
+      <td data-label={t("players.column.vitals")}>
+        <div className="vitals-cell">
+          <StatBar label={t("players.health")} value={player.health} max={20} kind="health" />
+          <StatBar label={t("players.food")} value={player.food} max={20} kind="food" />
+        </div>
+      </td>
+      <td data-label={t("players.goal")} className="cell-ellipsis">
+        {player.currentGoal ?? t("common.none")}
+      </td>
+      <td data-label={t("players.costPerHour")} className="cell-mono">
+        {player.costPerHourUsd === undefined
+          ? t("common.none")
+          : t("players.costValue", { usd: player.costPerHourUsd.toFixed(4) })}
+      </td>
+      <td data-label={t("players.heartbeat")} className="cell-mono">
+        {heartbeat}
+      </td>
+      <td data-label={t("players.column.actions")}>
+        <div className="row-actions">
+          <button type="button" className="btn btn-compact" disabled={!canStart} onClick={onStart}>
+            {t("players.action.start")}
+          </button>
+          <button type="button" className="btn btn-compact" disabled={!canStop} onClick={onStop}>
+            {t("players.action.stop")}
+          </button>
+          <button type="button" className="btn btn-compact" disabled={!canStop} onClick={onRestart}>
+            {t("players.action.restart")}
+          </button>
+          <button type="button" className="btn btn-compact" onClick={onDelete}>
+            {t("players.action.delete")}
+          </button>
+        </div>
+      </td>
+    </tr>
   );
 }

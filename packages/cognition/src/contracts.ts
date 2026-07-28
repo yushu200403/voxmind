@@ -158,6 +158,10 @@ export interface DecisionTrace {
   detail: {
     contextBlocks: string[];
     modelInputChars: number;
+    /** 本轮所有模型往返的请求次数。 */
+    modelCalls: number;
+    /** 系统提示、消息与工具定义在每次往返中重发的累计字符数。 */
+    modelRequestChars: number;
     toolCalls: Array<{ name: string; args: unknown; resultPreview: string }>;
     decision: DecisionOutput | null;
     error?: string;

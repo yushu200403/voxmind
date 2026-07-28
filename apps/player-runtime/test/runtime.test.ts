@@ -6,7 +6,7 @@
  * chat 直发 / config 热更 / lifecycle stop 优雅序列 / 重启恢复 / 连接失败重试不崩溃 /
  * 非法消息丢弃。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { domainError, err, type VoxEvent } from "@voxmind/core";
 import type { McAdapter } from "@voxmind/mc-adapter";
 import { createInMemoryPlayerStores } from "@voxmind/persistence";
@@ -50,6 +50,33 @@ describe("player-runtime · 启动", () => {
     expect(journal.some((j) => j.skill === "nav.goto" && j.status === "success")).toBe(true);
     // 每轮决策一条 trace 遥测
     expect(rig.parent.telemetry("trace").length).toBeGreaterThan(0);
+  });
+
+  it("服务器命令默认禁用，显式配置后才会触达适配器", async () => {
+    const commandDecision = decision({
+      nextAction: { kind: "server_command", serverCommand: { text: "/time set day" } },
+    });
+    const blocked = createRig({
+      scripts: {
+        "main-brain": [
+          { kind: "structured", value: commandDecision },
+          { kind: "structured", value: decision() },
+        ],
+      },
+    });
+    await blocked.runtime.start();
+    await flush();
+    expect(blocked.fake.ctl.actionLog().some((entry) => entry.action === "command")).toBe(false);
+
+    const allowed = createRig({
+      scripts: {
+        "main-brain": [{ kind: "structured", value: commandDecision }],
+      },
+      configOverrides: { cognition: { allowServerCommands: true } },
+    });
+    await allowed.runtime.start();
+    await flush();
+    expect(allowed.fake.ctl.actionLog().some((entry) => entry.action === "command")).toBe(true);
   });
 
   it("connect 失败：重试 3 次退避后报遥测，进程保持存活可继续 tick", async () => {
@@ -150,7 +177,7 @@ describe("player-runtime · 周期遥测与检查点", () => {
     expect(rig.parent.telemetry("heartbeat")).toHaveLength(2);
   });
 
-  it("state 每 5s 发出 StateSummary（self/连接/当前目标）", async () => {
+  it("state 每 5s 发出兼容摘要与最近一次真实局部态势", async () => {
     const rig = createRig({
       scripts: {
         "main-brain": [
@@ -177,6 +204,120 @@ describe("player-runtime · 周期遥测与检查点", () => {
     expect(snap).toMatchObject({ playerId: "p1", connection: "connected" });
     expect(snap?.health).toBe(20);
     expect(snap?.currentGoal).toBe("建立基地");
+    expect(snap?.worldView).toMatchObject({
+      observedAt: 0,
+      worldVersion: 1,
+      self: {
+        yaw: 0,
+        pitch: 0,
+        velocity: { x: 0, y: 0, z: 0 },
+        air: 300,
+        onGround: true,
+        inWater: false,
+        inLava: false,
+        gameMode: "survival",
+      },
+      env: {
+        timeOfDay: 1000,
+        phase: "day",
+        weather: "clear",
+        dimension: "overworld",
+      },
+      nearbyEntities: [],
+    });
+  });
+
+  it("worldView 按类别和距离排序附近实体并限制为 32 个", async () => {
+    const rig = createRig();
+    await rig.runtime.start();
+    rig.fake.ctl.setSelf({
+      yaw: 1.25,
+      pitch: -0.5,
+      velocity: { x: 0.2, y: 0, z: -0.1 },
+      air: 280,
+      inWater: true,
+    });
+    rig.fake.ctl.setEnv({ timeOfDay: 13_000, phase: "night", weather: "rain", biome: "plains" });
+
+    const categories = ["hostile", "player", "neutral", "passive", "other"] as const;
+    categories.forEach((category, index) => {
+      rig.fake.ctl.spawnEntity({
+        id: index + 1,
+        kind: category === "player" ? "player" : `${category}-mob`,
+        category,
+        position: { x: 30 - index * 5, y: 64, z: 0 },
+        distance: 999,
+        ...(category === "player" ? { username: "Steve" } : {}),
+      });
+    });
+    for (let index = 0; index < 30; index += 1) {
+      rig.fake.ctl.spawnEntity({
+        id: 100 + index,
+        kind: "modded-entity",
+        category: "unknown",
+        position: { x: 40 + index, y: 64, z: 0 },
+        distance: 999,
+      });
+    }
+    rig.fake.ctl.tick(1234);
+
+    rig.clock.advance(5000);
+    rig.runtime.tick();
+    await flush();
+
+    const worldView = rig.parent.telemetry("state").at(-1)?.snapshot.worldView;
+    expect(worldView).toMatchObject({
+      observedAt: 1234,
+      worldVersion: 1,
+      self: {
+        yaw: 1.25,
+        pitch: -0.5,
+        velocity: { x: 0.2, y: 0, z: -0.1 },
+        air: 280,
+        inWater: true,
+      },
+      env: {
+        timeOfDay: 13_000,
+        phase: "night",
+        weather: "rain",
+        dimension: "overworld",
+        biome: "plains",
+      },
+    });
+    expect(worldView?.env).not.toHaveProperty("lightLevel");
+    expect(worldView?.nearbyEntities).toHaveLength(32);
+    expect(worldView?.nearbyEntities?.slice(0, 5).map((entity) => entity.category)).toEqual([
+      "hostile",
+      "player",
+      "neutral",
+      "passive",
+      "other",
+    ]);
+    const unknownDistances =
+      worldView?.nearbyEntities
+        ?.filter((entity) => entity.category === "unknown")
+        .map((entity) => entity.distance) ?? [];
+    expect(unknownDistances).toEqual([...unknownDistances].sort((a, b) => a - b));
+  });
+
+  it("断线后 state 不继续上送陈旧 worldView", async () => {
+    const rig = createRig();
+    await rig.runtime.start();
+    rig.fake.ctl.tick(0);
+
+    rig.clock.advance(5000);
+    rig.runtime.tick();
+    await flush();
+    expect(rig.parent.telemetry("state").at(-1)?.snapshot.worldView).toBeDefined();
+
+    rig.fake.ctl.forceDisconnect("测试断线");
+    rig.clock.advance(5000);
+    rig.runtime.tick();
+    await flush();
+
+    const snapshot = rig.parent.telemetry("state").at(-1)?.snapshot;
+    expect(snapshot?.connection).toBe("disconnected");
+    expect(snapshot?.worldView).toBeUndefined();
   });
 
   it("检查点按 checkpointEverySec 周期写入，内容含目标树 + schemaVersion", async () => {
@@ -225,6 +366,98 @@ describe("player-runtime · 控制命令", () => {
     expect(events[0]?.payload).toMatchObject({ text: "去挖铁矿", origin: "ui" });
     const after = rig.parent.requests.filter((r) => r.req.routeKey === "main-brain").length;
     expect(after).toBeGreaterThan(before); // 玩家指令绕过合并窗口立即唤醒决策
+  });
+
+  it("暂停期间收到的 owner 指令在恢复后按顺序回放", async () => {
+    const rig = createRig();
+    await rig.runtime.start();
+    await flush();
+
+    rig.parent.command({ op: "lifecycle", action: "pause" });
+    await flush();
+    expect(rig.runtime.status().paused).toBe(true);
+
+    const events: Array<VoxEvent<{ text: string; origin: string }>> = [];
+    rig.runtime.bus.subscribe("control.command", (event) => {
+      events.push(event);
+    });
+    rig.parent.command({ op: "command", nl: "先检查目标栈" });
+    rig.parent.command({ op: "command", nl: "再清理过期目标" });
+    await flush();
+    expect(events).toHaveLength(0);
+    expect(
+      rig.logs.some(
+        (entry) =>
+          entry.event === "runtime.owner-command.queued" &&
+          (entry.ctx as { count?: number } | undefined)?.count === 2,
+      ),
+    ).toBe(true);
+
+    rig.parent.command({ op: "lifecycle", action: "resume" });
+    await flush();
+    expect(events.map((event) => event.payload)).toEqual([
+      { text: "先检查目标栈", origin: "ui" },
+      { text: "再清理过期目标", origin: "ui" },
+    ]);
+    expect(
+      rig.logs.some(
+        (entry) =>
+          entry.event === "runtime.owner-commands.replayed" &&
+          (entry.ctx as { count?: number } | undefined)?.count === 2,
+      ),
+    ).toBe(true);
+  });
+
+  it("暂停尚未完成时立即恢复，等待停止结束后只回放一次 owner 指令", async () => {
+    const rig = createRig();
+    await rig.runtime.start();
+    await flush();
+
+    let releaseStop: (() => void) | undefined;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    let markStopped: (() => void) | undefined;
+    const cognitionStopped = new Promise<void>((resolve) => {
+      markStopped = resolve;
+    });
+    const originalStop = rig.runtime.cognition.stop.bind(rig.runtime.cognition);
+    vi.spyOn(rig.runtime.cognition, "stop").mockImplementation(async () => {
+      await originalStop();
+      markStopped?.();
+      await stopGate;
+    });
+
+    const events: Array<VoxEvent<{ text: string; origin: string }>> = [];
+    rig.runtime.bus.subscribe("control.command", (event) => {
+      events.push(event);
+    });
+    const requestsBefore = rig.parent.requests.filter(
+      (request) => request.req.routeKey === "main-brain",
+    ).length;
+
+    rig.parent.command({ op: "lifecycle", action: "pause" });
+    await cognitionStopped;
+    rig.parent.command({ op: "command", nl: "恢复后检查周围是否安全" });
+    rig.parent.command({ op: "lifecycle", action: "resume" });
+    await flush();
+
+    expect(events).toHaveLength(0);
+    expect(rig.logs.some((entry) => entry.event === "runtime.owner-commands.replayed")).toBe(false);
+
+    releaseStop?.();
+    await flush();
+
+    expect(events.map((event) => event.payload)).toEqual([
+      { text: "恢复后检查周围是否安全", origin: "ui" },
+    ]);
+    expect(
+      rig.logs.filter((entry) => entry.event === "runtime.owner-commands.replayed"),
+    ).toHaveLength(1);
+    const requestsAfter = rig.parent.requests.filter(
+      (request) => request.req.routeKey === "main-brain",
+    ).length;
+    expect(requestsAfter).toBeGreaterThan(requestsBefore);
   });
 
   it("chat → bus control.chat + 直接经 adapter.chat.say 发声", async () => {

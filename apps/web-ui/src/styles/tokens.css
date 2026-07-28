@@ -1,0 +1,31 @@
+:root,
+:root[data-theme="light"] {
+  --paper: #ffffff;
+  --ink: #000000;
+  --line: #000000;
+  --inverse-paper: #000000;
+  --inverse-ink: #ffffff;
+  --muted-opacity: 0.62;
+  --disabled-opacity: 0.34;
+  --topbar-height: 54px;
+  --control-height: 36px;
+  --content-max: 1600px;
+}
+
+:root[data-theme="dark"] {
+  --paper: #000000;
+  --ink: #ffffff;
+  --line: #ffffff;
+  --inverse-paper: #ffffff;
+  --inverse-ink: #000000;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --paper: #000000;
+    --ink: #ffffff;
+    --line: #ffffff;
+    --inverse-paper: #ffffff;
+    --inverse-ink: #000000;
+  }
+}

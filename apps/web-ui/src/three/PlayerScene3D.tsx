@@ -1,85 +1,198 @@
 /**
- * 玩家详情页 3D 场景的 React 薄封装（懒加载 chunk 入口，默认导出）。
- * three 对象全部走 ref/场景类内部；React 只负责：把 WS state/stats 推进场景、
- * 死亡暗角/断线去饱和这两个 CSS 层特效、WebGL 不可用时的优雅降级。
+ * 玩家详情页局部态势的 React 包装：Three.js 只绘制真实观测坐标，
+ * HTML 数据栏负责说明观测范围、新鲜度和实体含义。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { PlayerStats, PlayerSummary } from "../api";
-import { PlayerScene } from "./player-scene";
+import type { EntityCategory, NearbyEntityView, PlayerSummary } from "../api";
+import { useTheme } from "../theme";
+import { PlayerScene, WORLD_VIEW_STALE_MS } from "./player-scene";
 import { useThreeScene } from "./use-three-scene";
 
 export interface PlayerScene3DProps {
   playerId: string;
   player: PlayerSummary | null;
-  stats: PlayerStats | null;
 }
 
-export default function PlayerScene3D({ playerId, player, stats }: PlayerScene3DProps) {
-  const { t } = useTranslation();
-  const [deathFlash, setDeathFlash] = useState(false);
-  const flashTimer = useRef(0);
+const ENTITY_CATEGORIES: readonly EntityCategory[] = [
+  "hostile",
+  "player",
+  "neutral",
+  "passive",
+  "other",
+  "unknown",
+];
+const EMPTY_ENTITIES: readonly NearbyEntityView[] = [];
 
+export default function PlayerScene3D({ playerId, player }: PlayerScene3DProps) {
+  const { t, i18n } = useTranslation();
+  const { resolved } = useTheme();
   const { hostRef, canvasRef, scene, failed } = useThreeScene(
-    (canvas) =>
-      new PlayerScene(canvas, playerId, {
-        onDeath: () => {
-          setDeathFlash(false);
-          window.clearTimeout(flashTimer.current);
-          // 下一帧重挂 class，保证连续死亡也能重放动画
-          requestAnimationFrame(() => {
-            setDeathFlash(true);
-          });
-          flashTimer.current = window.setTimeout(() => {
-            setDeathFlash(false);
-          }, 900);
-        },
-      }),
+    (canvas) => new PlayerScene(canvas, resolved),
   );
 
-  useEffect(
-    () => () => {
-      window.clearTimeout(flashTimer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    scene?.setTheme(resolved);
+  }, [scene, resolved]);
 
-  // WS 数据推送：player/stats 引用变化即差分更新场景
+  const observedAt = player?.worldView?.observedAt;
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (observedAt === undefined || player?.connection !== "connected") return;
+    const current = Date.now();
+    setNow(current);
+    const remaining = observedAt + WORLD_VIEW_STALE_MS - current;
+    const timer = window.setTimeout(
+      () => {
+        setNow(Date.now());
+      },
+      Math.max(0, remaining) + 50,
+    );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [observedAt, player?.connection]);
+
+  const hasObservation = player?.position !== undefined && observedAt !== undefined;
+  const observationLive =
+    hasObservation &&
+    player?.connection === "connected" &&
+    now - observedAt <= WORLD_VIEW_STALE_MS;
+
   useEffect(() => {
     if (scene === null) return;
     scene.update({
+      playerId,
+      observationLive,
       position: player?.position ?? null,
-      yaw: player?.yaw ?? null,
-      health: player?.health ?? null,
-      food: player?.food ?? null,
       dimension: player?.dimension ?? null,
-      deaths: stats?.deaths ?? null,
-      advancements: stats?.advancements.length ?? null,
+      worldView: player?.worldView ?? null,
     });
-  }, [scene, player, stats]);
+  }, [scene, playerId, observationLive, player]);
+
+  const entities = player?.worldView?.nearbyEntities ?? EMPTY_ENTITIES;
+  const counts = useMemo(
+    () =>
+      ENTITY_CATEGORIES.map((category) => ({
+        category,
+        count: entities.filter((entity) => entity.category === category).length,
+      })).filter((item) => item.count > 0),
+    [entities],
+  );
+  const observationStale =
+    hasObservation && player?.connection === "connected" && !observationLive;
+  const observationLabel = observationLive
+    ? t("three.observed")
+    : observationStale
+      ? t("three.stale")
+      : hasObservation
+      ? t("three.frozen")
+      : t("three.waiting");
+  const environment = player?.worldView?.env;
 
   if (failed) {
     return (
-      <section className="card scene3d-card scene3d-fallback">
-        <p className="muted">{t("three.unavailable")}</p>
+      <section className="scene-panel scene3d-fallback">
+        <header className="panel-titlebar">
+          <h2>{t("three.title")}</h2>
+        </header>
+        <p className="sheet-message">{t("three.unavailable")}</p>
       </section>
     );
   }
 
-  // 世界连接断开 → 去饱和 + 雪花噪点（CSS 层，重连自动恢复）
-  const degraded = player === null || player.connection !== "connected";
-
   return (
-    <section
-      className={`card scene3d-card${degraded ? " scene3d-degraded" : ""}`}
-      aria-label={t("three.title")}
-    >
-      <div ref={hostRef} className="scene3d-host">
-        <canvas ref={canvasRef} className="scene3d-canvas" />
-        <span className="scene3d-label">{t("three.title")}</span>
-        <div className="scene3d-noise" aria-hidden="true" />
-        {deathFlash ? <div className="scene3d-vignette" aria-hidden="true" /> : null}
+    <section className="scene-panel" aria-label={t("three.title")} data-player-id={playerId}>
+      <header className="panel-titlebar">
+        <div>
+          <h2>{t("three.title")}</h2>
+          <span>{t("three.scope")}</span>
+        </div>
+        <span className={`observation-state${observationLive ? " is-live" : ""}`}>
+          {observationLabel}
+        </span>
+      </header>
+      <div className="scene3d-layout">
+        <div ref={hostRef} className="scene3d-host">
+          <canvas ref={canvasRef} className="scene3d-canvas" />
+          {!hasObservation ? (
+            <div className="scene3d-empty">
+              <strong>{t("three.noObservation")}</strong>
+              <span>{t("three.noObservationHint")}</span>
+            </div>
+          ) : null}
+          <div className="scene-axis-labels" aria-hidden="true">
+            <span className="axis-x">X</span>
+            <span className="axis-z">Z</span>
+          </div>
+        </div>
+        <aside className="scene-readout">
+          <dl className="readout-grid">
+            <div>
+              <dt>{t("three.observedAt")}</dt>
+              <dd>
+                {observedAt === undefined
+                  ? t("common.none")
+                  : new Date(observedAt).toLocaleTimeString(i18n.language)}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("detail.position")}</dt>
+              <dd>
+                {player?.position === undefined
+                  ? t("common.none")
+                  : `${player.position.x.toFixed(1)}, ${player.position.y.toFixed(1)}, ${player.position.z.toFixed(1)}`
+                }
+              </dd>
+            </div>
+            <div>
+              <dt>{t("detail.dimension")}</dt>
+              <dd>{player?.dimension ?? t("common.none")}</dd>
+            </div>
+            <div>
+              <dt>{t("three.environment")}</dt>
+              <dd>
+                {environment === undefined
+                  ? t("common.none")
+                  : t("three.environmentValue", {
+                      phase: t(`three.phase.${environment.phase}`),
+                      weather: t(`three.weather.${environment.weather}`),
+                    })}
+              </dd>
+            </div>
+          </dl>
+
+          <div className="entity-summary">
+            <h3>{t("three.entities", { count: entities.length })}</h3>
+            {counts.length === 0 ? (
+              <p>{t("three.entitiesEmpty")}</p>
+            ) : (
+              <ul className="entity-legend">
+                {counts.map(({ category, count }) => (
+                  <li key={category}>
+                    <span className={`entity-symbol entity-${category}`} aria-hidden="true" />
+                    <span>{t(`three.category.${category}`)}</span>
+                    <strong>{count}</strong>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {entities.length > 0 ? (
+            <ol className="nearest-entities" aria-label={t("three.nearestEntities")}>
+              {entities.slice(0, 8).map((entity) => (
+                <li key={entity.id}>
+                  <span>{entity.username ?? entity.kind}</span>
+                  <span>{t("three.distance", { distance: entity.distance.toFixed(1) })}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </aside>
       </div>
+      <footer className="scene-note">{t("three.disclaimer")}</footer>
     </section>
   );
 }

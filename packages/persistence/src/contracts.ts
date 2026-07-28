@@ -152,11 +152,19 @@ export interface PlayerRow {
   createdAt: number;
 }
 
+export interface PlayerSettingsUpdate {
+  serverRef: string;
+  personaJson: string;
+  lang: string;
+  configOverridesJson: string;
+}
+
 export interface PlayerRepo {
   create(row: PlayerRow): Promise<void>;
   byId(id: string): Promise<PlayerRow | null>;
   list(): Promise<PlayerRow[]>;
   updateStatus(id: string, status: PlayerRow["status"]): Promise<void>;
+  updateSettings(id: string, update: PlayerSettingsUpdate): Promise<void>;
   updateConfig(id: string, configOverridesJson: string): Promise<void>;
   updatePersona(id: string, personaJson: string, lang: string): Promise<void>;
   delete(id: string): Promise<void>;

@@ -3,6 +3,7 @@
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 
 export type ToastKind = "info" | "error";
 export type PushToast = (text: string, kind?: ToastKind) => void;
@@ -20,6 +21,7 @@ export function useToast(): PushToast {
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
   const [items, setItems] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
 
@@ -34,10 +36,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={push}>
       {children}
-      <div className="toast-host" role="status">
-        {items.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`}>
-            {t.text}
+      <div className="toast-host" aria-live="polite" aria-relevant="additions">
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className={`toast toast-${item.kind}`}
+            role={item.kind === "error" ? "alert" : "status"}
+          >
+            <span>{item.text}</span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("common.close")}
+              onClick={() => {
+                setItems((current) => current.filter((candidate) => candidate.id !== item.id));
+              }}
+            >
+              ×
+            </button>
           </div>
         ))}
       </div>

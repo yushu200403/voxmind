@@ -306,6 +306,7 @@ export interface RigOpts {
   cognitionCfg?: Record<string, unknown>;
   owners?: string[];
   inventory?: ItemStack[];
+  serverCommandError?: string;
 }
 
 export type LogSink = Array<{ level: LogLevel; event: string; ctx?: LogContext }>;
@@ -446,6 +447,7 @@ export function createRig(opts?: RigOpts): CogRig {
     },
     serverCommand: async (text) => {
       serverCommands.push(text);
+      if (opts?.serverCommandError !== undefined) throw new Error(opts.serverCommandError);
       return "ok: 已执行";
     },
     audit: (action, detail) => {

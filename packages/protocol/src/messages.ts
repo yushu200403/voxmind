@@ -40,6 +40,61 @@ export const HealthStatusSchema = z.object({
 });
 export type HealthStatus = z.infer<typeof HealthStatusSchema>;
 
+const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+const WorldViewVec3Schema = z.object({
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+});
+
+export const WorldViewSelfSchema = z.object({
+  yaw: z.number(),
+  pitch: z.number(),
+  velocity: WorldViewVec3Schema,
+  air: z.number(),
+  onGround: z.boolean(),
+  inWater: z.boolean(),
+  inLava: z.boolean(),
+  gameMode: z.enum(["survival", "creative", "adventure", "spectator"]),
+});
+export type WorldViewSelf = z.infer<typeof WorldViewSelfSchema>;
+
+export const WorldViewEnvSchema = z.object({
+  timeOfDay: z.number(),
+  phase: z.enum(["day", "dusk", "night", "dawn"]),
+  weather: z.enum(["clear", "rain", "thunder"]),
+  dimension: z.enum(["overworld", "the_nether", "the_end"]),
+  biome: z.string().optional(),
+  lightLevel: z.number().int().min(0).max(15).optional(),
+});
+export type WorldViewEnv = z.infer<typeof WorldViewEnvSchema>;
+
+export const NearbyEntitySchema = z.object({
+  id: z.number().int().min(0),
+  kind: z.string(),
+  category: z.enum(["hostile", "player", "neutral", "passive", "other", "unknown"]),
+  position: WorldViewVec3Schema,
+  distance: z.number().min(0),
+  health: z.number().optional(),
+  username: z.string().optional(),
+  aimingAtMe: z.union([z.boolean(), z.literal("unknown")]).optional(),
+});
+export type NearbyEntity = z.infer<typeof NearbyEntitySchema>;
+
+/**
+ * Runtime 最近一次真实世界观测的有界视图。
+ * self/env/nearbyEntities 缺失表示该观测批次没有对应数据，不得由发送端补默认值。
+ */
+export const WorldViewSchema = z.object({
+  observedAt: z.number().min(0).max(MAX_TIMESTAMP_MS),
+  worldVersion: z.number().int().min(0),
+  self: WorldViewSelfSchema.optional(),
+  env: WorldViewEnvSchema.optional(),
+  nearbyEntities: z.array(NearbyEntitySchema).max(32).optional(),
+});
+export type WorldView = z.infer<typeof WorldViewSchema>;
+
 export const StateSummarySchema = z.object({
   playerId: z.string(),
   connection: z.enum(["connecting", "connected", "disconnected", "kicked"]),
@@ -49,6 +104,7 @@ export const StateSummarySchema = z.object({
   dimension: z.string().optional(),
   currentGoal: z.string().optional(),
   currentSkill: z.string().optional(),
+  worldView: WorldViewSchema.optional(),
 });
 export type StateSummary = z.infer<typeof StateSummarySchema>;
 

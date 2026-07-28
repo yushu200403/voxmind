@@ -4,10 +4,9 @@
  * 自带错误边界：chunk 加载失败或场景抛错 → 渲染占位/空，绝不白屏。
  */
 import { Component, lazy, Suspense, type ReactNode } from "react";
-import type { PlayerStats, PlayerSummary } from "../api";
+import type { PlayerSummary } from "../api";
 
 const PlayerScene3DLazy = lazy(() => import("./PlayerScene3D"));
-const HeroBanner3DLazy = lazy(() => import("./HeroBanner3D"));
 
 interface BoundaryProps {
   placeholder: ReactNode;
@@ -29,26 +28,14 @@ class SceneBoundary extends Component<BoundaryProps, { failed: boolean }> {
 export interface PlayerScene3DCardProps {
   playerId: string;
   player: PlayerSummary | null;
-  stats: PlayerStats | null;
 }
 
-/** 玩家详情页顶部通栏 3D 卡片（加载期间以同高占位避免布局跳动）。 */
+/** 玩家详情页局部态势（加载期间以同高占位避免布局跳动）。 */
 export function PlayerScene3DCard(props: PlayerScene3DCardProps) {
   return (
     <SceneBoundary placeholder={null}>
-      <Suspense fallback={<section className="card scene3d-card" aria-hidden="true" />}>
+      <Suspense fallback={<section className="scene-panel scene3d-loading" aria-hidden="true" />}>
         <PlayerScene3DLazy {...props} />
-      </Suspense>
-    </SceneBoundary>
-  );
-}
-
-/** 玩家列表页头部装饰横幅。 */
-export function HeroBanner() {
-  return (
-    <SceneBoundary placeholder={null}>
-      <Suspense fallback={<div className="hero3d" aria-hidden="true" />}>
-        <HeroBanner3DLazy />
       </Suspense>
     </SceneBoundary>
   );

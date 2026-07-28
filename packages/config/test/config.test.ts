@@ -50,6 +50,8 @@ describe("默认层", () => {
     expect(cfg.gatekeeper.schedulerTickMs).toBe(100);
     expect(cfg.gatekeeper.p1MaxWaitMs).toBe(300);
     expect(cfg.gatekeeper.situationCallsPerMinute).toBe(12);
+    expect(cfg.cognition.allowServerCommands).toBe(false);
+    expect(cfg.memory.recentHistoryLimit).toBe(32);
     expect(cfg.player.owners).toEqual([]);
     expect(cfg.control.apiPort).toBe(7860);
   });
@@ -103,6 +105,23 @@ describe("环境变量层", () => {
     const file = makeTmpFile("config.json", JSON.stringify({ server: { port: 25001 } }));
     const cfg = load({ globalFile: file, env: { VOXMIND_SERVER_PORT: "25002" } }).current();
     expect(cfg.server.port).toBe(25002);
+  });
+
+  it("服务器命令闸门与记忆窗口可由环境变量覆盖", () => {
+    const cfg = load({
+      env: {
+        VOXMIND_ALLOW_SERVER_COMMANDS: "true",
+        VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "28",
+      },
+    }).current();
+    expect(cfg.cognition.allowServerCommands).toBe(true);
+    expect(cfg.memory.recentHistoryLimit).toBe(28);
+  });
+
+  it("拒绝含糊的布尔值与越界记忆窗口", () => {
+    expect(loadConfig({ env: { VOXMIND_ALLOW_SERVER_COMMANDS: "yes" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "24" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "51" } }).ok).toBe(false);
   });
 
   it("态势距离、时间窗和调用额度可由环境变量覆盖", () => {

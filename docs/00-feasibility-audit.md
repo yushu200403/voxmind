@@ -18,8 +18,8 @@ VoxMind 的总体方向**可以实施**：Mineflayer 能连接 Java 版 1.21.1�
 | 游戏范围 | Minecraft Java 1.21.1；只连接用户提供的局域网或远程服务器 |
 | 游戏服务边界 | 项目不下载、不启动、不停止、不配置、不管理 Minecraft 服务器 |
 | 登录 | 默认 `offline`；可选 Microsoft 正版登录 |
-| 行为能力 | 以 Mineflayer、插件、协议及服务器账户实际权限为上限；若账户有管理员权限，允许通过聊天命令执行服务器指令 |
-| 指令来源与信任 | 每玩家配置 `player.owners`（可指挥该 AI 的玩家名单，创建时指定，可改）；owner 的聊天/指令可 push 目标、可产生服务器命令类动作；非 owner 聊天仅作社交应答与情报，不得转化为目标或命令；控制面指令视同 owner（见 03） |
+| 行为能力 | 以 Mineflayer、插件、协议及服务器账户实际权限为能力上限；服务器命令默认关闭，显式开启后才允许通过聊天命令执行服务器指令 |
+| 指令来源与信任 | 每玩家配置 `player.owners`（可指挥该 AI 的玩家名单，创建时指定，可改）；owner 的聊天/指令可 push 目标，服务器命令还须通过全局能力闸门；非 owner 聊天仅作社交应答与情报，不得转化为目标或命令；控制面指令视同 owner（见 03） |
 | 模型协议 | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini `generateContent` 四类；默认 Chat Completions |
 | 存储 | 每玩家数据（长期记忆、目标栈、检查点、事件日志、技能日志、库存快照）在所有部署形态下存放于该玩家数据目录/卷内的 SQLite（含 FTS5）；PostgreSQL（Docker Compose 必须部署）只承载控制面共享数据（players/users/audit/costs/decision_traces）；知识库为只读 SQLite FTS5 产物随发行包/镜像分发；不使用 Redis |
 | 攻略语料 | 默认发行包内置自研策展攻略语料（版权自有、可再分发）：通关主干中英双语 ≥60 篇，M2 交付首批 ≥30 篇（至铁器时代 + 下界入门），M7 前补齐；同时保留用户自备 Wiki 导出导入通道（合规责任归部署者） |
