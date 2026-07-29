@@ -222,7 +222,10 @@
   }
 
   .scene3d-host {
+    height: 360px;
     min-height: 360px;
+    max-height: 360px;
+    flex: 0 0 360px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
