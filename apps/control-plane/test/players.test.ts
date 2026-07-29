@@ -493,7 +493,7 @@ describe("traces / costs REST", () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it("GET costs?windowSec 按窗口聚合", async () => {
+  it("GET costs 与 token-usage 按窗口聚合", async () => {
     const row = await createPlayer(env);
     const now = env.clock.now();
     await env.stores.costs.append({
@@ -504,7 +504,7 @@ describe("traces / costs REST", () => {
       endpointId: "fake-ep",
       model: "fake-model",
       inTok: 100,
-      cachedTok: 0,
+      cachedTok: 40,
       outTok: 20,
       usd: 0.01,
       ts: now - 10_000,
@@ -517,7 +517,7 @@ describe("traces / costs REST", () => {
       endpointId: "fake-ep",
       model: "fake-model",
       inTok: 50,
-      cachedTok: 0,
+      cachedTok: 10,
       outTok: 10,
       usd: 0.005,
       ts: now - 7_200_000, // 2 小时前，超出窗口
@@ -530,11 +530,32 @@ describe("traces / costs REST", () => {
     const body = res.json() as {
       windowSec: number;
       inTok: number;
+      cachedTok: number;
       outTok: number;
       usd: number;
       usdKnown: boolean;
     };
-    expect(body).toMatchObject({ windowSec: 3600, inTok: 100, outTok: 20, usdKnown: true });
+    expect(body).toMatchObject({
+      windowSec: 3600,
+      inTok: 100,
+      cachedTok: 40,
+      outTok: 20,
+      usdKnown: true,
+    });
     expect(body.usd).toBeCloseTo(0.01);
+
+    const usageRes = await env.app.inject({
+      method: "GET",
+      url: `/api/v1/players/${row.id}/token-usage`,
+    });
+    expect(usageRes.statusCode).toBe(200);
+    expect(usageRes.json()).toEqual({
+      windows: {
+        hour: { cachedInputTokens: 40, uncachedInputTokens: 60, outputTokens: 20 },
+        day: { cachedInputTokens: 50, uncachedInputTokens: 100, outputTokens: 30 },
+        week: { cachedInputTokens: 50, uncachedInputTokens: 100, outputTokens: 30 },
+        total: { cachedInputTokens: 50, uncachedInputTokens: 100, outputTokens: 30 },
+      },
+    });
   });
 });

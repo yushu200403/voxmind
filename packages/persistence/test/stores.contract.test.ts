@@ -546,19 +546,25 @@ for (const engine of engines) {
     describe("costs", () => {
       it("append/sumSince/list；usd 部分未知时 usdKnown=false", async () => {
         const c = ctx.control.costs;
-        await c.append(costRow({ id: "c1", ts: 1000, inTok: 100, outTok: 50, usd: 0.01 }));
-        await c.append(costRow({ id: "c2", ts: 2000, inTok: 200, outTok: 80, usd: 0.02 }));
-        await c.append(costRow({ id: "c3", ts: 3000, inTok: 10, outTok: 5 })); // usd 未知
+        await c.append(
+          costRow({ id: "c1", ts: 1000, inTok: 100, cachedTok: 30, outTok: 50, usd: 0.01 }),
+        );
+        await c.append(
+          costRow({ id: "c2", ts: 2000, inTok: 200, cachedTok: 60, outTok: 80, usd: 0.02 }),
+        );
+        await c.append(costRow({ id: "c3", ts: 3000, inTok: 10, cachedTok: 4, outTok: 5 })); // usd 未知
         await c.append(costRow({ id: "other", playerId: "p9", ts: 2500, inTok: 999, outTok: 999, usd: 9 }));
 
         const all = await c.sumSince("p1", 0);
         expect(all.inTok).toBe(310);
+        expect(all.cachedTok).toBe(94);
         expect(all.outTok).toBe(135);
         expect(all.usd).toBeCloseTo(0.03);
         expect(all.usdKnown).toBe(false);
 
         const since2000 = await c.sumSince("p1", 2000);
         expect(since2000.inTok).toBe(210);
+        expect(since2000.cachedTok).toBe(64);
 
         const known = await c.sumSince("p1", 1500);
         expect(known.usdKnown).toBe(false);
@@ -566,7 +572,7 @@ for (const engine of engines) {
         expect(onlyKnown.usd).toBeCloseTo(0.03);
 
         const empty = await c.sumSince("p1", 99999);
-        expect(empty).toEqual({ inTok: 0, outTok: 0, usd: 0, usdKnown: true });
+        expect(empty).toEqual({ inTok: 0, cachedTok: 0, outTok: 0, usd: 0, usdKnown: true });
 
         expect((await c.list({ playerId: "p1", limit: 10 })).map((r) => r.id)).toEqual(["c3", "c2", "c1"]);
         expect((await c.list({ playerId: "p1", sinceTs: 2000, limit: 10 })).map((r) => r.id)).toEqual(["c3", "c2"]);

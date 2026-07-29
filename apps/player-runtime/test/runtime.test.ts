@@ -49,7 +49,16 @@ describe("player-runtime · 启动", () => {
     expect(journal.some((j) => j.skill === "nav.goto" && j.status === "started")).toBe(true);
     expect(journal.some((j) => j.skill === "nav.goto" && j.status === "success")).toBe(true);
     // 每轮决策一条 trace 遥测
-    expect(rig.parent.telemetry("trace").length).toBeGreaterThan(0);
+    const traces = rig.parent.telemetry("trace");
+    expect(traces.length).toBeGreaterThan(0);
+    expect(traces[0]?.item.summary).toMatchObject({
+      trigger: "recovery",
+      nextAction: "skill",
+      nextActionDetail: {
+        kind: "skill",
+        skill: { name: "nav.goto", args: { x: 3, y: 64, z: 0 } },
+      },
+    });
   });
 
   it("服务器命令默认禁用，显式配置后才会触达适配器", async () => {

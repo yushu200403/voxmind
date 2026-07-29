@@ -123,33 +123,28 @@
   border: 0;
 }
 
-.control-bar {
-  min-height: 48px;
-  border-bottom: 1px solid var(--line);
+.detail-controls {
+  min-width: 0;
   display: flex;
   align-items: stretch;
+  justify-content: flex-end;
+  border-left: 1px solid var(--line);
   overflow-x: auto;
 }
 
-.control-bar-label {
-  min-width: 76px;
-  padding: 0 10px;
-  border-right: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  font-weight: 800;
-  text-transform: uppercase;
-  background: var(--surface-muted);
-}
-
 .control-group {
+  flex: 0 0 auto;
   display: flex;
   align-items: stretch;
   border-right: 1px solid var(--line);
 }
 
+.control-group:last-child {
+  border-right: 0;
+}
+
 .control-group .btn {
-  min-height: 46px;
+  min-height: 52px;
   border-width: 0 1px 0 0;
 }
 
@@ -202,8 +197,7 @@
 .command-box {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  border: 1px solid var(--line);
-  margin-top: -1px;
+  border-top: 1px solid var(--line);
 }
 
 .command-box input {
@@ -218,10 +212,57 @@
   border-width: 0 0 0 1px;
 }
 
+.trace-table-shell {
+  --trace-columns:
+    fit-content(108px)
+    minmax(132px, 0.85fr)
+    minmax(240px, 1.8fr)
+    minmax(200px, 1.2fr);
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow-x: auto;
+}
+
+.trace-table-head,
 .trace-list {
+  min-width: 780px;
+}
+
+.trace-table-head {
+  flex: 0 0 auto;
+}
+
+.trace-table-header {
+  min-height: 32px;
+  display: grid;
+  grid-template-columns: var(--trace-columns);
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.trace-table-header > span {
+  min-width: 0;
+  padding: 7px 8px;
+  border-right: 1px solid var(--inverse-ink);
+}
+
+.trace-table-header > span:last-child {
+  border-right: 0;
+}
+
+.trace-list {
+  min-height: 0;
   flex: 1;
   list-style: none;
   padding: 0;
+  overflow-x: visible;
+  overflow-y: auto;
 }
 
 .trace-row {
@@ -231,11 +272,7 @@
 .trace-row summary {
   min-height: 42px;
   display: grid;
-  grid-template-columns:
-    fit-content(104px)
-    minmax(120px, 0.8fr)
-    minmax(200px, 1.7fr)
-    minmax(132px, 1fr);
+  grid-template-columns: var(--trace-columns);
   align-items: stretch;
   cursor: pointer;
   list-style: none;
@@ -267,13 +304,6 @@
   border-right: 0;
 }
 
-.trace-field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.trace-field em,
 .trace-detail em {
   opacity: var(--muted-opacity);
   font-size: 9px;
@@ -371,6 +401,49 @@
 
 .items-table {
   font-size: 11px;
+}
+
+.stats-subhead-first {
+  margin-top: 0;
+}
+
+.token-usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 10px;
+}
+
+.token-usage-table th,
+.token-usage-table td {
+  border: 1px solid var(--line);
+  padding: 7px 8px;
+  text-align: right;
+}
+
+.token-usage-table thead th {
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+  font-size: 9px;
+  line-height: 1.25;
+  text-transform: uppercase;
+}
+
+.token-usage-table th:first-child {
+  width: 19%;
+  text-align: left;
+}
+
+.token-usage-table td {
+  white-space: nowrap;
+}
+
+.token-usage-table tbody th {
+  background: var(--surface-subtle);
+}
+
+.token-usage-table tbody tr:nth-child(even) td {
+  background: var(--surface-subtle);
 }
 
 .items-table th {

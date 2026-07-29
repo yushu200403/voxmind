@@ -200,7 +200,16 @@ export interface CostRow {
 
 export interface CostRepo {
   append(row: CostRow): Promise<void>;
-  sumSince(playerId: string, sinceTs: number): Promise<{ inTok: number; outTok: number; usd: number; usdKnown: boolean }>;
+  sumSince(
+    playerId: string,
+    sinceTs: number,
+  ): Promise<{
+    inTok: number;
+    cachedTok: number;
+    outTok: number;
+    usd: number;
+    usdKnown: boolean;
+  }>;
   list(q: { playerId?: string; sinceTs?: number; limit: number }): Promise<CostRow[]>;
 }
 

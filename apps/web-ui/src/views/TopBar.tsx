@@ -24,9 +24,7 @@ export function TopBar({ wsStatus }: { wsStatus: WsStatus }) {
   return (
     <header className="topbar">
       <div className="brand" aria-label="VoxMind">
-        <span className="brand-mark" aria-hidden="true">
-          VM
-        </span>
+        <img className="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
         <span>VoxMind</span>
       </div>
       <div className="topbar-right">

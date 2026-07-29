@@ -426,17 +426,19 @@ export function createInMemoryControlStores(opts?: OpenStoresOptions): ControlSt
       }),
     async sumSince(playerId, sinceTs) {
       let inTok = 0;
+      let cachedTok = 0;
       let outTok = 0;
       let usd = 0;
       let usdKnown = true;
       for (const { row } of costs) {
         if (row.playerId !== playerId || row.ts < sinceTs) continue;
         inTok += row.inTok;
+        cachedTok += row.cachedTok;
         outTok += row.outTok;
         if (row.usd === undefined) usdKnown = false;
         else usd += row.usd;
       }
-      return { inTok, outTok, usd, usdKnown };
+      return { inTok, cachedTok, outTok, usd, usdKnown };
     },
     async list(q) {
       let rows = [...costs];

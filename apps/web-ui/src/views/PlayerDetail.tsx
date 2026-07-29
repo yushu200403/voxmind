@@ -19,6 +19,7 @@ import {
   type PlayerStats,
   type PlayerStatus,
   type PlayerSummary,
+  type PlayerTokenUsage,
   type TraceItem,
   type Vec3,
   type WsClient,
@@ -45,6 +46,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
   const [player, setPlayer] = useState<PlayerSummary | null>(initial);
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [stats, setStats] = useState<PlayerStats | null>(null);
+  const [tokenUsage, setTokenUsage] = useState<PlayerTokenUsage | null>(null);
 
   const reportError = useCallback(
     (err: unknown) => {
@@ -79,11 +81,19 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       .catch(reportError);
   }, [playerId, reportError]);
 
+  const refreshTokenUsage = useCallback(() => {
+    api
+      .getTokenUsage(playerId)
+      .then(setTokenUsage)
+      .catch(reportError);
+  }, [playerId, reportError]);
+
   useEffect(() => {
     refreshPlayer();
     refreshTraces();
     refreshStats();
-  }, [refreshPlayer, refreshTraces, refreshStats]);
+    refreshTokenUsage();
+  }, [refreshPlayer, refreshTraces, refreshStats, refreshTokenUsage]);
 
   // WS：state 快照合并、traces 增量、events 状态变化、stats 整份覆盖
   useEffect(() => {
@@ -92,6 +102,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       playerChannel(playerId, "traces"),
       playerChannel(playerId, "events"),
       playerChannel(playerId, "stats"),
+      playerChannel(playerId, "cost"),
     ];
     ws.subscribe(channels);
     const off = ws.onEvent((ev) => {
@@ -99,6 +110,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       if (ev.kind === "resync") {
         if (ev.channel.endsWith(":traces")) refreshTraces();
         else if (ev.channel.endsWith(":stats")) refreshStats();
+        else if (ev.channel.endsWith(":cost")) refreshTokenUsage();
         else refreshPlayer();
         return;
       }
@@ -117,6 +129,8 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       } else if (ev.channel.endsWith(":stats")) {
         const next = normalizePlayerStats(ev.payload);
         if (next !== null) setStats(next); // 整份覆盖（stats 是累计快照，非增量）
+      } else if (ev.channel.endsWith(":cost")) {
+        refreshTokenUsage();
       } else {
         const status = extractPlayerStatus(ev.payload);
         if (status !== null) {
@@ -128,7 +142,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
       off();
       ws.unsubscribe(channels);
     };
-  }, [playerId, ws, refreshPlayer, refreshTraces, refreshStats]);
+  }, [playerId, ws, refreshPlayer, refreshTraces, refreshStats, refreshTokenUsage]);
 
   const doAction = useCallback(
     (action: () => Promise<unknown>, okKey: string) => {
@@ -148,20 +162,18 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         <button type="button" className="btn" onClick={onBack}>
           ← {t("common.back")}
         </button>
-        <div className="detail-title">
+        <div className="detail-identity">
+          {player !== null ? <StatusBadge status={player.status} /> : null}
           <h1>{player?.name ?? playerId}</h1>
-          <span>{playerId}</span>
         </div>
-        {player !== null ? <StatusBadge status={player.status} /> : null}
+        <ControlBar
+          status={player?.status}
+          playerName={player?.name ?? playerId}
+          onAction={(fn, okKey) => {
+            doAction(() => fn(playerId), okKey);
+          }}
+        />
       </header>
-
-      <ControlBar
-        status={player?.status}
-        playerName={player?.name ?? playerId}
-        onAction={(fn, okKey) => {
-          doAction(() => fn(playerId), okKey);
-        }}
-      />
 
       <div className="detail-workspace">
         <PlayerScene3DCard key={playerId} playerId={playerId} player={player} />
@@ -224,15 +236,25 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
           {traces.length === 0 ? (
             <p className="sheet-message">{t("detail.tracesEmpty")}</p>
           ) : (
-            <ol className="trace-list">
-              {traces.map((tr) => (
-                <TraceRow key={tr.id} trace={tr} />
-              ))}
-            </ol>
+            <div className="trace-table-shell" role="table">
+              <div className="trace-table-head" role="rowgroup">
+                <div className="trace-table-header" role="row">
+                  <span role="columnheader">{t("detail.trace.time")}</span>
+                  <span role="columnheader">{t("detail.trace.trigger")}</span>
+                  <span role="columnheader">{t("detail.trace.decision")}</span>
+                  <span role="columnheader">{t("detail.trace.next")}</span>
+                </div>
+              </div>
+              <ol className="trace-list" role="rowgroup">
+                {traces.map((tr) => (
+                  <TraceRow key={tr.id} trace={tr} />
+                ))}
+              </ol>
+            </div>
           )}
         </section>
 
-        <StatsPanel stats={stats} />
+        <StatsPanel stats={stats} tokenUsage={tokenUsage} />
       </div>
     </main>
   );
@@ -256,8 +278,7 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
   const isRunning = status === "running";
   return (
     <>
-      <section className="control-bar" aria-label={t("detail.controlsTitle")}>
-        <span className="control-bar-label">{t("detail.controlsTitle")}</span>
+      <section className="detail-controls" aria-label={t("detail.controlsTitle")}>
         <div className="control-group">
         <button
           type="button"
@@ -355,7 +376,13 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
 
 // ── 统计面板 ───────────────────────────────────────────
 
-function StatsPanel({ stats }: { stats: PlayerStats | null }) {
+function StatsPanel({
+  stats,
+  tokenUsage,
+}: {
+  stats: PlayerStats | null;
+  tokenUsage: PlayerTokenUsage | null;
+}) {
   const { t } = useTranslation();
 
   const topItems = useMemo(() => {
@@ -368,10 +395,19 @@ function StatsPanel({ stats }: { stats: PlayerStats | null }) {
   return (
     <section className="sheet-panel stats-panel">
       <h2 className="panel-heading">{t("detail.statsTitle")}</h2>
-      {stats === null ? (
-        <p className="sheet-message">{t("detail.stats.empty")}</p>
-      ) : (
-        <div className="stats-content">
+      <div className="stats-content">
+        <h3 className="stats-subhead stats-subhead-first">{t("detail.stats.tokenUsage")}</h3>
+        {tokenUsage === null ? (
+          <p className="muted">{t("detail.stats.tokenUsageEmpty")}</p>
+        ) : (
+          <TokenUsageTable usage={tokenUsage} />
+        )}
+
+        <h3 className="stats-subhead">{t("detail.stats.gameStats")}</h3>
+        {stats === null ? (
+          <p className="muted">{t("detail.stats.empty")}</p>
+        ) : (
+          <>
           <div className="stats-grid">
             <StatTile
               label={t("detail.stats.deaths")}
@@ -441,9 +477,42 @@ function StatsPanel({ stats }: { stats: PlayerStats | null }) {
               </tbody>
             </table>
           )}
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </section>
+  );
+}
+
+function TokenUsageTable({ usage }: { usage: PlayerTokenUsage }) {
+  const { t } = useTranslation();
+  const rows = [
+    ["hour", usage.hour],
+    ["day", usage.day],
+    ["week", usage.week],
+    ["total", usage.total],
+  ] as const;
+  return (
+    <table className="token-usage-table">
+      <thead>
+        <tr>
+          <th>{t("detail.stats.tokenWindow")}</th>
+          <th>{t("detail.stats.tokenCached")}</th>
+          <th>{t("detail.stats.tokenUncached")}</th>
+          <th>{t("detail.stats.tokenOutput")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([period, values]) => (
+          <tr key={period}>
+            <th scope="row">{t(`detail.stats.tokenWindow.${period}`)}</th>
+            <td>{fmtTokens(values.cachedInputTokens)}</td>
+            <td>{fmtTokens(values.uncachedInputTokens)}</td>
+            <td>{fmtTokens(values.outputTokens)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -475,6 +544,10 @@ function fmtTime(ts: number): string {
   return ts > 0 ? new Date(ts).toLocaleString() : "—";
 }
 
+function fmtTokens(value: number): string {
+  return new Intl.NumberFormat().format(Math.max(0, Math.round(value)));
+}
+
 /** 在线时长毫秒 → 「x 时 x 分」插值参数（不足 1 分钟显示 0 分）。 */
 function durationParts(ms: number): { h: string; m: string } {
   const totalMinutes = Math.floor(Math.max(0, ms) / 60_000);
@@ -497,26 +570,126 @@ function summaryText(summary: Record<string, unknown>, keys: string[]): string {
   return "—";
 }
 
+type Translator = ReturnType<typeof useTranslation>["t"];
+
+const TRIGGER_KEYS: Record<string, string> = {
+  event: "detail.trace.triggerType.event",
+  "skill-finished": "detail.trace.triggerType.skillFinished",
+  situation: "detail.trace.triggerType.situation",
+  "buffer-threshold": "detail.trace.triggerType.bufferThreshold",
+  periodic: "detail.trace.triggerType.periodic",
+  "player-command": "detail.trace.triggerType.playerCommand",
+  recovery: "detail.trace.triggerType.recovery",
+};
+
+const SKILL_KEYS: Record<string, string> = {
+  "nav.goto": "detail.skillName.navGoto",
+  "nav.returnHome": "detail.skillName.navReturnHome",
+  "gather.wood": "detail.skillName.gatherWood",
+  "mine.block": "detail.skillName.mineBlock",
+  "place.block": "detail.skillName.placeBlock",
+  "craft.item": "detail.skillName.craftItem",
+  "smelt.item": "detail.skillName.smeltItem",
+  "survive.eat": "detail.skillName.surviveEat",
+  "survive.surface": "detail.skillName.surviveSurface",
+  "survive.fleeDanger": "detail.skillName.surviveFleeDanger",
+  "combat.retreat": "detail.skillName.combatRetreat",
+  "collect.drops": "detail.skillName.collectDrops",
+  "store.deposit": "detail.skillName.storeDeposit",
+  "store.withdraw": "detail.skillName.storeWithdraw",
+};
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function compactArgs(value: unknown): string {
+  const args = recordValue(value);
+  if (args === null) return "";
+  return Object.entries(args)
+    .slice(0, 3)
+    .map(([key, item]) => {
+      const rendered =
+        typeof item === "string" || typeof item === "number" || typeof item === "boolean"
+          ? String(item)
+          : JSON.stringify(item);
+      return `${key}=${rendered}`;
+    })
+    .join(", ");
+}
+
+function formatTraceTrigger(trace: TraceItem, t: Translator): string {
+  const trigger = stringValue(trace.summary["trigger"]);
+  if (trigger === undefined) return t("detail.trace.triggerType.unknown");
+  const key = TRIGGER_KEYS[trigger];
+  return key === undefined ? trigger : t(key);
+}
+
+function formatTraceAction(trace: TraceItem, t: Translator): string {
+  const action = recordValue(trace.summary["nextActionDetail"]);
+  const kind = stringValue(action?.["kind"]) ?? stringValue(trace.summary["nextAction"]);
+  if (kind === undefined || kind === "none") return t("detail.trace.action.none");
+
+  if (kind === "skill") {
+    const skill = recordValue(action?.["skill"]);
+    const name = stringValue(skill?.["name"]);
+    if (name === undefined) return t("detail.trace.action.skillGeneric");
+    const skillKey = SKILL_KEYS[name];
+    const displayName = skillKey === undefined ? name : t(skillKey);
+    const args = compactArgs(skill?.["args"]);
+    return args === ""
+      ? t("detail.trace.action.skill", { name: displayName })
+      : t("detail.trace.action.skillArgs", { name: displayName, args });
+  }
+
+  if (kind === "wait") {
+    const wait = recordValue(action?.["wait"]);
+    const reason = stringValue(wait?.["reason"]);
+    return reason === undefined
+      ? t("detail.trace.action.wait")
+      : t("detail.trace.action.waitReason", { reason });
+  }
+
+  if (kind === "delegate") {
+    const delegate = recordValue(action?.["delegate"]);
+    const brief = stringValue(delegate?.["brief"]);
+    return brief === undefined
+      ? t("detail.trace.action.delegate")
+      : t("detail.trace.action.delegateBrief", { brief });
+  }
+
+  if (kind === "server_command") {
+    const command = recordValue(action?.["serverCommand"]);
+    const text = stringValue(command?.["text"]);
+    return text === undefined
+      ? t("detail.trace.action.serverCommand")
+      : t("detail.trace.action.serverCommandText", { text });
+  }
+
+  return kind;
+}
+
 function TraceRow({ trace }: { trace: TraceItem }) {
   const { t } = useTranslation();
   const time = trace.ts > 0 ? new Date(trace.ts).toLocaleTimeString() : "—";
   return (
-    <li className="trace-row">
+    <li className="trace-row" role="row">
       <details>
         <summary>
-          <span className="trace-time">{time}</span>
-          <span className="trace-field">
-            <em>{t("detail.trace.trigger")}</em>
-            {summaryText(trace.summary, ["trigger", "reason", "event", "kind"])}
+          <span className="trace-time" role="cell">
+            {time}
           </span>
-          <span className="trace-field">
-            <em>{t("detail.trace.decision")}</em>
+          <span role="cell">{formatTraceTrigger(trace, t)}</span>
+          <span role="cell">
             {summaryText(trace.summary, ["decision", "reasoningDigest", "digest", "summary"])}
           </span>
-          <span className="trace-field">
-            <em>{t("detail.trace.next")}</em>
-            {summaryText(trace.summary, ["nextAction", "action", "skill"])}
-          </span>
+          <span role="cell">{formatTraceAction(trace, t)}</span>
         </summary>
         <div className="trace-detail">
           <em>{t("detail.trace.detail")}</em>

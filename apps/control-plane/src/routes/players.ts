@@ -50,9 +50,33 @@ const CostsQuerySchema = z.object({
   windowSec: z.coerce.number().int().min(1).default(3600),
 });
 
+const TOKEN_USAGE_WINDOWS = {
+  hour: 3_600_000,
+  day: 86_400_000,
+  week: 604_800_000,
+} as const;
+
 const DeleteQuerySchema = z.object({
   purge: z.enum(["true", "false"]).optional(),
 });
+
+function tokenUsageBreakdown(sum: {
+  inTok: number;
+  cachedTok: number;
+  outTok: number;
+}): {
+  cachedInputTokens: number;
+  uncachedInputTokens: number;
+  outputTokens: number;
+} {
+  const inputTokens = Math.max(0, sum.inTok);
+  const cachedInputTokens = Math.min(inputTokens, Math.max(0, sum.cachedTok));
+  return {
+    cachedInputTokens,
+    uncachedInputTokens: inputTokens - cachedInputTokens,
+    outputTokens: Math.max(0, sum.outTok),
+  };
+}
 
 export function registerPlayerRoutes(app: FastifyInstance, ctx: RouteCtx): void {
   const byIdOr404 = async (
@@ -410,5 +434,26 @@ export function registerPlayerRoutes(app: FastifyInstance, ctx: RouteCtx): void 
     if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
     const sum = await ctx.stores.costs.sumSince(id, ctx.clock.now() - q.data.windowSec * 1000);
     return reply.send({ windowSec: q.data.windowSec, ...sum });
+  });
+
+  app.get("/players/:id/token-usage", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const row = await byIdOr404(id);
+    if (row === null) return apiError(reply, 404, "player.not-found", `player ${id} not found`);
+    const now = ctx.clock.now();
+    const [hour, day, week, total] = await Promise.all([
+      ctx.stores.costs.sumSince(id, now - TOKEN_USAGE_WINDOWS.hour),
+      ctx.stores.costs.sumSince(id, now - TOKEN_USAGE_WINDOWS.day),
+      ctx.stores.costs.sumSince(id, now - TOKEN_USAGE_WINDOWS.week),
+      ctx.stores.costs.sumSince(id, 0),
+    ]);
+    return reply.send({
+      windows: {
+        hour: tokenUsageBreakdown(hour),
+        day: tokenUsageBreakdown(day),
+        week: tokenUsageBreakdown(week),
+        total: tokenUsageBreakdown(total),
+      },
+    });
   });
 }

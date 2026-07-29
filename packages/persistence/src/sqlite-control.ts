@@ -239,18 +239,27 @@ function makeCostRepo(h: SqliteHandle): CostRepo {
     async sumSince(playerId, sinceTs) {
       const r = db
         .prepare(
-          `SELECT COALESCE(SUM(in_tok), 0) AS itok, COALESCE(SUM(out_tok), 0) AS otok,
+          `SELECT COALESCE(SUM(in_tok), 0) AS itok,
+                  COALESCE(SUM(cached_tok), 0) AS ctok,
+                  COALESCE(SUM(out_tok), 0) AS otok,
                   COALESCE(SUM(usd), 0.0) AS usd, COUNT(*) AS n, COUNT(usd) AS nusd
            FROM costs WHERE player_id = ? AND ts >= ?`,
         )
         .get(playerId, sinceTs) as unknown as {
         itok: number;
+        ctok: number;
         otok: number;
         usd: number;
         n: number;
         nusd: number;
       };
-      return { inTok: r.itok, outTok: r.otok, usd: r.usd, usdKnown: r.n === r.nusd };
+      return {
+        inTok: r.itok,
+        cachedTok: r.ctok,
+        outTok: r.otok,
+        usd: r.usd,
+        usdKnown: r.n === r.nusd,
+      };
     },
     async list(q) {
       const conds: string[] = [];

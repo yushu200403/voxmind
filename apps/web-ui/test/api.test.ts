@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizePlayer } from "../src/api";
+import { normalizePlayer, normalizePlayerTokenUsage } from "../src/api";
 
 function entity(id: number, distance = id + 1) {
   return {
@@ -145,5 +145,47 @@ describe("Web UI · worldView 归一化", () => {
     expect(negativeTimestamp?.worldView).toBeUndefined();
     expect(outOfRangeTimestamp?.worldView).toBeUndefined();
     expect(fractionalVersion?.worldView).toBeUndefined();
+  });
+});
+
+describe("Web UI · Token 用量归一化", () => {
+  it("读取四个时间窗并把异常负值钳制为零", () => {
+    const usage = normalizePlayerTokenUsage({
+      windows: {
+        hour: { cachedInputTokens: 20, uncachedInputTokens: 80, outputTokens: 10 },
+        day: { cachedInputTokens: 40, uncachedInputTokens: 160, outputTokens: 20 },
+        week: { cachedInputTokens: -1, uncachedInputTokens: 300, outputTokens: 30 },
+        total: { cachedInputTokens: 100, uncachedInputTokens: 500, outputTokens: 50 },
+      },
+    });
+
+    expect(usage).toEqual({
+      hour: { cachedInputTokens: 20, uncachedInputTokens: 80, outputTokens: 10 },
+      day: { cachedInputTokens: 40, uncachedInputTokens: 160, outputTokens: 20 },
+      week: { cachedInputTokens: 0, uncachedInputTokens: 300, outputTokens: 30 },
+      total: { cachedInputTokens: 100, uncachedInputTokens: 500, outputTokens: 50 },
+    });
+  });
+
+  it("任一时间窗缺失时拒绝不完整结果", () => {
+    expect(
+      normalizePlayerTokenUsage({
+        windows: {
+          hour: {},
+          day: {},
+          week: {},
+        },
+      }),
+    ).toBeNull();
+    expect(
+      normalizePlayerTokenUsage({
+        windows: {
+          hour: {},
+          day: { cachedInputTokens: 0, uncachedInputTokens: 0, outputTokens: 0 },
+          week: { cachedInputTokens: 0, uncachedInputTokens: 0, outputTokens: 0 },
+          total: { cachedInputTokens: 0, uncachedInputTokens: 0, outputTokens: 0 },
+        },
+      }),
+    ).toBeNull();
   });
 });

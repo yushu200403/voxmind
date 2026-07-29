@@ -32,7 +32,7 @@
   }
 
   .topbar-right {
-    min-height: 48px;
+    min-height: 44px;
   }
 
   .connection-indicator {
@@ -128,8 +128,20 @@
     grid-template-columns: minmax(0, 1fr) 230px;
   }
 
-  .control-bar {
-    min-height: 48px;
+  .detail-titlebar {
+    grid-template-columns: auto minmax(140px, 1fr);
+  }
+
+  .detail-controls {
+    grid-column: 1 / -1;
+    min-height: 44px;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+    justify-content: flex-start;
+  }
+
+  .control-group .btn {
+    min-height: 43px;
   }
 
   .trace-list,
@@ -189,23 +201,8 @@
     font-size: 20px;
   }
 
-  .detail-titlebar {
-    flex-wrap: wrap;
-  }
-
   .detail-titlebar > .btn:first-child {
     min-width: 88px;
-  }
-
-  .detail-titlebar > .badge {
-    margin-right: 8px;
-  }
-
-  .control-bar-label {
-    position: sticky;
-    left: 0;
-    z-index: 2;
-    background: var(--surface-muted);
   }
 
   .scene-panel {
@@ -232,14 +229,6 @@
 
   .scene-readout {
     max-height: 270px;
-  }
-
-  .trace-row summary {
-    grid-template-columns: 68px minmax(0, 1fr);
-  }
-
-  .trace-row summary > span:nth-child(n + 3) {
-    display: none;
   }
 
   .form-row {

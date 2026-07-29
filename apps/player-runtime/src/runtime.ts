@@ -444,6 +444,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     logger,
     traceSink: (t) => {
       traceSeq += 1;
+      const nextAction = t.detail.decision?.nextAction;
       sendTelemetry(
         {
           op: "trace",
@@ -451,7 +452,11 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
             id: t.id,
             seq: traceSeq,
             ts: t.ts,
-            summary: t.summary as unknown as Record<string, unknown>,
+            summary: {
+              ...t.summary,
+              trigger: t.trigger,
+              ...(nextAction !== undefined ? { nextActionDetail: nextAction } : {}),
+            } as unknown as Record<string, unknown>,
             detail: t.detail as unknown as Record<string, unknown>,
             correlationId: t.correlationId,
           },

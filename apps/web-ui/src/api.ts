@@ -142,6 +142,19 @@ export interface PlayerStats {
   itemsGained: Record<string, number>;
 }
 
+export interface TokenUsageBreakdown {
+  cachedInputTokens: number;
+  uncachedInputTokens: number;
+  outputTokens: number;
+}
+
+export interface PlayerTokenUsage {
+  hour: TokenUsageBreakdown;
+  day: TokenUsageBreakdown;
+  week: TokenUsageBreakdown;
+  total: TokenUsageBreakdown;
+}
+
 /** 决策追踪条目（protocol.TraceItem 对齐）。 */
 export interface TraceItem {
   id: string;
@@ -553,6 +566,35 @@ export function normalizePlayerStats(raw: unknown): PlayerStats | null {
   };
 }
 
+function normalizeTokenUsageBreakdown(raw: unknown): TokenUsageBreakdown | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  if (
+    num(rec["cachedInputTokens"]) === undefined ||
+    num(rec["uncachedInputTokens"]) === undefined ||
+    num(rec["outputTokens"]) === undefined
+  ) {
+    return null;
+  }
+  return {
+    cachedInputTokens: nonNegInt(rec["cachedInputTokens"]),
+    uncachedInputTokens: nonNegInt(rec["uncachedInputTokens"]),
+    outputTokens: nonNegInt(rec["outputTokens"]),
+  };
+}
+
+export function normalizePlayerTokenUsage(raw: unknown): PlayerTokenUsage | null {
+  const outer = asRecord(raw);
+  const windows = outer === null ? null : asRecord(outer["windows"]);
+  if (windows === null) return null;
+  const hour = normalizeTokenUsageBreakdown(windows["hour"]);
+  const day = normalizeTokenUsageBreakdown(windows["day"]);
+  const week = normalizeTokenUsageBreakdown(windows["week"]);
+  const total = normalizeTokenUsageBreakdown(windows["total"]);
+  if (hour === null || day === null || week === null || total === null) return null;
+  return { hour, day, week, total };
+}
+
 /** 从 events 频道 payload 里提取玩家状态（host.player-status 事件）。 */
 export function extractPlayerStatus(raw: unknown): PlayerStatus | null {
   const rec = asRecord(raw);
@@ -655,6 +697,11 @@ export const api = {
   async getStats(id: string): Promise<PlayerStats | null> {
     const raw = await request<unknown>(`/players/${pid(id)}/stats`);
     return normalizePlayerStats(raw);
+  },
+
+  async getTokenUsage(id: string): Promise<PlayerTokenUsage | null> {
+    const raw = await request<unknown>(`/players/${pid(id)}/token-usage`);
+    return normalizePlayerTokenUsage(raw);
   },
 
   /** ?purge=true：连玩家数据目录一并删除（与确认弹窗「数据目录将一并删除」文案一致）。 */
@@ -878,5 +925,5 @@ export class WsClient {
 
 export const playerChannel = (
   id: string,
-  kind: "state" | "traces" | "events" | "logs" | "stats",
+  kind: "state" | "traces" | "events" | "logs" | "stats" | "cost",
 ): string => `player:${id}:${kind}`;
