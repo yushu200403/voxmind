@@ -15,7 +15,7 @@ body,
 }
 
 body {
-  background: var(--paper);
+  background: var(--surface-muted);
   color: var(--ink);
   font-family:
     Arial,
@@ -34,7 +34,7 @@ textarea {
   min-width: 0;
   margin: 0;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface-subtle);
   color: var(--ink);
   font: inherit;
 }

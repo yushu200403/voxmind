@@ -1,5 +1,5 @@
 /**
- * 小组件：黑白状态标记与生命/饱食度进度条。
+ * 小组件：运行状态标记与生命/饱食度进度条。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
 import { useTranslation } from "react-i18next";

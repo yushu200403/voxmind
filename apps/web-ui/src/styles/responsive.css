@@ -96,6 +96,7 @@
     margin: -8px 0 -8px -9px;
     padding: 9px;
     border-right: 1px solid var(--line);
+    background: var(--surface-muted);
     display: flex;
     align-items: center;
     font-size: 10px;
@@ -204,7 +205,7 @@
     position: sticky;
     left: 0;
     z-index: 2;
-    background: var(--paper);
+    background: var(--surface-muted);
   }
 
   .scene-panel {

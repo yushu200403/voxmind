@@ -3,7 +3,7 @@
   min-height: var(--control-height);
   padding: 7px 12px;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface-subtle);
   color: var(--ink);
   line-height: 1;
   text-transform: uppercase;
@@ -53,26 +53,32 @@
   border: 1px solid var(--line);
   align-items: center;
   padding: 3px 7px;
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-ink);
   white-space: nowrap;
   font-size: 10px;
   text-transform: uppercase;
 }
 
 .badge-running {
-  background: var(--inverse-paper);
-  color: var(--inverse-ink);
+  background: var(--status-success-bg);
+  color: var(--status-success-ink);
 }
 
 .badge-starting,
 .badge-restarting {
-  border-style: dashed;
+  background: var(--status-info-bg);
+  color: var(--status-info-ink);
 }
 
-.badge-crashed,
+.badge-crashed {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
 .badge-quarantined {
-  background: var(--inverse-paper);
-  color: var(--inverse-ink);
-  text-decoration: underline;
+  background: var(--status-warning-bg);
+  color: var(--status-warning-ink);
 }
 
 .stat-bar-row {
@@ -101,11 +107,20 @@
 .stat-bar-track {
   height: 10px;
   border: 1px solid var(--line);
+  background: var(--surface-strong);
 }
 
 .stat-bar-fill {
   height: 100%;
   background: var(--ink);
+}
+
+.fill-health {
+  background: var(--vital-health);
+}
+
+.fill-food {
+  background: var(--vital-food);
 }
 
 .sheet-message {
@@ -115,6 +130,7 @@
   border-width: 0 0 1px;
   display: flex;
   align-items: center;
+  background: var(--surface-subtle);
   opacity: var(--muted-opacity);
 }
 
@@ -125,7 +141,7 @@
   padding: 18px;
   display: grid;
   place-items: center;
-  background: var(--paper);
+  background: var(--surface-muted);
 }
 
 .dialog {
@@ -144,6 +160,7 @@
   display: flex;
   align-items: stretch;
   justify-content: space-between;
+  background: var(--surface-muted);
 }
 
 .dialog-titlebar h2 {
@@ -164,6 +181,7 @@
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
+  background: var(--surface-subtle);
 }
 
 .dialog-actions .btn {
@@ -183,12 +201,14 @@
 .form-row {
   padding-left: 12px;
   align-items: center;
+  background: var(--surface-muted);
 }
 
 .form-row input,
 .form-row select {
   align-self: stretch;
   border-width: 0 0 0 1px;
+  background: var(--paper);
   padding: 8px 10px;
 }
 
@@ -209,8 +229,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 36px;
   align-items: stretch;
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--status-info-bg);
+  color: var(--status-info-ink);
   box-shadow: 6px 6px 0 var(--ink);
 }
 
@@ -223,13 +243,17 @@
   border-width: 0 0 0 1px;
 }
 
+.toast-info .icon-button {
+  background: var(--status-info-bg);
+  color: var(--status-info-ink);
+}
+
 .toast-error {
-  background: var(--inverse-paper);
-  color: var(--inverse-ink);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
 }
 
 .toast-error .icon-button {
-  border-color: var(--inverse-ink);
-  background: var(--inverse-paper);
-  color: var(--inverse-ink);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
 }

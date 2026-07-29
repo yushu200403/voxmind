@@ -21,16 +21,17 @@
 .observation-state {
   flex: 0 0 auto;
   min-height: 22px;
-  border: 1px dashed var(--line);
+  border: 1px solid var(--line);
   padding: 3px 7px;
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-ink);
   opacity: 1 !important;
   font-weight: 800;
 }
 
 .observation-state.is-live {
-  border-style: solid;
-  background: var(--inverse-paper);
-  color: var(--inverse-ink);
+  background: var(--status-success-bg);
+  color: var(--status-success-ink);
 }
 
 .scene3d-layout {
@@ -48,7 +49,7 @@
   min-height: 0;
   border-right: 1px solid var(--line);
   overflow: hidden;
-  background: var(--paper);
+  background: var(--surface-subtle);
 }
 
 .scene3d-canvas {
@@ -73,7 +74,7 @@
 .scene3d-empty strong {
   padding: 7px 9px;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface-muted);
   text-transform: uppercase;
 }
 
@@ -81,7 +82,7 @@
   max-width: 360px;
   padding: 6px 8px;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface-subtle);
   font-size: 10px;
 }
 
@@ -92,7 +93,7 @@
   border: 1px solid var(--line);
   display: grid;
   place-items: center;
-  background: var(--paper);
+  background: var(--surface-muted);
   font-weight: 800;
   pointer-events: none;
 }
@@ -135,6 +136,7 @@
 
 .readout-grid dt {
   border-right: 1px solid var(--line);
+  background: var(--surface-subtle);
   font-size: 9px;
   font-weight: 800;
   text-transform: uppercase;
@@ -151,6 +153,7 @@
   min-height: 30px;
   border-bottom: 1px solid var(--line);
   padding: 7px 8px;
+  background: var(--surface-muted);
   text-transform: uppercase;
 }
 
@@ -182,6 +185,11 @@
   gap: 7px;
 }
 
+.entity-legend li:nth-child(even),
+.nearest-entities li:nth-child(even) {
+  background: var(--surface-subtle);
+}
+
 .nearest-entities li {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
@@ -201,28 +209,27 @@
 }
 
 .entity-hostile {
-  background: var(--ink);
-  transform: rotate(45deg);
+  background: var(--entity-hostile);
 }
 
 .entity-player {
-  border-width: 2px;
+  background: var(--entity-player);
 }
 
 .entity-neutral {
-  border-style: dashed;
+  background: var(--entity-neutral);
 }
 
 .entity-passive {
-  transform: scale(0.75);
+  background: var(--entity-passive);
 }
 
 .entity-other {
-  transform: rotate(45deg) scale(0.72);
+  background: var(--entity-other);
 }
 
 .entity-unknown {
-  border-style: dotted;
+  background: var(--entity-unknown);
 }
 
 .scene-note {
@@ -230,6 +237,7 @@
   min-height: 26px;
   border-top: 1px solid var(--line);
   padding: 6px 9px;
+  background: var(--surface-subtle);
   opacity: var(--muted-opacity);
   font-size: 9px;
 }

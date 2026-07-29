@@ -6,7 +6,6 @@ import {
   BoxGeometry,
   BufferGeometry,
   ConeGeometry,
-  CylinderGeometry,
   DynamicDrawUsage,
   Float32BufferAttribute,
   Group,
@@ -16,12 +15,9 @@ import {
   LineSegments,
   Mesh,
   MeshBasicMaterial,
-  OctahedronGeometry,
   PerspectiveCamera,
   Scene,
-  SphereGeometry,
   SRGBColorSpace,
-  TetrahedronGeometry,
   WebGLRenderer,
   type Material,
 } from "three";
@@ -48,7 +44,33 @@ const MAX_TRAIL_POINTS = 64;
 const TELEPORT_DISTANCE = 96;
 export const WORLD_VIEW_STALE_MS = 15_000;
 
-type EntityGeometryMap = Record<EntityCategory, BufferGeometry>;
+const ENTITY_CATEGORIES: readonly EntityCategory[] = [
+  "hostile",
+  "player",
+  "neutral",
+  "passive",
+  "other",
+  "unknown",
+];
+
+const ENTITY_COLORS: Record<ResolvedTheme, Record<EntityCategory, number>> = {
+  light: {
+    hostile: 0xa66d72,
+    player: 0x6f879b,
+    neutral: 0x8f7957,
+    passive: 0x718b77,
+    other: 0x80738f,
+    unknown: 0x878787,
+  },
+  dark: {
+    hostile: 0xc7868c,
+    player: 0x86a0b6,
+    neutral: 0xb09a70,
+    passive: 0x88a58e,
+    other: 0xa090b0,
+    unknown: 0xa0a0a0,
+  },
+};
 
 function makeGrid(): BufferGeometry {
   const values: number[] = [];
@@ -79,17 +101,6 @@ function makeRing(radius: number): BufferGeometry {
   return geometry;
 }
 
-function entityGeometries(): EntityGeometryMap {
-  return {
-    player: new BoxGeometry(1.5, 2.6, 1.5),
-    hostile: new OctahedronGeometry(1.25),
-    passive: new SphereGeometry(1.05, 10, 7),
-    neutral: new CylinderGeometry(0.85, 0.85, 2.1, 8),
-    other: new TetrahedronGeometry(1.1),
-    unknown: new BoxGeometry(1, 1, 1),
-  };
-}
-
 export class PlayerScene implements ManagedScene {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -111,8 +122,15 @@ export class PlayerScene implements ManagedScene {
   private readonly gridMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.18 });
   private readonly axisMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
   private readonly ringMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.42 });
-  private readonly entityWireMaterial = new MeshBasicMaterial({ wireframe: true });
-  private readonly entitySolidMaterial = new MeshBasicMaterial();
+  private readonly entityGeometry = new BoxGeometry(1.2, 2.1, 1.2);
+  private readonly entityMaterials: Record<EntityCategory, MeshBasicMaterial> = {
+    hostile: new MeshBasicMaterial({ wireframe: true }),
+    player: new MeshBasicMaterial({ wireframe: true }),
+    neutral: new MeshBasicMaterial({ wireframe: true }),
+    passive: new MeshBasicMaterial({ wireframe: true }),
+    other: new MeshBasicMaterial({ wireframe: true }),
+    unknown: new MeshBasicMaterial({ wireframe: true }),
+  };
   private readonly trailMaterial = new LineBasicMaterial();
   private readonly grid = new LineSegments(makeGrid(), this.gridMaterial);
   private readonly axes = new LineSegments(
@@ -133,7 +151,6 @@ export class PlayerScene implements ManagedScene {
     3,
   ).setUsage(DynamicDrawUsage);
   private readonly trail = new Line(this.trailGeometry, this.trailMaterial);
-  private readonly geometries = entityGeometries();
   private readonly samples: Vec3[] = [];
   private active = false;
   private disposed = false;
@@ -178,13 +195,14 @@ export class PlayerScene implements ManagedScene {
       this.gridMaterial,
       this.axisMaterial,
       this.ringMaterial,
-      this.entityWireMaterial,
-      this.entitySolidMaterial,
       this.trailMaterial,
       this.playerMarker.material,
       this.directionLine.material,
     ]) {
       this.setMaterialColor(material, ink);
+    }
+    for (const category of ENTITY_CATEGORIES) {
+      this.setMaterialColor(this.entityMaterials[category], ENTITY_COLORS[theme][category]);
     }
     this.render();
   }
@@ -278,19 +296,18 @@ export class PlayerScene implements ManagedScene {
     this.trailGeometry.dispose();
     this.playerMarker.geometry.dispose();
     this.directionLine.geometry.dispose();
-    for (const geometry of Object.values(this.geometries)) geometry.dispose();
+    this.entityGeometry.dispose();
     for (const material of [
       this.gridMaterial,
       this.axisMaterial,
       this.ringMaterial,
-      this.entityWireMaterial,
-      this.entitySolidMaterial,
       this.trailMaterial,
       this.playerMarker.material,
       this.directionLine.material,
     ]) {
       material.dispose();
     }
+    for (const material of Object.values(this.entityMaterials)) material.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }
@@ -338,9 +355,7 @@ export class PlayerScene implements ManagedScene {
       const dx = entity.position.x - position.x;
       const dz = entity.position.z - position.z;
       if (Math.hypot(dx, dz) > VIEW_RADIUS) continue;
-      const material =
-        entity.category === "hostile" ? this.entitySolidMaterial : this.entityWireMaterial;
-      const marker = new Mesh(this.geometries[entity.category], material);
+      const marker = new Mesh(this.entityGeometry, this.entityMaterials[entity.category]);
       marker.position.set(
         dx,
         entity.position.y - position.y + 1.1,
