@@ -40,6 +40,7 @@ describe("默认层", () => {
     expect(cfg.server.auth).toBe("offline");
     expect(cfg.server.version).toBe("1.21.1");
     expect(cfg.model.budgets.perPlayerPerHourUsd).toBe(2.0);
+    expect(cfg.model.budgets.perPlayerPerHourTokens).toBe(2_400_000);
     expect(cfg.model.defaults.timeoutMs).toBe(60000);
     expect(cfg.telemetry.decisionTraceLimitPerPlayer).toBe(200);
     expect(cfg.gatekeeper.minDecisionIntervalMs).toBe(2000);
@@ -51,6 +52,12 @@ describe("默认层", () => {
     expect(cfg.gatekeeper.schedulerTickMs).toBe(100);
     expect(cfg.gatekeeper.p1MaxWaitMs).toBe(300);
     expect(cfg.gatekeeper.situationCallsPerMinute).toBe(12);
+    expect(cfg.cognition.maxToolSteps).toBe(3);
+    expect(cfg.cognition.maxModelRounds).toBe(4);
+    expect(cfg.cognition.decisionTimeoutSec).toBe(40);
+    expect(cfg.cognition.decisionOutputReserveTokens).toBe(1536);
+    expect(cfg.cognition.researchMaxToolSteps).toBe(2);
+    expect(cfg.cognition.researchMaxModelRounds).toBe(3);
     expect(cfg.cognition.allowServerCommands).toBe(false);
     expect(cfg.memory.recentHistoryLimit).toBe(32);
     expect(cfg.player.owners).toEqual([]);
@@ -119,10 +126,74 @@ describe("环境变量层", () => {
     expect(cfg.memory.recentHistoryLimit).toBe(28);
   });
 
+  it("模型成本与认知往返护栏可由环境变量覆盖", () => {
+    const cfg = load({
+      env: {
+        VOXMIND_MODEL_TOKENS_PER_HOUR: "3000000",
+        VOXMIND_AGENT_MAX_TOOL_STEPS: "2",
+        VOXMIND_AGENT_MAX_MODEL_ROUNDS: "3",
+        VOXMIND_AGENT_DECISION_TIMEOUT_SEC: "35",
+        VOXMIND_AGENT_MAX_INPUT_TOKENS: "30000",
+        VOXMIND_AGENT_OUTPUT_RESERVE_TOKENS: "1200",
+        VOXMIND_RESEARCH_MAX_TOOL_STEPS: "1",
+        VOXMIND_RESEARCH_MAX_MODEL_ROUNDS: "2",
+      },
+    }).current();
+    expect(cfg.model.budgets.perPlayerPerHourTokens).toBe(3_000_000);
+    expect(cfg.cognition.maxToolSteps).toBe(2);
+    expect(cfg.cognition.maxModelRounds).toBe(3);
+    expect(cfg.cognition.decisionTimeoutSec).toBe(35);
+    expect(cfg.cognition.maxDecisionTokens).toBe(30_000);
+    expect(cfg.cognition.decisionOutputReserveTokens).toBe(1200);
+    expect(cfg.cognition.researchMaxToolSteps).toBe(1);
+    expect(cfg.cognition.researchMaxModelRounds).toBe(2);
+  });
+
+  it("必须给主 Agent 与研究 Agent 保留最终收束轮", () => {
+    expect(
+      loadConfig({
+        env: {
+          VOXMIND_AGENT_MAX_TOOL_STEPS: "3",
+          VOXMIND_AGENT_MAX_MODEL_ROUNDS: "3",
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      loadConfig({
+        env: {
+          VOXMIND_RESEARCH_MAX_TOOL_STEPS: "2",
+          VOXMIND_RESEARCH_MAX_MODEL_ROUNDS: "2",
+        },
+      }).ok,
+    ).toBe(false);
+  });
+
   it("拒绝含糊的布尔值与越界记忆窗口", () => {
     expect(loadConfig({ env: { VOXMIND_ALLOW_SERVER_COMMANDS: "yes" } }).ok).toBe(false);
     expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "24" } }).ok).toBe(false);
     expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "51" } }).ok).toBe(false);
+  });
+
+  it("拒绝小数形式的路由 Token 预算", () => {
+    expect(
+      loadConfig({
+        env: {},
+        overrides: [
+          {
+            model: {
+              routes: {
+                main: {
+                  adapter: "openai-chat-completions",
+                  endpointId: "openai",
+                  model: "test-model",
+                  budget: { perCallTokens: 100.5 },
+                },
+              },
+            },
+          },
+        ],
+      }).ok,
+    ).toBe(false);
   });
 
   it("态势距离、时间窗和调用额度可由环境变量覆盖", () => {

@@ -10,8 +10,6 @@ import type { IModelRouter, Msg, ToolDef } from "@voxmind/model-gateway";
 import type { IToolRegistry } from "./contracts";
 import { errMsg, parseJsonWithSchema } from "./util";
 
-const MAX_RESEARCH_STEPS = 3;
-
 export const ResearchOutputSchema = z.object({
   summary: z.string(),
   confidence: z.number().min(0).max(1),
@@ -41,6 +39,7 @@ export async function runResearchDelegation(
   },
   delegate: { agent: string; brief: string },
   correlationId: string,
+  opts: { signal: AbortSignal; maxToolSteps: number; maxModelRounds: number },
 ): Promise<DelegationOutcome> {
   const logger = deps.logger.child({ module: "delegation" });
   const tools: ToolDef[] = deps.toolRegistry
@@ -49,15 +48,22 @@ export async function runResearchDelegation(
   const messages: Msg[] = [{ role: "user", content: `研究任务：${delegate.brief}` }];
 
   let steps = 0;
+  let modelRounds = 0;
   let forcedFinal = false;
   for (;;) {
-    const useTools = !forcedFinal;
+    if (opts.signal.aborted) return { ok: false, summary: "", reason: "研究已取消" };
+    if (modelRounds >= opts.maxModelRounds) {
+      return { ok: false, summary: "", reason: `已达模型往返上限（${opts.maxModelRounds}）` };
+    }
+    const useTools = !forcedFinal && modelRounds < opts.maxModelRounds - 1;
+    if (!useTools) forcedFinal = true;
+    modelRounds += 1;
     const r = await deps.router.chat("research", {
       system: RESEARCH_SYSTEM,
       messages,
       ...(useTools ? { tools } : {}),
       metadata: { agentId: "research", correlationId, playerId: deps.playerId },
-    });
+    }, { signal: opts.signal });
     if (!r.ok) {
       logger.warn("delegation.model-error", { error: r.error.kind, brief: delegate.brief });
       return { ok: false, summary: "", reason: `模型调用失败（${r.error.kind}）` };
@@ -72,6 +78,7 @@ export async function runResearchDelegation(
         toolCalls: calls,
       });
       for (const tc of calls) {
+        if (opts.signal.aborted) return { ok: false, summary: "", reason: "研究已取消" };
         let content: string;
         try {
           content = await deps.toolRegistry.invoke("research", tc.name, tc.args, { correlationId });
@@ -80,7 +87,7 @@ export async function runResearchDelegation(
         }
         messages.push({ role: "tool", callId: tc.id, name: tc.name, content });
       }
-      if (steps >= MAX_RESEARCH_STEPS) {
+      if (steps >= opts.maxToolSteps) {
         forcedFinal = true;
         messages.push({
           role: "user",

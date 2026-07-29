@@ -4,6 +4,7 @@
  * 另覆盖 HTTP 状态归一化为 ModelError（8.8）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { ManualClock, immediateSleeper, noopLogger, seededRng, type Result } from "@voxmind/core";
 import { loadConfig, type ModelAdapterId } from "@voxmind/config";
 import { createModelGateway, type ChatRequest, type ModelGatewayHandle } from "@voxmind/model-gateway";
@@ -60,14 +61,27 @@ function mockFetch(canned: CannedResponse): { impl: typeof fetch; captured: Capt
   return { impl, captured };
 }
 
-function gatewayFor(adapter: ModelAdapterId, fetchImpl: typeof fetch, model = "model-x"): ModelGatewayHandle {
+function gatewayFor(
+  adapter: ModelAdapterId,
+  fetchImpl: typeof fetch,
+  model = "model-x",
+  endpointCapabilities?: { jsonMode?: boolean; reasoningEffort?: boolean },
+): ModelGatewayHandle {
   const store = unwrapOk(
     loadConfig({
       env: {},
       overrides: [
         {
           model: {
-            endpoints: { ep: { baseUrl: "https://api.test.local/v1", apiKeyEnv: KEY_ENV } },
+            endpoints: {
+              ep: {
+                baseUrl: "https://api.test.local/v1",
+                apiKeyEnv: KEY_ENV,
+                ...(endpointCapabilities !== undefined
+                  ? { capabilities: endpointCapabilities }
+                  : {}),
+              },
+            },
             routes: { main: { adapter, endpointId: "ep", model, retries: 0 } },
           },
         },
@@ -109,6 +123,7 @@ const richReq: ChatRequest = {
   toolChoice: { name: "dig" },
   responseSchema: { type: "object", properties: { a: { type: "string" } }, additionalProperties: false },
   maxTokens: 256,
+  thinkingLevel: "minimal",
   temperature: 0.2,
   metadata: { agentId: "t", correlationId: "c", playerId: "p" },
 };
@@ -132,10 +147,13 @@ describe("openai-chat-completions 协议形状", () => {
           prompt_tokens: 100,
           completion_tokens: 20,
           prompt_tokens_details: { cached_tokens: 40 },
+          completion_tokens_details: { reasoning_tokens: 12 },
         },
       },
     });
-    const gw = gatewayFor("openai-chat-completions", impl);
+    const gw = gatewayFor("openai-chat-completions", impl, "model-x", {
+      reasoningEffort: true,
+    });
     const out = unwrapOk(await gw.router.chat("main", richReq));
 
     const c = captured[0];
@@ -159,10 +177,64 @@ describe("openai-chat-completions 协议形状", () => {
     expect(body["tool_choice"]).toEqual({ type: "function", function: { name: "dig" } });
     expect(o(body["response_format"])["type"]).toBe("json_schema");
     expect(body["max_tokens"]).toBe(256);
+    expect(body["reasoning_effort"]).toBe("minimal");
 
     expect(out.response.toolCalls).toEqual([{ id: "call_9", name: "dig", args: { depth: 3 } }]);
     expect(out.response.finishReason).toBe("tool_use");
-    expect(out.response.usage).toEqual({ inputTokens: 100, outputTokens: 20, cachedInputTokens: 40 });
+    expect(out.response.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cachedInputTokens: 40,
+      reasoningTokens: 12,
+    });
+  });
+
+  it("未声明 reasoningEffort 能力时不发送思考参数", async () => {
+    const { impl, captured } = mockFetch({
+      json: { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] },
+    });
+    const gw = gatewayFor("openai-chat-completions", impl);
+    unwrapOk(await gw.router.chat("main", richReq));
+    expect(captured[0]?.body["reasoning_effort"]).toBeUndefined();
+  });
+
+  it("端点关闭 jsonMode 时，结构化输出改走强制 emit 工具", async () => {
+    const { impl, captured } = mockFetch({
+      json: {
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_emit",
+                  type: "function",
+                  function: { name: "emit", arguments: '{"ok":true}' },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: { prompt_tokens: 12, completion_tokens: 4 },
+      },
+    });
+    const gw = gatewayFor("openai-chat-completions", impl, "model-x", {
+      jsonMode: false,
+    });
+    const out = unwrapOk(
+      await gw.router.chatStructured(
+        "main",
+        { messages: [{ role: "user", content: "返回结果" }] },
+        z.object({ ok: z.boolean() }),
+      ),
+    );
+    expect(out.value).toEqual({ ok: true });
+    expect(captured[0]?.body["response_format"]).toBeUndefined();
+    expect(captured[0]?.body["tool_choice"]).toEqual({
+      type: "function",
+      function: { name: "emit" },
+    });
   });
 
   it("清理中转站 Gemini schema 不接受的 propertyNames", async () => {

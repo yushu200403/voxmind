@@ -628,7 +628,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
             {
               system: COMPACT_SYSTEM_PROMPT,
               messages: [{ role: "user", content: input }],
-              maxTokens: 4096,
+              maxTokens: 2048,
               temperature: 0,
               metadata: {
                 agentId: "context-compact",

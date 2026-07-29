@@ -23,6 +23,13 @@ export const EndpointSchema = z.object({
   /** 密钥所在环境变量名（12.5：密钥绝不入配置明文）。 */
   apiKeyEnv: z.string().optional(),
   headers: z.record(z.string(), z.string()).optional(),
+  /** 兼容端点的实测能力覆盖；未声明时采用适配器安全默认。 */
+  capabilities: z
+    .object({
+      jsonMode: z.boolean().optional(),
+      reasoningEffort: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type EndpointConfig = z.infer<typeof EndpointSchema>;
 
@@ -36,6 +43,7 @@ export type FallbackRef = z.infer<typeof FallbackRefSchema>;
 export const RouteParamsSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   maxTokens: z.number().int().positive().optional(),
+  thinkingLevel: z.enum(["minimal", "low", "medium", "high"]).optional(),
 });
 
 export const RouteEntrySchema = z.object({
@@ -48,7 +56,8 @@ export const RouteEntrySchema = z.object({
   fallbacks: z.array(FallbackRefSchema).optional(),
   budget: z
     .object({
-      perCallTokens: z.number().positive().optional(),
+      perCallTokens: z.number().int().positive().optional(),
+      perHourTokens: z.number().int().positive().optional(),
       perHourUsd: z.number().positive().optional(),
     })
     .optional(),
@@ -116,6 +125,7 @@ export const AppConfigSchema = z.object({
       budgets: z
         .object({
           perPlayerPerHourUsd: z.number().positive().default(2.0),
+          perPlayerPerHourTokens: z.number().int().positive().default(2_400_000),
         })
         .prefault({}),
       prices: z.record(z.string(), ModelPriceSchema).default({}),
@@ -220,10 +230,37 @@ export const AppConfigSchema = z.object({
     .prefault({}),
   cognition: z
     .object({
-      maxToolSteps: z.number().int().positive().default(6),
-      decisionTimeoutSec: z.number().positive().default(90),
+      maxToolSteps: z.number().int().positive().default(3),
+      maxModelRounds: z.number().int().min(2).default(4),
+      decisionTimeoutSec: z.number().positive().default(40),
       maxDecisionTokens: z.number().int().positive().default(24000),
+      decisionOutputReserveTokens: z.number().int().positive().default(1536),
+      researchMaxToolSteps: z.number().int().positive().default(2),
+      researchMaxModelRounds: z.number().int().min(2).default(3),
       allowServerCommands: z.boolean().default(false),
+    })
+    .superRefine((cfg, ctx) => {
+      if (cfg.maxToolSteps >= cfg.maxModelRounds) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["maxToolSteps"],
+          message: "maxToolSteps 必须小于 maxModelRounds，以保留最终决策轮",
+        });
+      }
+      if (cfg.researchMaxToolSteps >= cfg.researchMaxModelRounds) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["researchMaxToolSteps"],
+          message: "researchMaxToolSteps 必须小于 researchMaxModelRounds，以保留研究收束轮",
+        });
+      }
+      if (cfg.decisionOutputReserveTokens >= cfg.maxDecisionTokens) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["decisionOutputReserveTokens"],
+          message: "decisionOutputReserveTokens 必须小于 maxDecisionTokens",
+        });
+      }
     })
     .prefault({}),
   memory: z

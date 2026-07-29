@@ -41,6 +41,17 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" | 
   TRIGGER_MAX_SITUATIONS: { path: ["gatekeeper", "maxSituations"], kind: "number" },
   TRIGGER_CALLS_PER_MINUTE: { path: ["gatekeeper", "situationCallsPerMinute"], kind: "number" },
   TRIGGER_BURST: { path: ["gatekeeper", "situationBurst"], kind: "number" },
+  MODEL_TOKENS_PER_HOUR: { path: ["model", "budgets", "perPlayerPerHourTokens"], kind: "number" },
+  AGENT_MAX_TOOL_STEPS: { path: ["cognition", "maxToolSteps"], kind: "number" },
+  AGENT_MAX_MODEL_ROUNDS: { path: ["cognition", "maxModelRounds"], kind: "number" },
+  AGENT_DECISION_TIMEOUT_SEC: { path: ["cognition", "decisionTimeoutSec"], kind: "number" },
+  AGENT_MAX_INPUT_TOKENS: { path: ["cognition", "maxDecisionTokens"], kind: "number" },
+  AGENT_OUTPUT_RESERVE_TOKENS: {
+    path: ["cognition", "decisionOutputReserveTokens"],
+    kind: "number",
+  },
+  RESEARCH_MAX_TOOL_STEPS: { path: ["cognition", "researchMaxToolSteps"], kind: "number" },
+  RESEARCH_MAX_MODEL_ROUNDS: { path: ["cognition", "researchMaxModelRounds"], kind: "number" },
   ALLOW_SERVER_COMMANDS: { path: ["cognition", "allowServerCommands"], kind: "boolean" },
   MEMORY_RECENT_HISTORY_LIMIT: { path: ["memory", "recentHistoryLimit"], kind: "number" },
 };

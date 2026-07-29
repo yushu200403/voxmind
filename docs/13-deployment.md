@@ -31,7 +31,8 @@
 1. 复制 `config/global.example.json` 为被 Git 忽略的 `config/local.json`；也可设置
    `VOXMIND_CONFIG` 指向另一份 JSON。
 2. 复制 `.env.example` 为 `.env`，只在其中写 `apiKeyEnv` 对应的真实模型密钥。不得把密钥
-   写入 JSON、日志或仓库。
+   写入 JSON、日志或仓库。`.env.example` 同时列出模型小时 Token、主 Agent 往返/工具轮/
+   整轮超时、输入预算和研究 Agent 上限；默认值偏保守，可按实测延迟与成本调整。
 3. Windows 可将根 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击；命令行入口是：
 
    ```powershell

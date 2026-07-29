@@ -24,7 +24,7 @@ import type {
   RouteKey,
   ToolDef,
 } from "@voxmind/model-gateway";
-import type { Envelope, ModelProxyRequest } from "@voxmind/protocol";
+import type { Envelope, ModelProxyCancel, ModelProxyRequest } from "@voxmind/protocol";
 import { makeEnvelope, parseModelProxyResponse } from "@voxmind/protocol";
 
 /** 链路裕量：控制面 Gateway 自身有超时/重试，这里只兜「响应彻底没回来」。 */
@@ -124,18 +124,58 @@ export interface IpcProxyRouter extends IModelRouter {
 interface PendingEntry {
   due: number;
   resolve: (r: Result<ChatOutcome, ModelError>) => void;
+  correlationId?: string;
+  signal?: AbortSignal;
+  onAbort?: () => void;
 }
 
 export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
   const logger = deps.logger.child({ module: "proxy-router" });
   const pending = new Map<string, PendingEntry>();
 
+  const takePending = (id: string): PendingEntry | undefined => {
+    const entry = pending.get(id);
+    if (entry === undefined) return undefined;
+    pending.delete(id);
+    if (entry.signal !== undefined && entry.onAbort !== undefined) {
+      entry.signal.removeEventListener("abort", entry.onAbort);
+    }
+    return entry;
+  };
+
+  const sendCancel = (forId: string, correlationId?: string): void => {
+    const payload: ModelProxyCancel = { op: "model.chat.cancel", forId };
+    try {
+      deps.send(
+        makeEnvelope("request", payload, {
+          clock: deps.clock,
+          idGen: deps.idGen,
+          ...(correlationId !== undefined ? { correlationId } : {}),
+        }),
+      );
+    } catch (e) {
+      logger.warn("proxy.cancel-send-failed", {
+        forId,
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    }
+  };
+
+  const cancelPending = (id: string): boolean => {
+    const entry = takePending(id);
+    if (entry === undefined) return false;
+    sendCancel(id, entry.correlationId);
+    entry.resolve(err({ kind: "timeout" }));
+    return true;
+  };
+
   const chat = (
     key: RouteKey,
     req: ChatRequest,
-    _opts?: { signal?: AbortSignal },
-  ): Promise<Result<ChatOutcome, ModelError>> =>
-    new Promise<Result<ChatOutcome, ModelError>>((resolve) => {
+    opts?: { signal?: AbortSignal },
+  ): Promise<Result<ChatOutcome, ModelError>> => {
+    if (opts?.signal?.aborted) return Promise.resolve(err({ kind: "timeout" }));
+    return new Promise<Result<ChatOutcome, ModelError>>((resolve) => {
       const payload: ModelProxyRequest = {
         op: "model.chat",
         routeKey: key,
@@ -149,19 +189,31 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
         ...(corr !== undefined ? { correlationId: corr } : {}),
       });
       // 先登记再发送：应答可能在 send 内同步回灌（测试脚本/同进程链路）。
-      pending.set(env.id, {
+      const entry: PendingEntry = {
         due: deps.clock.now() + deps.baseTimeoutMs() + PROXY_TIMEOUT_MARGIN_MS,
         resolve,
-      });
+        ...(corr !== undefined ? { correlationId: corr } : {}),
+        ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
+      };
+      if (opts?.signal !== undefined) {
+        entry.onAbort = () => {
+          cancelPending(env.id);
+        };
+      }
+      pending.set(env.id, entry);
+      if (entry.signal !== undefined && entry.onAbort !== undefined) {
+        entry.signal.addEventListener("abort", entry.onAbort, { once: true });
+      }
       try {
         deps.send(env);
       } catch (e) {
-        pending.delete(env.id);
+        takePending(env.id);
         const detail = e instanceof Error ? e.message : String(e);
         logger.warn("proxy.send-failed", { routeKey: key, detail });
         resolve(err({ kind: "network", detail: `ipc send failed: ${detail}` }));
       }
     });
+  };
 
   async function chatStructured<T>(
     key: RouteKey,
@@ -239,12 +291,11 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
         return;
       }
       const resp = parsed.value;
-      const entry = pending.get(resp.forId);
+      const entry = takePending(resp.forId);
       if (entry === undefined) {
         logger.debug("proxy.response.orphan", { forId: resp.forId });
         return;
       }
-      pending.delete(resp.forId);
       if (resp.ok) {
         const shape = OutcomeShapeSchema.safeParse(resp.outcome);
         if (!shape.success) {
@@ -268,9 +319,8 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
       const now = deps.clock.now();
       for (const [id, entry] of [...pending]) {
         if (entry.due <= now) {
-          pending.delete(id);
           logger.warn("proxy.request.timeout", { id });
-          entry.resolve(err({ kind: "timeout" }));
+          cancelPending(id);
         }
       }
     },

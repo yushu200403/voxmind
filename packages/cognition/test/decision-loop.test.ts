@@ -287,6 +287,48 @@ describe("决策循环：唤醒治理", () => {
     expect(rig.traces.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("危险抢占会中断挂起的模型请求，取消不计为决策失败", async () => {
+    const rig = createRig({
+      main: [{ kind: "hang", ms: 10_000 }, { kind: "structured", value: decision() }],
+    });
+    const cancelled: string[] = [];
+    const failed: string[] = [];
+    rig.bus.subscribe("agent.decision.cancelled", (event) => {
+      cancelled.push(event.payload.reason);
+    });
+    rig.bus.subscribe("agent.decision.failed", (event) => {
+      failed.push(event.payload.error);
+    });
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续探索", origin: "ui" });
+    await flush(1);
+    expect(rig.cognition.deciding()).toBe(true);
+
+    rig.bus.publish("test", "perception.health.criticalDrop", { health: 2 });
+    await flush(10);
+
+    expect(cancelled).toContain("preempted");
+    expect(failed).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("preempted");
+    expect(rig.fpMain.calls).toHaveLength(2);
+  });
+
+  it("模型往返达到硬上限后停止继续调用", async () => {
+    const rig = createRig({
+      main: [{ kind: "toolCall", name: "goal.view", args: {} }],
+      cognitionCfg: { maxToolSteps: 3, maxModelRounds: 4 },
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "制定计划", origin: "ui" });
+    await flush(12);
+
+    expect(rig.fpMain.calls).toHaveLength(4);
+    expect(rig.traces).toHaveLength(1);
+    expect(rig.traces[0]?.detail.modelCalls).toBe(4);
+    expect(rig.traces[0]?.detail.error).toContain("模型往返上限");
+  });
+
   it("拾取事件由态势吸收，技能边界时一次性交付物品总量", async () => {
     const rig = createRig();
     rig.cognition.start();

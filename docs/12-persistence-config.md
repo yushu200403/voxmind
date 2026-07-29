@@ -102,7 +102,9 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
               "persona": {...}, "lang": "zh-CN",
               "serverPolicy": { "attackHz": null, "chatIntervalMs": null },
               "aggressiveness": 0.4, "nightPolicy": "return-home" },
-  "model": { "routes": { /* 08.3 */ }, "budgets": { "perPlayerPerHourUsd": 2.0 }, "timeoutMs": 60000 },
+  "model": { "routes": { /* 08.3 */ },
+             "budgets": { "perPlayerPerHourUsd": 2.0, "perPlayerPerHourTokens": 2400000 },
+             "defaults": { "timeoutMs": 60000, "retries": 2 } },
   "gatekeeper": {
     "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true,
     "drowningAirThreshold": 180,
@@ -115,7 +117,9 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
     "p3DebounceMs": 3000, "p3MaxWaitMs": 30000,
     "maxSituations": 128, "situationCallsPerMinute": 12, "situationBurst": 3
   },
-  "cognition": { "maxToolSteps": 6, "decisionTimeoutSec": 90, "maxDecisionTokens": 24000,
+  "cognition": { "maxToolSteps": 3, "maxModelRounds": 4, "decisionTimeoutSec": 40,
+                 "maxDecisionTokens": 24000, "decisionOutputReserveTokens": 1536,
+                 "researchMaxToolSteps": 2, "researchMaxModelRounds": 3,
                  "allowServerCommands": false },
   "memory": { "reflectEverySec": 600, "maxLongTermMB": 512, "persistPlayerChat": false,
               "recentHistoryLimit": 32 },
@@ -136,9 +140,17 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 - 溺水阈值：`VOXMIND_DROWNING_AIR_THRESHOLD`，核心氧气量纲为 `0–300`，默认 `180`。
 - 调度周期与双时间窗：`VOXMIND_TRIGGER_TICK_MS`、`VOXMIND_TRIGGER_P1_DEBOUNCE_MS`、`VOXMIND_TRIGGER_P1_MAX_WAIT_MS`，P2/P3 使用同名 `P2`/`P3` 变量。
 - 容量与普通调用额度：`VOXMIND_TRIGGER_MAX_SITUATIONS`、`VOXMIND_TRIGGER_CALLS_PER_MINUTE`、`VOXMIND_TRIGGER_BURST`。
-- 认知与记忆：`VOXMIND_ALLOW_SERVER_COMMANDS`、`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT`。
+- 模型与认知成本：`VOXMIND_MODEL_TOKENS_PER_HOUR`、`VOXMIND_AGENT_MAX_TOOL_STEPS`、
+  `VOXMIND_AGENT_MAX_MODEL_ROUNDS`、`VOXMIND_AGENT_DECISION_TIMEOUT_SEC`、
+  `VOXMIND_AGENT_MAX_INPUT_TOKENS`、`VOXMIND_AGENT_OUTPUT_RESERVE_TOKENS`、
+  `VOXMIND_RESEARCH_MAX_TOOL_STEPS`、`VOXMIND_RESEARCH_MAX_MODEL_ROUNDS`。
+- 认知权限与记忆：`VOXMIND_ALLOW_SERVER_COMMANDS`、`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT`。
 
-Schema 强制溺水阈值为 `1–299` 的整数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`，以及 `schedulerTickMs ≤ p1MaxWaitMs`；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
+Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预算为正整数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`、`schedulerTickMs ≤ p1MaxWaitMs`，以及主/研究工具轮数必须小于各自模型往返数、输出预留必须小于输入预算；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
+
+模型兼容能力按端点配置：`capabilities.jsonMode` 覆盖结构化输出路径，
+`capabilities.reasoningEffort` 决定是否允许发送 `params.thinkingLevel`。这些字段只记录协议能力，
+不包含供应商名称、地址或密钥。
 
 ---
 

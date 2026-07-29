@@ -53,6 +53,7 @@ export interface EventPayloads {
   "agent.decision.requested": { trigger: string };
   "agent.decision.made": { traceId: string; nextActionKind: string };
   "agent.decision.failed": { error: string };
+  "agent.decision.cancelled": { reason: "preempted" | "stale" | "stopped" };
 
   // ── 控制面/玩家指令（11 → 03）──────────────────
   "control.command": { text: string; origin: "ui" | "owner-chat" };

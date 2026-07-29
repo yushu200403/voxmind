@@ -7,7 +7,12 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ManualClock, noopLogger } from "@voxmind/core";
-import { parseModelProxyRequest, type Envelope, type ModelProxyRequest } from "@voxmind/protocol";
+import {
+  parseModelProxyCancel,
+  parseModelProxyRequest,
+  type Envelope,
+  type ModelProxyRequest,
+} from "@voxmind/protocol";
 import type { ChatRequest } from "@voxmind/model-gateway";
 import { createProxyRouter, type IpcProxyRouter } from "../src/proxy-router";
 
@@ -119,6 +124,37 @@ describe("proxy-router · chat 往返", () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.kind).toBe("timeout");
     expect(rig.router.pendingCount()).toBe(0);
+  });
+
+  it("调用前已取消时不发送请求", async () => {
+    const rig = makeRig();
+    const controller = new AbortController();
+    controller.abort();
+
+    const r = await rig.router.chat("main-brain", rq(), { signal: controller.signal });
+
+    expect(!r.ok && r.error.kind === "timeout").toBe(true);
+    expect(rig.sent).toHaveLength(0);
+    expect(rig.router.pendingCount()).toBe(0);
+  });
+
+  it("在途取消立即结束本地等待并通知控制面", async () => {
+    const rig = makeRig();
+    const controller = new AbortController();
+    const p = rig.router.chat("main-brain", rq(), { signal: controller.signal });
+    const requestEnv = rig.sent[0] as Envelope;
+
+    controller.abort();
+    const r = await p;
+
+    expect(!r.ok && r.error.kind === "timeout").toBe(true);
+    expect(rig.router.pendingCount()).toBe(0);
+    expect(rig.sent).toHaveLength(2);
+    const cancelEnv = rig.sent[1] as Envelope;
+    expect(cancelEnv.kind).toBe("request");
+    expect(cancelEnv.correlationId).toBe("corr-1");
+    const cancel = parseModelProxyCancel(cancelEnv.payload);
+    expect(cancel.ok && cancel.value.forId === requestEnv.id).toBe(true);
   });
 
   it("ok=false：已知 ModelError kind 原样透传，未知形状归一为 provider-unavailable", async () => {

@@ -183,6 +183,40 @@ describe("模型代理（集中 Gateway）", () => {
     expect(resp.error).toBeTruthy();
   });
 
+  it("Runtime 取消会中断控制面网关调用且不回送迟到结果", async () => {
+    await env.close();
+    env = await makeTestEnv({
+      script: { steps: [{ kind: "hang", ms: 5000 }] },
+    });
+    const row = await createPlayer(env);
+    const reqEnv = playerEnvelope(env, "request", {
+      op: "model.chat",
+      routeKey: "cognition.decision",
+      playerId: row.id,
+      chatReq: {
+        messages: [{ role: "user", content: "继续等待" }],
+        metadata: { agentId: "main-brain", correlationId: "corr-cancel", playerId: row.id },
+      },
+    });
+    env.emitFromHost(wrapFromPlayer(env, row.id, reqEnv));
+    await waitFor(() => env.cp.orchestrator.pendingProxyCalls() === 1 && env.fake.calls.length === 1);
+
+    env.emitFromHost(
+      wrapFromPlayer(
+        env,
+        row.id,
+        playerEnvelope(env, "request", {
+          op: "model.chat.cancel",
+          forId: reqEnv.id,
+        }),
+      ),
+    );
+
+    await waitFor(() => env.cp.orchestrator.pendingProxyCalls() === 0);
+    expect(env.sentToHost.filter((item) => item.kind === "response")).toHaveLength(0);
+    expect((await env.stores.costs.sumSince(row.id, 0)).inTok).toBe(0);
+  });
+
   it("meterSink → stores.costs：代理调用后成本落库并可经 REST 查询", async () => {
     const row = await createPlayer(env);
     const reqEnv = playerEnvelope(env, "request", {

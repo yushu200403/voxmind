@@ -44,7 +44,8 @@ interface ChatRequest {
   tools?: ToolDef[];                     // 归一化工具定义(来自技能/知识/记忆, 见03/05)
   toolChoice?: 'auto'|'required'|{name:string};
   responseSchema?: JsonSchema;           // 结构化输出约束(可用工具/JSON模式实现)
-  maxTokens?: number; temperature?: number; stop?: string[];
+  maxTokens?: number; thinkingLevel?: 'minimal'|'low'|'medium'|'high';
+  temperature?: number; stop?: string[];
   stream?: boolean;
   cacheHints?: CacheHint[];              // 可缓存前缀标注(见8.7)
   metadata?: { agentId: string; correlationId: string; playerId: string };
@@ -54,7 +55,7 @@ interface ChatResponse {
   text?: string;
   toolCalls?: ToolCall[];                // 归一化: [{id, name, args}]
   finishReason: 'stop'|'tool_use'|'length'|'content_filter'|'error';
-  usage: { inputTokens: number; outputTokens: number; cachedInputTokens?: number };
+  usage: { inputTokens: number; outputTokens: number; cachedInputTokens?: number; reasoningTokens?: number };
   raw?: unknown;                         // 仅网关内短暂持有；落追踪前必须脱敏/规范化
 }
 
@@ -107,10 +108,10 @@ interface RouteEntry {
   adapter: 'openai-chat-completions'|'openai-responses'|'anthropic-messages'|'gemini-generate-content';
   endpointId: string;               // 指向 baseUrl + credential 的配置引用
   model: string;                    // 主模型
-  params?: Partial<ChatRequest>;    // 温度/maxTokens 等默认
+  params?: Partial<ChatRequest>;    // 温度/maxTokens/thinkingLevel 等默认
   timeoutMs?: number; retries?: number; // 按路由覆盖 defaults 的治理参数（gatekeeper 必须覆盖，见下）
   fallbacks?: { adapter: string; endpointId: string; model: string }[];
-  budget?: { perCallTokens?: number; perHourUsd?: number };
+  budget?: { perCallTokens?: number; perHourTokens?: number; perHourUsd?: number };
 }
 
 interface IModelRouter {
@@ -146,12 +147,17 @@ interface IModelRouter {
 - **判定低延迟 `[必须]`**：`gatekeeper` 路由必须显式覆盖 defaults，默认目标为 `timeoutMs ≤ 1500`、`retries: 0`；若部署实测首包延迟稳定超过 1.5 秒，可采用经记录和验收确认的 `2500ms` 部署档位，仍必须保持 `retries: 0`。降级链尝试计入同一总预算；Tier2 超时统一降级为 `BUFFER` 并短缓存 5 秒，已知威胁事件由 Tier1 提前保守升级，不进入 Tier2 超时分支（03.4）。
 - **默认自足 `[必须]`**：发行的默认路由表（12.4.2 以 `/* 08.3 */` 引用本示例）不得把任何主端点指向需用户自建的端点（如 `local`）；`local` 只能作为部署者显式覆盖的可选项（8.9）。`memory-extract` 有独立备用端点时配置 `fallbacks`；只有一个端点时由记忆层确定性摘要兜底，禁止配置同端点同模型的伪回退（06.2.2）。
 - **热切换**：路由表由 Config Agent / 控制面修改即生效（03.9 的 `ModelSelector` 只是路由键），**无需改代码、无需重启**。
-- **降级链**：主 Provider 报错/超载/超预算 → 自动切 `fallbacks`（8.8）。
+- **降级链**：主 Provider 出现可重试错误或过载 → 自动切 `fallbacks`（8.8）；预算超限直接返回
+  `budget-exceeded`，不继续调用其他模型。
 - **A/B 与灰度 `[可选]`**：按 `playerId`/比例路由到不同模型做效果对比。
+
+兼容端点的能力必须显式覆盖：`endpoint.capabilities.jsonMode=false` 会让结构化输出改走强制
+`emit` 工具；只有 `endpoint.capabilities.reasoningEffort=true` 时，Chat Completions 适配器才会把
+`params.thinkingLevel` 映射为 `reasoning_effort`。未声明的兼容参数不会发送，避免一次普通聊天成功就误判全部能力可用。
 
 ### 8.3.1 集中 Model Gateway
 
-本地与 Docker 形态都由控制面集中代理模型请求。Player Runtime 只通过内部协议提交标准化请求，不能读取 API Key。这样多玩家共享一套 RPM/TPM/并发预算和熔断状态，避免每个子进程各自限流仍共同触发 429。Gateway 故障时 Runtime 保持保守状态并缓冲事件，不绕过 Gateway 直连供应商。
+本地与 Docker 形态都由控制面集中代理模型请求。Player Runtime 只通过内部协议提交标准化请求，不能读取 API Key。这样多玩家共享一套 RPM/TPM/并发预算和熔断状态，避免每个子进程各自限流仍共同触发 429。Runtime 取消在途调用时发送带原请求 id 的 `model.chat.cancel`；控制面按玩家与请求 id 定位 `AbortController`，中断网关排队、重试和 HTTP 等待，并丢弃迟到结果。Gateway 故障时 Runtime 保持保守状态并缓冲事件，不绕过 Gateway 直连供应商。
 
 ---
 
@@ -172,7 +178,7 @@ interface ToolCall { id: string; name: string; args: unknown; }   // args 经 sc
 ## 8.5 结构化输出（可靠性关键）
 
 03（判定/决策 schema）、06（记忆抽取）、07（检索判断）大量依赖**可机读结构化输出**。策略：
-- **优先原生**：Provider 支持 JSON 模式/`responseSchema`/强制工具 → 用之。
+- **优先已验证能力**：Provider 配置确认支持 JSON 模式/`responseSchema` 时才使用；兼容端点可显式关闭。
 - **回退方案**：不支持则用「强制调用一个 `emit` 工具（参数即目标 schema）」实现结构化。
 - **校验—重试环**：输出用 schema 校验；失败则带**校验错误**重试（上限 `N` 次，指数退避）；仍失败 → 抛 `ModelError(structured)`，交上层降级（如 Gatekeeper 结构化失败 → 保守按 `BUFFER` 处理）。
 - **参数能力协商**：低随机性只作为目标，不能假定每个模型接受 `temperature=0`。适配器仅发送能力表允许的参数，不支持时必须显式报错或使用已评测默认值。
@@ -191,11 +197,11 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 
 | 机制 | 说明 |
 |------|------|
-| **超时** | 每调用超时（可按角色配）；超时即中断，绝不无限等待（无人值守关键，联动 09） |
+| **超时** | 每次尝试可按角色配置；并发闸排队与真实 Provider 请求共享同一个超时窗口，超时即中断（联动 09） |
 | **重试** | 对**可重试错误**（429/5xx/网络/超时）指数退避 + 抖动；不可重试（鉴权/参数/内容策略）直接失败 |
 | **熔断** | 按 Provider 熔断：连续失败达阈值 → 打开断路器，一段时间内直接走 fallback，避免拖垮 |
-| **限流/并发** | 按 Provider 的 RPM/TPM/并发上限令牌桶，防触发厂商限流 |
-| **预算护栏** | 按 Agent/玩家/全局的 Token 与 $ 预算；超预算 → 降档（切更便宜模型）或拒绝并告警 |
+| **限流/并发** | 当前按 Provider 执行并发闸；排队响应取消和超时。RPM/TPM 令牌桶待有真实配额数据后校准 |
+| **预算护栏** | 单次、按 Agent/路由每小时、每玩家每小时的 Token 预算，以及有单价时的美元预算；当前超预算直接拒绝并告警 |
 | **重复请求控制** | 只对尚未得到响应、且尚未提交游戏副作用的同一请求做有限重试。模型调用可能重复计费，不宣称幂等；完成响应按 request id 去重消费 |
 | **随机性来源** | 退避抖动等需要的随机性由平台 `Rng`（注入种子）提供，禁止裸 `Math.random`（可复现/可测，见 16） |
 
@@ -208,15 +214,16 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 2. **模型分层**：判定/抽取/对话用廉价或本地模型，仅决策/研究用强模型（本章路由）。
 3. **上下文压缩**：短期记忆预算裁剪 + 滚动摘要（06）。
 4. **Prompt 缓存**：只有具体 adapter/model 能力表确认支持时才发送缓存提示；未确认时仅保持稳定前缀，不能在预算中预先假定一定命中缓存。
-5. **预算与告警**：每玩家/每小时成本上限，超限降档或暂停并通知（11 Web UI 可视化成本；量级估算与预算硬顶见 8.7.2）。
-6. **计量**：优先记录供应商返回的 usage。美元成本依赖部署者维护的版本化单价表；没有匹配单价时显示 Token 和“费用未知”，不得猜测金额。
+5. **预算与告警**：每玩家/每小时成本上限，超限暂停模型路线并通知（11 Web UI 可视化成本；量级估算与预算硬顶见 8.7.2）。
+6. **思考与输出治理**：路由分别设置思考档、最大输出、重试和模型往返上限；可降级的润色、判定、抽取使用小输出与最低思考档，主决策保留独立配置。
+7. **计量**：优先记录供应商返回的 usage，包括缓存输入和隐藏推理明细。`reasoningTokens` 已包含在 `outputTokens` 中，不重复计费；美元成本依赖部署者维护的版本化单价表，没有匹配单价时显示 Token 和“费用未知”，不得猜测金额。
 
 ### 8.7.1 会话状态与本地追踪
 
 - Gateway 维护供应商无关的标准化历史，便于跨协议回退与本地审计。
 - Responses 的 `previous_response_id` 是显式可选优化，默认关闭；默认请求不依赖供应商保存会话状态，并显式采用项目配置的远端存储策略。
 - Anthropic Messages 按其无状态语义发送必要历史；Gemini 与 Chat Completions 分别映射自身会话结构。
-- 每玩家只持久保存最近 200 条完整可观察决策追踪。追踪区分本轮新组装文本字符数、模型调用次数、累计请求字符数和供应商 usage，避免把工具循环重发误判为单份快照膨胀。HTTP 认证头和密钥永不入追踪；供应商未返回的隐藏推理不在可观察范围内。
+- 每玩家只持久保存最近 200 条完整可观察决策追踪。追踪区分本轮新组装文本字符数、模型调用次数、累计请求字符数和供应商 usage，避免把工具循环重发误判为单份快照膨胀。HTTP 认证头和密钥永不入追踪；供应商返回隐藏推理计量时记录数量，未返回时不猜测内容或数量。
 
 ### 8.7.2 成本数量级估算 `[必须]`
 
@@ -237,7 +244,7 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 | 记忆抽取（小模型） | 异步抽取与 Resolve 比对（06.3.2），调用量计入本预算 | 计入小模型量级 |
 
 - **单价**：由部署者维护的版本化单价表决定（本节第 6 条）；无单价时只显示 Token 与「费用未知」。上表是数量级设计估算，不是对任何供应商价格的承诺，也不用于运行时计费显示。
-- **硬顶 `[必须]`**：`budgets.perPlayerPerHourUsd`（12.4.2，默认 2.0）是每玩家每小时成本的**硬顶**：按上表与所配单价换算的估算成本必须显著低于硬顶，超限按第 5 条降档或暂停。
+- **硬顶 `[必须]`**：`budgets.perPlayerPerHourTokens` 默认 `2400000`，不依赖价格表即可拦截；`budgets.perPlayerPerHourUsd` 默认 2.0，仅在单价已知时执行。路由还可配置 `perCallTokens`、`perHourTokens` 和 `perHourUsd`。Token 护栏在请求前把输入估算、最大输出和同玩家在途预留一起计入，避免并发请求共同越线；当前超限返回 `budget-exceeded`，由上层维持保守状态，不会假装已经自动选择了更便宜模型。小时护栏由控制面进程内窗口计算，控制面整体重启会重置该窗口；成本记录仍通过 `meterSink` 落库，不随重启丢失。
 - **实测校准 `[必须]`**：以上假设值在 M1 以真实运行数据校准（17）；校准结果是 18 章成本相关验收（18.3）的前提。
 
 ---

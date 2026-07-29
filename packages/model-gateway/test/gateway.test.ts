@@ -3,7 +3,7 @@
  * 覆盖文本/工具往返、结构化环、重试/超时/熔断/fallback/预算/热更/计量。
  * 不依赖真实时间（ManualClock + immediateSleeper）与网络。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   ManualClock,
@@ -17,6 +17,7 @@ import {
 import { loadConfig, type IConfigStore, type RouteEntry } from "@voxmind/config";
 import {
   createFakeProvider,
+  createGovernance,
   createModelGateway,
   type ChatRequest,
   type FakeProviderScript,
@@ -57,7 +58,7 @@ interface SetupOpts {
   routes: Record<string, RouteEntry>;
   endpoints?: Record<string, { baseUrl: string; apiKeyEnv?: string }>;
   prices?: Record<string, { inPerMTok: number; outPerMTok: number; cachedInPerMTok?: number }>;
-  budgets?: { perPlayerPerHourUsd: number };
+  budgets?: { perPlayerPerHourUsd: number; perPlayerPerHourTokens?: number };
   providers?: Record<string, IModelProvider>;
   governance?: GovernanceOpts;
   fetchImpl?: typeof fetch;
@@ -228,6 +229,55 @@ describe("重试与超时（8.6）", () => {
 });
 
 describe("熔断与 fallback（8.6/8.8）", () => {
+  it("调用方取消后不尝试 fallback，且不记录零用量失败", async () => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const primary: IModelProvider = {
+      id: "primary",
+      adapter: "openai-chat-completions",
+      capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+      chat: async (_req, _model, signal) => {
+        markStarted();
+        return await new Promise((resolve) => {
+          if (signal?.aborted) {
+            resolve(err({ kind: "timeout" }));
+            return;
+          }
+          signal?.addEventListener("abort", () => resolve(err({ kind: "timeout" })), {
+            once: true,
+          });
+        });
+      },
+    };
+    const fallback = fake("fallback", [{ kind: "text", text: "不应调用" }]);
+    const records: MeterRecord[] = [];
+    const { gw } = setup({
+      routes: {
+        main: route("primary", {
+          fallbacks: [
+            {
+              adapter: "openai-chat-completions",
+              endpointId: "fallback",
+              model: "m-test",
+            },
+          ],
+        }),
+      },
+      providers: { primary, fallback },
+      meterSink: (record) => records.push(record),
+    });
+    const controller = new AbortController();
+    const pending = gw.router.chat("main", rq("取消", "p1"), { signal: controller.signal });
+    await started;
+
+    controller.abort();
+    expect(unwrapErr(await pending)).toEqual({ kind: "timeout" });
+    expect(fallback.calls).toHaveLength(0);
+    expect(records).toHaveLength(0);
+  });
+
   it("连续失败达阈值后熔断打开：主端点不再被调用，直接走 fallback", async () => {
     const primary = fake("primary", [{ kind: "server-error", status: 502 }]);
     const backup = fake("backup", [{ kind: "text", text: "from backup" }]);
@@ -358,18 +408,89 @@ describe("预算护栏（8.7）", () => {
     unwrapOk(await gw.router.chat("main", rq("other player", "p2")));
   });
 
-  it("无单价（usd 未知）时不拦截，只计 token", async () => {
+  it("无单价（usd 未知）时美元护栏不拦截，仍按 Token 计量", async () => {
     const fp = fake("fp", [{ kind: "text", text: "big", inTok: 9_000_000, outTok: 1_000_000 }]);
     const { gw, clock } = setup({
       routes: { main: route("fp") },
       providers: { fp },
-      budgets: { perPlayerPerHourUsd: 2 },
+      budgets: { perPlayerPerHourUsd: 2, perPlayerPerHourTokens: 30_000_000 },
     });
     unwrapOk(await gw.router.chat("main", rq("first", "p1")));
     unwrapOk(await gw.router.chat("main", rq("second", "p1"))); // 不拦
     const spent = gw.meter.spentSince("p1", clock.now() - 3_600_000);
     expect(spent.usdKnown).toBe(false);
     expect(spent.tokens).toBe(2 * 10_000_000);
+  });
+
+  it("无单价时达到玩家小时 Token 上限仍会拦截", async () => {
+    const fp = fake("fp", [{ kind: "text", text: "big", inTok: 90, outTok: 10 }]);
+    const { gw } = setup({
+      routes: { main: route("fp", { params: { maxTokens: 10 } }) },
+      providers: { fp },
+      budgets: { perPlayerPerHourUsd: 2, perPlayerPerHourTokens: 100 },
+    });
+    unwrapOk(await gw.router.chat("main", rq("first", "p1")));
+    expect(unwrapErr(await gw.router.chat("main", rq("second", "p1")))).toEqual({
+      kind: "budget-exceeded",
+    });
+  });
+
+  it("并发在途调用会预留估算 Token，避免共同越过小时上限", async () => {
+    let releaseFirst!: () => void;
+    let markStarted!: () => void;
+    let calls = 0;
+    const blocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const provider: IModelProvider = {
+      id: "reserved",
+      adapter: "openai-chat-completions",
+      capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+      chat: async () => {
+        calls += 1;
+        markStarted();
+        await blocked;
+        return ok({
+          text: "完成",
+          finishReason: "stop" as const,
+          usage: { inputTokens: 1, outputTokens: 1 },
+        });
+      },
+    };
+    const { gw } = setup({
+      routes: { main: route("reserved", { params: { maxTokens: 100 } }) },
+      providers: { reserved: provider },
+      budgets: { perPlayerPerHourUsd: 2, perPlayerPerHourTokens: 200 },
+    });
+
+    const first = gw.router.chat("main", rq("first", "p1"));
+    await started;
+    expect(unwrapErr(await gw.router.chat("main", rq("second", "p1")))).toEqual({
+      kind: "budget-exceeded",
+    });
+    expect(calls).toBe(1);
+    releaseFirst();
+    expect((await first).ok).toBe(true);
+  });
+
+  it("路由单次 Token 预算在请求发出前拦截", async () => {
+    const fp = fake("fp", [{ kind: "text", text: "unused" }]);
+    const { gw } = setup({
+      routes: {
+        main: route("fp", {
+          params: { maxTokens: 100 },
+          budget: { perCallTokens: 10 },
+        }),
+      },
+      providers: { fp },
+    });
+    expect(unwrapErr(await gw.router.chat("main", rq("请求", "p1")))).toEqual({
+      kind: "budget-exceeded",
+    });
+    expect(fp.calls).toHaveLength(0);
   });
 
   it("窗口滑动：超过 1 小时后旧花费不再计入，恢复放行", async () => {
@@ -426,12 +547,17 @@ describe("路由热更（8.3）", () => {
   it("路由级 params 作为默认值注入请求；请求显式值优先", async () => {
     const fp = fake("fp", [{ kind: "text", text: "a" }]);
     const { gw } = setup({
-      routes: { main: route("fp", { params: { temperature: 0.5, maxTokens: 77 } }) },
+      routes: {
+        main: route("fp", {
+          params: { temperature: 0.5, maxTokens: 77, thinkingLevel: "minimal" },
+        }),
+      },
       providers: { fp },
     });
     unwrapOk(await gw.router.chat("main", rq()));
     expect(fp.calls[0]?.req.temperature).toBe(0.5);
     expect(fp.calls[0]?.req.maxTokens).toBe(77);
+    expect(fp.calls[0]?.req.thinkingLevel).toBe("minimal");
     unwrapOk(await gw.router.chat("main", { ...rq(), temperature: 0.9 }));
     expect(fp.calls[1]?.req.temperature).toBe(0.9);
     expect(fp.calls[1]?.req.maxTokens).toBe(77);
@@ -512,6 +638,85 @@ describe("并发闸", () => {
     ]);
     expect(r1.ok && r2.ok && r3.ok).toBe(true);
     expect(maxActive).toBe(1);
+  });
+
+  it("排队等待与真实请求共享同一超时窗口", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseFirst!: () => void;
+      let markFirstStarted!: () => void;
+      let calls = 0;
+      const firstBlocked = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const firstStarted = new Promise<void>((resolve) => {
+        markFirstStarted = resolve;
+      });
+      const governance = createGovernance({
+        clock: new ManualClock(),
+        rng: seededRng(7),
+        logger: noopLogger,
+        opts: { maxConcurrentPerEndpoint: 1 },
+        sleeper: immediateSleeper,
+      });
+      const response = ok({
+        text: "x",
+        finishReason: "stop" as const,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+
+      const first = governance.execute(
+        "shared-timeout",
+        async () => {
+          calls += 1;
+          markFirstStarted();
+          await firstBlocked;
+          return response;
+        },
+        { timeoutMs: 1000, retries: 0 },
+      );
+      await firstStarted;
+
+      const second = governance.execute(
+        "shared-timeout",
+        async () => {
+          calls += 1;
+          return response;
+        },
+        { timeoutMs: 10, retries: 0 },
+      );
+      await vi.advanceTimersByTimeAsync(11);
+
+      expect(await second).toEqual(err({ kind: "timeout" }));
+      expect(calls).toBe(1);
+      releaseFirst();
+      expect((await first).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("调用方主动取消不累计 Provider 熔断失败", async () => {
+    const controller = new AbortController();
+    const governance = createGovernance({
+      clock: new ManualClock(),
+      rng: seededRng(7),
+      logger: noopLogger,
+      opts: { breakerThreshold: 1 },
+      sleeper: immediateSleeper,
+    });
+
+    const result = await governance.execute(
+      "cancelled-call",
+      async () => {
+        controller.abort();
+        return err({ kind: "timeout" });
+      },
+      { timeoutMs: 1000, retries: 0, signal: controller.signal },
+    );
+
+    expect(result).toEqual(err({ kind: "timeout" }));
+    expect(governance.breakerState("cancelled-call")).toBe("closed");
   });
 });
 

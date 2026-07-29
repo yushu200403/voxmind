@@ -209,6 +209,13 @@ export const ModelProxyRequestSchema = z.object({
 });
 export type ModelProxyRequest = z.infer<typeof ModelProxyRequestSchema>;
 
+export const ModelProxyCancelSchema = z.object({
+  op: z.literal("model.chat.cancel"),
+  /** 要取消的 model.chat 请求 envelope id。 */
+  forId: z.string(),
+});
+export type ModelProxyCancel = z.infer<typeof ModelProxyCancelSchema>;
+
 export const ModelProxyResponseSchema = z.object({
   op: z.literal("model.chat.result"),
   /** 对应请求 envelope 的 id。 */
@@ -279,6 +286,8 @@ export const parseHandshake = (p: unknown): Result<Handshake> =>
   parseWith(HandshakeSchema, p, "handshake");
 export const parseModelProxyRequest = (p: unknown): Result<ModelProxyRequest> =>
   parseWith(ModelProxyRequestSchema, p, "model-proxy-request");
+export const parseModelProxyCancel = (p: unknown): Result<ModelProxyCancel> =>
+  parseWith(ModelProxyCancelSchema, p, "model-proxy-cancel");
 export const parseModelProxyResponse = (p: unknown): Result<ModelProxyResponse> =>
   parseWith(ModelProxyResponseSchema, p, "model-proxy-response");
 export const parseHostCommand = (p: unknown): Result<HostCommand> =>

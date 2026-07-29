@@ -14,7 +14,7 @@
 import type { Clock, IEventBus, ILogger } from "@voxmind/core";
 import type { AppConfig } from "@voxmind/config";
 import type { IKnowledgeBase } from "@voxmind/knowledge";
-import type { IWorkingMemory } from "@voxmind/memory";
+import { estimateTokens, type IWorkingMemory } from "@voxmind/memory";
 import type { IModelRouter, Msg, ToolDef } from "@voxmind/model-gateway";
 import type { ISnapshotProjector } from "@voxmind/perception";
 import type { ISkillEngine, ISkillRegistry } from "@voxmind/skills";
@@ -155,6 +155,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let invalidationEpoch = 0;
   let latestInvalidationReason = "";
   let currentRun: Promise<void> | null = null;
+  let activeDecisionController: AbortController | null = null;
 
   const resetPolicyVetoStreak = (): void => {
     policyVetoStreak = 0;
@@ -255,11 +256,17 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       let trigger: WakeTrigger | null = initial;
       while (trigger !== null && !stopped) {
         preempted = false;
+        const controller = new AbortController();
+        activeDecisionController = controller;
+        const timeoutSignal = AbortSignal.timeout(deps.config().cognition.decisionTimeoutSec * 1000);
+        const signal = AbortSignal.any([controller.signal, timeoutSignal]);
         try {
-          await runOneDecision(trigger);
+          await runOneDecision(trigger, signal);
         } catch (e) {
           // runOneDecision 内部已兜错；此处仅防未知异常砸掉循环
           logger.error("decision-loop-error", { error: errMsg(e) });
+        } finally {
+          if (activeDecisionController === controller) activeDecisionController = null;
         }
         windowAnchorMs = deps.clock.now();
         periodicAnchorMs = windowAnchorMs;
@@ -273,7 +280,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   };
 
   // ── 单轮决策 ──
-  const runOneDecision = async (trigger: WakeTrigger): Promise<void> => {
+  const runOneDecision = async (trigger: WakeTrigger, decisionSignal: AbortSignal): Promise<void> => {
     const cfg = deps.config();
     const correlationId = deps.idGen();
     const startedTs = deps.clock.now();
@@ -313,6 +320,19 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       deps.onTaskChanged(taskDesc);
       const snapshot = deps.projector.snapshot("survival-decision", SNAPSHOT_TOKEN_BUDGET);
       const keywords = splitKeywords(taskDesc, MEMORY_KEYWORDS_MAX);
+      const tools: ToolDef[] = deps.toolRegistry
+        .forAgent("main-brain")
+        .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const conversation = deps.workingMemory.conversationMessages();
+      const fixedInputTokens =
+        estimateTokens(JSON.stringify(conversation)) +
+        estimateTokens(JSON.stringify(tools)) +
+        cfg.cognition.decisionOutputReserveTokens;
+      const systemTokens = estimateTokens(deps.prompts.mainBrain);
+      const assemblyBudget = Math.max(
+        systemTokens,
+        cfg.cognition.maxDecisionTokens - fixedInputTokens,
+      );
       const assembled = await deps.workingMemory.assemble({
         systemPrompt: deps.prompts.mainBrain,
         personaText: buildPersonaText(cfg),
@@ -321,26 +341,43 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         eventDigestText,
         ...(keywords.length > 0 ? { memoryQuery: { keywords, k: MEMORY_RECALL_K } } : {}),
         actionLogText: deps.workingMemory.actionLogText(),
-        tokenBudget: Math.max(1, Math.floor(cfg.cognition.maxDecisionTokens / 2)),
+        tokenBudget: assemblyBudget,
       });
       contextBlocks = assembled.blocks.map((b) => b.kind);
-      modelInputChars = assembled.systemText.length + assembled.userText.length;
-
-      const tools: ToolDef[] = deps.toolRegistry
-        .forAgent("main-brain")
-        .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const estimatedInputTokens = fixedInputTokens - cfg.cognition.decisionOutputReserveTokens + assembled.tokenEstimate;
+      if (estimatedInputTokens > cfg.cognition.maxDecisionTokens) {
+        logger.warn("decision.input-budget-overflow", {
+          estimatedInputTokens,
+          limit: cfg.cognition.maxDecisionTokens,
+          fixedInputTokens,
+          correlationId,
+        });
+      }
       // 事件、执行结果和上轮 assistant/tool 消息沿用同一会话；当前快照作为最新 user 输入，
       // 避免把会变化的世界状态永久堆进历史。
       const messages: Msg[] = [
-        ...deps.workingMemory.conversationMessages(),
+        ...conversation,
         { role: "user", content: assembled.userText },
       ];
+      modelInputChars =
+        assembled.systemText.length + JSON.stringify(messages).length + JSON.stringify(tools).length;
 
       let toolSteps = 0;
+      let modelRounds = 0;
       let forcedFinal = false;
       let parseRetried = false;
       for (;;) {
-        const useTools = !forcedFinal;
+        if (decisionSignal.aborted) {
+          errorText = "决策已取消或超过整轮时限";
+          break;
+        }
+        if (modelRounds >= cfg.cognition.maxModelRounds) {
+          errorText = `已达模型往返上限（${cfg.cognition.maxModelRounds}）`;
+          break;
+        }
+        const useTools = !forcedFinal && modelRounds < cfg.cognition.maxModelRounds - 1;
+        if (!useTools) forcedFinal = true;
+        modelRounds += 1;
         collector.addRequest(
           assembled.systemText.length +
             JSON.stringify(messages).length +
@@ -351,10 +388,16 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           messages,
           ...(useTools ? { tools } : {}),
           metadata: { agentId: "main-brain", correlationId, playerId: deps.playerId },
-        });
+        }, { signal: decisionSignal });
         if (!r.ok) {
-          errorText = `模型调用失败（${r.error.kind}${"detail" in r.error ? `：${r.error.detail}` : ""}）`;
-          deps.workingMemory.appendExecution(`主Agent模型调用失败：${errorText}`, deps.clock.now(), { critical: true });
+          errorText = decisionSignal.aborted
+            ? "决策已取消或超过整轮时限"
+            : `模型调用失败（${r.error.kind}${"detail" in r.error ? `：${r.error.detail}` : ""}）`;
+          if (!decisionSignal.aborted) {
+            deps.workingMemory.appendExecution(`主Agent模型调用失败：${errorText}`, deps.clock.now(), {
+              critical: true,
+            });
+          }
           break;
         }
         collector.addOutcome(r.value);
@@ -390,6 +433,10 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           } finally {
             deps.workingMemory.setActiveTools([]);
           }
+          if (decisionSignal.aborted) {
+            errorText = "决策已取消或超过整轮时限";
+            break;
+          }
           if (toolSteps >= cfg.cognition.maxToolSteps) {
             forcedFinal = true;
             const limitMessage: Msg = {
@@ -414,6 +461,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         }
         if (!parseRetried) {
           parseRetried = true;
+          forcedFinal = true;
           const retryMessage: Msg = {
             role: "user",
             content: `你的输出未通过 DecisionOutput 校验：${parsed.error}。请只输出符合 schema 的 JSON，不要任何其他内容。`,
@@ -429,7 +477,29 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       errorText = `决策异常：${errMsg(e)}`;
     }
 
-    if (decision === null) {
+    wasPreempted = preempted;
+    wasInvalidated = invalidationEpoch !== decisionEpoch;
+    if (decision === null && (wasPreempted || wasInvalidated || stopped)) {
+      for (const d of drained) digest.add(d);
+      const cancellationReason: "preempted" | "stale" | "stopped" = wasPreempted
+        ? "preempted"
+        : wasInvalidated
+          ? "stale"
+          : "stopped";
+      outcomeNote = cancellationReason;
+      const summary = wasPreempted
+        ? "主Agent在途决策已因本地反射取消"
+        : wasInvalidated
+          ? `主Agent在途决策已因态势变化取消：${latestInvalidationReason || "态势已变化"}`
+          : "主Agent在途决策已因运行停止取消";
+      deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+      deps.bus.publish(
+        "cognition",
+        "agent.decision.cancelled",
+        { reason: cancellationReason },
+        { correlationId },
+      );
+    } else if (decision === null) {
       // 失败：维持现状；digest 条目放回，等待周期检查/新事件驱动重试（09.2）
       for (const d of drained) digest.add(d);
       failStreak += 1;
@@ -446,8 +516,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       }
     } else {
       failStreak = 0;
-      wasPreempted = preempted;
-      wasInvalidated = invalidationEpoch !== decisionEpoch;
       try {
         if (wasPreempted || wasInvalidated) {
           resetPolicyVetoStreak();
@@ -550,8 +618,14 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
                 if (outcomeNote === undefined) {
                   const path2 = await deps.goalStack.activePath();
                   deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
-                  outcomeNote = await dispatchAction(decision, correlationId, trigger, preflight);
-                  await handleSay(decision, correlationId, cfg);
+                  outcomeNote = await dispatchAction(
+                    decision,
+                    correlationId,
+                    trigger,
+                    preflight,
+                    decisionSignal,
+                  );
+                  await handleSay(decision, correlationId, cfg, decisionSignal);
                 }
               }
             }
@@ -683,6 +757,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     correlationId: string,
     trigger: WakeTrigger,
     preflight: Exclude<ActionPreflight, { status: "rejected" }>,
+    signal: AbortSignal,
   ): Promise<string> => {
     const action = decision.nextAction;
     if (preflight.status === "read-tool") {
@@ -798,6 +873,11 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           { router: deps.router, toolRegistry: deps.toolRegistry, logger, playerId: deps.playerId },
           action.delegate,
           correlationId,
+          {
+            signal,
+            maxToolSteps: deps.config().cognition.researchMaxToolSteps,
+            maxModelRounds: deps.config().cognition.researchMaxModelRounds,
+          },
         );
         if (res.ok) {
           digest.add({
@@ -860,7 +940,12 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   };
 
   // ── sayToPlayer → Chat/Persona 润色 + 发声节流 ──
-  const handleSay = async (decision: DecisionOutput, correlationId: string, cfg: AppConfig): Promise<void> => {
+  const handleSay = async (
+    decision: DecisionOutput,
+    correlationId: string,
+    cfg: AppConfig,
+    signal: AbortSignal,
+  ): Promise<void> => {
     const intent = decision.sayToPlayer;
     if (intent === null || intent.trim() === "") return;
     const now = deps.clock.now();
@@ -882,7 +967,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         system,
         messages: [{ role: "user", content: intent }],
         metadata: { agentId: "chat-persona", correlationId, playerId: deps.playerId },
-      });
+      }, { signal });
       if (r.ok && r.value.response.text !== undefined && r.value.response.text.trim() !== "") {
         text = r.value.response.text.trim();
       }
@@ -914,14 +999,19 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       }
     },
     notePreempt() {
-      if (state === "deciding") preempted = true;
+      if (state === "deciding") {
+        preempted = true;
+        activeDecisionController?.abort("preempted");
+      }
     },
     noteInvalidation(reason) {
       invalidationEpoch += 1;
       latestInvalidationReason = reason;
+      if (state === "deciding") activeDecisionController?.abort("invalidated");
     },
     async stop() {
       stopped = true;
+      activeDecisionController?.abort("stopped");
       for (const u of waitUnsubs) {
         try {
           u();

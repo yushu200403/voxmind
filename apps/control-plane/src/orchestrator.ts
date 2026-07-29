@@ -18,11 +18,13 @@ import {
   parseFromPlayer,
   parseHandshake,
   parseHostEvent,
+  parseModelProxyCancel,
   parseModelProxyRequest,
   parseTelemetry,
   type Envelope,
   type HealthStatus,
   type HostEvent,
+  type ModelProxyCancel,
   type ModelProxyRequest,
   type ModelProxyResponse,
   type PlayerStats,
@@ -85,8 +87,11 @@ function mapHostStatus(status: HostEvent["status"]): PlayerRow["status"] | null 
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const logger = deps.logger.child({ module: "orchestrator" });
   const runtime = new Map<string, PlayerRuntimeInfo>();
+  const proxyControllers = new Map<string, AbortController>();
   let hostReady = false;
   let pending = 0;
+
+  const proxyKey = (playerId: string, requestId: string): string => `${playerId}\u0000${requestId}`;
 
   const info = (playerId: string): PlayerRuntimeInfo => {
     let r = runtime.get(playerId);
@@ -200,6 +205,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     requestEnv: Envelope,
     req: ModelProxyRequest,
   ): Promise<void> => {
+    const key = proxyKey(playerId, requestEnv.id);
+    const controller = new AbortController();
+    proxyControllers.set(key, controller);
     pending += 1;
     try {
       let payload: ModelProxyResponse;
@@ -207,7 +215,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const outcome = await deps.gateway.router.chat(
           req.routeKey,
           req.chatReq as unknown as ChatRequest,
+          { signal: controller.signal },
         );
+        if (controller.signal.aborted) {
+          logger.debug("orchestrator.model-proxy-cancelled", {
+            playerId,
+            routeKey: req.routeKey,
+            forId: requestEnv.id,
+          });
+          return;
+        }
         payload = outcome.ok
           ? {
               op: "model.chat.result",
@@ -242,6 +259,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
         }
       } catch (e) {
+        if (controller.signal.aborted) return;
         logger.error("orchestrator.model-proxy-crashed", {
           playerId,
           routeKey: req.routeKey,
@@ -254,6 +272,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           error: { kind: "provider-unavailable" },
         };
       }
+      if (controller.signal.aborted) return;
       sendToPlayer(
         playerId,
         makeEnvelope("response", payload, {
@@ -265,8 +284,21 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }),
       );
     } finally {
+      if (proxyControllers.get(key) === controller) proxyControllers.delete(key);
       pending -= 1;
     }
+  };
+
+  const handleModelProxyCancel = (playerId: string, cancel: ModelProxyCancel): void => {
+    const controller = proxyControllers.get(proxyKey(playerId, cancel.forId));
+    if (controller === undefined) {
+      logger.debug("orchestrator.model-proxy-cancel-orphan", {
+        playerId,
+        forId: cancel.forId,
+      });
+      return;
+    }
+    controller.abort("runtime-cancelled");
   };
 
   const handleFromPlayer = (playerId: string, innerRaw: unknown): void => {
@@ -287,9 +319,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return;
       }
       case "request": {
+        const cancel = parseModelProxyCancel(inner.payload);
+        if (cancel.ok) {
+          handleModelProxyCancel(playerId, cancel.value);
+          return;
+        }
         const r = parseModelProxyRequest(inner.payload);
         if (!r.ok) {
-          logger.warn("orchestrator.bad-model-request", { playerId, error: r.error.code });
+          logger.warn("orchestrator.bad-model-proxy-request", {
+            playerId,
+            requestError: r.error.code,
+            cancelError: cancel.error.code,
+          });
           return;
         }
         // 并发处理：不 await，多个玩家/多次调用互不阻塞

@@ -25,6 +25,30 @@ import { isRetryableModelError } from "./contracts";
 import type { IGovernance } from "./governance";
 
 const HOUR_MS = 3_600_000;
+const DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
+
+function estimateTokens(text: string): number {
+  let ascii = 0;
+  let nonAscii = 0;
+  for (const ch of text) {
+    if ((ch.codePointAt(0) ?? 0) <= 0x7f) ascii += 1;
+    else nonAscii += 1;
+  }
+  return Math.ceil(ascii / 4 + nonAscii / 1.6);
+}
+
+/** 预算预检使用请求的保守序列化估算，并把最大输出额度算入最坏情况。 */
+function estimateCallTokens(req: ChatRequest): number {
+  const input = estimateTokens(
+    JSON.stringify({
+      system: req.system ?? "",
+      messages: req.messages,
+      tools: req.tools ?? [],
+      responseSchema: req.responseSchema ?? null,
+    }),
+  );
+  return input + (req.maxTokens ?? DEFAULT_OUTPUT_RESERVE_TOKENS);
+}
 
 export interface RouterDeps {
   config: IConfigStore;
@@ -100,8 +124,15 @@ function assistantEcho(resp: ChatResponse): Msg {
 
 export function createRouter(deps: RouterDeps): IModelRouter {
   let routeTable: Record<string, RouteEntry> = { ...deps.config.current().model.routes };
+  const tokenReservations = new Map<string, number>();
 
   const resolve = (key: RouteKey): RouteEntry | null => routeTable[key] ?? null;
+
+  const adjustReservation = (key: string, delta: number): void => {
+    const next = (tokenReservations.get(key) ?? 0) + delta;
+    if (next <= 0) tokenReservations.delete(key);
+    else tokenReservations.set(key, next);
+  };
 
   /** 执行单个候选（主路由或 fallback）：治理 + 计量。 */
   async function executeCandidate(
@@ -128,6 +159,7 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       );
     }
     const latencyMs = deps.clock.monotonic() - started;
+    if (!result.ok && signal?.aborted) return result;
     const usage: Usage = result.ok ? result.value.usage : { inputTokens: 0, outputTokens: 0 };
     // 失败调用不产生 usage，计 0 美元（不能因错误记录把预算聚合拖成"未知"）
     const usd = result.ok ? computeCostUsd(usage, cfg.prices[cand.model]) : 0;
@@ -165,22 +197,12 @@ export function createRouter(deps: RouterDeps): IModelRouter {
     req: ChatRequest,
     opts?: { signal?: AbortSignal },
   ): Promise<Result<ChatOutcome, ModelError>> {
+    if (opts?.signal?.aborted) return err({ kind: "timeout" });
     const route = resolve(key);
     if (route === null) return err({ kind: "bad-request", detail: `unknown route key: ${key}` });
 
-    // 预算护栏（8.6/8.7）：窗口内已知花费 ≥ 上限才拦；金额未知只计 token 不拦
-    const cfg = deps.config.current().model;
-    const playerId = req.metadata?.playerId;
-    if (playerId !== undefined) {
-      const limit = cfg.budgets.perPlayerPerHourUsd;
-      const spent = deps.meter.spentSince(playerId, deps.clock.now() - HOUR_MS);
-      if (spent.usdKnown && spent.usd >= limit) {
-        deps.logger.warn("model.budget-exceeded", { playerId, spentUsd: spent.usd, limit });
-        return err({ kind: "budget-exceeded" });
-      }
-    }
-
     // 路由级参数默认（请求显式值优先）
+    const cfg = deps.config.current().model;
     const effReq: ChatRequest = {
       ...req,
       ...(req.temperature === undefined && route.params?.temperature !== undefined
@@ -189,21 +211,115 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       ...(req.maxTokens === undefined && route.params?.maxTokens !== undefined
         ? { maxTokens: route.params.maxTokens }
         : {}),
+      ...(req.thinkingLevel === undefined && route.params?.thinkingLevel !== undefined
+        ? { thinkingLevel: route.params.thinkingLevel }
+        : {}),
     };
-
-    const main: Candidate = { adapter: route.adapter, endpointId: route.endpointId, model: route.model };
-    let last = await executeCandidate(main, route, effReq, false, opts?.signal);
-    if (last.ok) return last;
-    if (!shouldFallback(last.error)) return last;
-
-    for (const fb of route.fallbacks ?? []) {
-      const r = await executeCandidate(fb, route, effReq, true, opts?.signal);
-      if (r.ok) return r;
-      last = r;
-      // fallback 自身遇到不可转移错误（auth/bad-request 等）就不再向后试
-      if (!shouldFallback(r.error)) return r;
+    const estimatedCallTokens = estimateCallTokens(effReq);
+    if (route.budget?.perCallTokens !== undefined && estimatedCallTokens > route.budget.perCallTokens) {
+      deps.logger.warn("model.call-token-budget-exceeded", {
+        key,
+        estimatedTokens: estimatedCallTokens,
+        limit: route.budget.perCallTokens,
+        correlationId: req.metadata?.correlationId,
+      });
+      return err({ kind: "budget-exceeded" });
     }
-    return last;
+
+    // 预算护栏（8.6/8.7）：Token 护栏不依赖价格表；美元护栏只在单价已知时执行。
+    const playerId = req.metadata?.playerId;
+    let playerReservationKey: string | undefined;
+    let routeReservationKey: string | undefined;
+    if (playerId !== undefined) {
+      const since = deps.clock.now() - HOUR_MS;
+      const totalSpent = deps.meter.spentSince(playerId, since);
+      const totalTokenLimit = cfg.budgets.perPlayerPerHourTokens;
+      playerReservationKey = `player\u0000${playerId}`;
+      const playerReservedTokens = tokenReservations.get(playerReservationKey) ?? 0;
+      if (totalSpent.tokens + playerReservedTokens + estimatedCallTokens > totalTokenLimit) {
+        deps.logger.warn("model.token-budget-exceeded", {
+          playerId,
+          spentTokens: totalSpent.tokens,
+          reservedTokens: playerReservedTokens,
+          estimatedTokens: estimatedCallTokens,
+          limit: totalTokenLimit,
+        });
+        return err({ kind: "budget-exceeded" });
+      }
+      const totalUsdLimit = cfg.budgets.perPlayerPerHourUsd;
+      if (totalSpent.usdKnown && totalSpent.usd >= totalUsdLimit) {
+        deps.logger.warn("model.budget-exceeded", {
+          playerId,
+          spentUsd: totalSpent.usd,
+          limit: totalUsdLimit,
+        });
+        return err({ kind: "budget-exceeded" });
+      }
+
+      const routeSpent = deps.meter.spentSince(playerId, since, {
+        ...(req.metadata?.agentId !== undefined ? { agentId: req.metadata.agentId } : {}),
+      });
+      routeReservationKey = `route\u0000${playerId}\u0000${req.metadata?.agentId ?? key}`;
+      const routeReservedTokens = tokenReservations.get(routeReservationKey) ?? 0;
+      if (
+        route.budget?.perHourTokens !== undefined &&
+        routeSpent.tokens + routeReservedTokens + estimatedCallTokens > route.budget.perHourTokens
+      ) {
+        deps.logger.warn("model.route-token-budget-exceeded", {
+          key,
+          playerId,
+          spentTokens: routeSpent.tokens,
+          reservedTokens: routeReservedTokens,
+          estimatedTokens: estimatedCallTokens,
+          limit: route.budget.perHourTokens,
+        });
+        return err({ kind: "budget-exceeded" });
+      }
+      if (
+        route.budget?.perHourUsd !== undefined &&
+        routeSpent.usdKnown &&
+        routeSpent.usd >= route.budget.perHourUsd
+      ) {
+        deps.logger.warn("model.route-budget-exceeded", {
+          key,
+          playerId,
+          spentUsd: routeSpent.usd,
+          limit: route.budget.perHourUsd,
+        });
+        return err({ kind: "budget-exceeded" });
+      }
+    }
+
+    if (playerReservationKey !== undefined) {
+      adjustReservation(playerReservationKey, estimatedCallTokens);
+    }
+    if (routeReservationKey !== undefined && route.budget?.perHourTokens !== undefined) {
+      adjustReservation(routeReservationKey, estimatedCallTokens);
+    }
+    try {
+      const main: Candidate = { adapter: route.adapter, endpointId: route.endpointId, model: route.model };
+      let last = await executeCandidate(main, route, effReq, false, opts?.signal);
+      if (last.ok) return last;
+      if (opts?.signal?.aborted) return last;
+      if (!shouldFallback(last.error)) return last;
+
+      for (const fb of route.fallbacks ?? []) {
+        if (opts?.signal?.aborted) return last;
+        const r = await executeCandidate(fb, route, effReq, true, opts?.signal);
+        if (r.ok) return r;
+        last = r;
+        // fallback 自身遇到不可转移错误（auth/bad-request 等）就不再向后试
+        if (!shouldFallback(r.error)) return r;
+      }
+      return last;
+    } finally {
+      if (playerReservationKey !== undefined) {
+        adjustReservation(playerReservationKey, -estimatedCallTokens);
+      }
+      if (routeReservationKey !== undefined && route.budget?.perHourTokens !== undefined) {
+        adjustReservation(routeReservationKey, -estimatedCallTokens);
+      }
+    }
   }
 
   async function chatStructured<T>(

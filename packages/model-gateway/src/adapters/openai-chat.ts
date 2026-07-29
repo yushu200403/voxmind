@@ -82,11 +82,16 @@ function parseResponse(json: unknown): Result<ChatResponse, ModelError> {
   }
   const usageObj = isObj(json["usage"]) ? json["usage"] : {};
   const details = isObj(usageObj["prompt_tokens_details"]) ? usageObj["prompt_tokens_details"] : {};
+  const completionDetails = isObj(usageObj["completion_tokens_details"])
+    ? usageObj["completion_tokens_details"]
+    : {};
   const cached = asNum(details["cached_tokens"]);
+  const reasoning = asNum(completionDetails["reasoning_tokens"]);
   const usage: Usage = {
     inputTokens: asNum(usageObj["prompt_tokens"]) ?? 0,
     outputTokens: asNum(usageObj["completion_tokens"]) ?? 0,
     ...(cached !== undefined ? { cachedInputTokens: cached } : {}),
+    ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
   };
   const fr = asStr(choice["finish_reason"]);
   const finishReason: FinishReason =
@@ -110,7 +115,12 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
   return {
     id: `openai-chat-completions@${deps.endpointId}`,
     adapter: "openai-chat-completions",
-    capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: true },
+    capabilities: {
+      tools: true,
+      streaming: false,
+      jsonMode: endpoint.capabilities?.jsonMode ?? true,
+      promptCache: true,
+    },
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);
       if (!keyR.ok) return keyR;
@@ -142,6 +152,9 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
             }
           : {}),
         ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+        ...(req.thinkingLevel !== undefined && endpoint.capabilities?.reasoningEffort === true
+          ? { reasoning_effort: req.thinkingLevel }
+          : {}),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.stop !== undefined && req.stop.length > 0 ? { stop: req.stop } : {}),
       };

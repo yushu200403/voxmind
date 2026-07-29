@@ -38,6 +38,8 @@ export interface ChatRequest {
   /** 结构化输出约束（原生 JSON 模式或强制工具实现，8.5）。 */
   responseSchema?: Record<string, unknown>;
   maxTokens?: number;
+  /** 供应商无关的思考强度；仅由明确声明兼容的端点映射。 */
+  thinkingLevel?: "minimal" | "low" | "medium" | "high";
   temperature?: number;
   stop?: string[];
   cacheHints?: CacheHint[];
@@ -48,6 +50,8 @@ export interface Usage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens?: number;
+  /** outputTokens 中属于隐藏推理的部分，不重复计费。 */
+  reasoningTokens?: number;
 }
 
 export type FinishReason = "stop" | "tool_use" | "length" | "content_filter" | "error";
@@ -150,7 +154,11 @@ export interface MeterRecord {
 export interface IModelMeter {
   record(r: MeterRecord): void;
   /** 窗口内按玩家聚合（预算护栏判定用）。 */
-  spentSince(playerId: string, sinceTs: number): { usd: number; usdKnown: boolean; tokens: number };
+  spentSince(
+    playerId: string,
+    sinceTs: number,
+    filter?: { agentId?: string; endpointId?: string; model?: string },
+  ): { usd: number; usdKnown: boolean; tokens: number };
 }
 
 // ── 治理参数 ──────────────────────────────────────────

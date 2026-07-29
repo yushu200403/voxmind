@@ -19,47 +19,74 @@
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
-        "timeoutMs": 120000
+        "timeoutMs": 120000,
+        "retries": 1,
+        "params": { "maxTokens": 1536 },
+        "budget": { "perCallTokens": 60000, "perHourTokens": 2000000 }
       },
       "research": {
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
-        "timeoutMs": 120000
+        "timeoutMs": 120000,
+        "retries": 1,
+        "params": { "maxTokens": 768 },
+        "budget": { "perCallTokens": 16000, "perHourTokens": 300000 }
       },
       "gatekeeper": {
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
         "timeoutMs": 2500,
-        "retries": 0
+        "retries": 0,
+        "params": { "maxTokens": 256 },
+        "budget": { "perCallTokens": 4000, "perHourTokens": 120000 }
       },
       "memory-extract": {
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
-        "timeoutMs": 120000
+        "timeoutMs": 120000,
+        "retries": 0,
+        "params": { "maxTokens": 1024 },
+        "budget": { "perCallTokens": 16000, "perHourTokens": 300000 }
       },
       "reflection": {
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
-        "timeoutMs": 120000
+        "timeoutMs": 120000,
+        "retries": 0,
+        "params": { "maxTokens": 1024 },
+        "budget": { "perCallTokens": 16000, "perHourTokens": 300000 }
       },
       "chat-persona": {
         "adapter": "openai-chat-completions",
         "endpointId": "openai",
         "model": "gpt-4.1-mini",
-        "timeoutMs": 120000
+        "timeoutMs": 120000,
+        "retries": 0,
+        "params": { "maxTokens": 128 },
+        "budget": { "perCallTokens": 2000, "perHourTokens": 60000 }
       }
     },
-    "budgets": { "perPlayerPerHourUsd": 2.0 }
+    "budgets": {
+      "perPlayerPerHourUsd": 2.0,
+      "perPlayerPerHourTokens": 2400000
+    }
   },
   "player": {
     "owners": [],
     "lang": "zh-CN"
   },
   "cognition": {
+    "maxToolSteps": 3,
+    "maxModelRounds": 4,
+    "decisionTimeoutSec": 40,
+    "maxDecisionTokens": 24000,
+    "decisionOutputReserveTokens": 1536,
+    "researchMaxToolSteps": 2,
+    "researchMaxModelRounds": 3,
     "allowServerCommands": false
   },
   "memory": {

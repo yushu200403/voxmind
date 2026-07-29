@@ -173,7 +173,7 @@ export interface DecisionTrace {
     decision: DecisionOutput | null;
     error?: string;
     durationMs: number;
-    usage?: { inputTokens: number; outputTokens: number };
+    usage?: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
     modelUsed?: string;
   };
 }

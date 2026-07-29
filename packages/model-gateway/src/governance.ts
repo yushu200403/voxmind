@@ -18,21 +18,56 @@ import { isRetryableModelError } from "./contracts";
 
 class Semaphore {
   private active = 0;
-  private readonly queue: Array<() => void> = [];
+  private readonly queue: Array<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }> = [];
   constructor(private readonly max: number) {}
-  acquire(): Promise<void> {
+  acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new CancelledError("semaphore acquire aborted"));
     if (this.active < this.max) {
       this.active += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => {
-      this.queue.push(resolve);
+    return new Promise((resolve, reject) => {
+      const waiter: {
+        resolve: () => void;
+        reject: (error: Error) => void;
+        signal?: AbortSignal;
+        onAbort?: () => void;
+      } = {
+        resolve,
+        reject,
+        ...(signal !== undefined ? { signal } : {}),
+      };
+      if (signal !== undefined) {
+        waiter.onAbort = () => {
+          const index = this.queue.indexOf(waiter);
+          if (index >= 0) this.queue.splice(index, 1);
+          reject(new CancelledError("semaphore acquire aborted"));
+        };
+        signal.addEventListener("abort", waiter.onAbort, { once: true });
+      }
+      this.queue.push(waiter);
     });
   }
   release(): void {
-    const next = this.queue.shift();
-    if (next !== undefined) next(); // 名额移交给排队者，active 不变
-    else this.active -= 1;
+    for (;;) {
+      const next = this.queue.shift();
+      if (next === undefined) {
+        this.active -= 1;
+        return;
+      }
+      if (next.onAbort !== undefined) next.signal?.removeEventListener("abort", next.onAbort);
+      if (next.signal?.aborted) {
+        next.reject(new CancelledError("semaphore acquire aborted"));
+        continue;
+      }
+      next.resolve(); // 名额移交给排队者，active 不变
+      return;
+    }
   }
 }
 
@@ -100,12 +135,16 @@ export function createGovernance(deps: {
       st.breaker = "half-open";
       deps.logger.info("model.breaker.half-open", { endpointId });
     }
-    await st.sem.acquire();
+    let acquired = false;
     let result: Result<ChatResponse, ModelError>;
     try {
       result = await withTimeout(
-        (sig) =>
-          call(opts.signal === undefined ? sig : AbortSignal.any([sig, opts.signal])),
+        async (sig) => {
+          const combined = opts.signal === undefined ? sig : AbortSignal.any([sig, opts.signal]);
+          await st.sem.acquire(combined);
+          acquired = true;
+          return await call(combined);
+        },
         opts.timeoutMs,
         `model:${endpointId}`,
       );
@@ -116,20 +155,22 @@ export function createGovernance(deps: {
         throw e;
       }
     } finally {
-      st.sem.release();
+      if (acquired) st.sem.release();
     }
-    // 熔断记账：成功关断路器；可重试失败累计，达阈值（或半开试探失败）打开
-    if (result.ok) {
-      st.failures = 0;
-      if (st.breaker !== "closed") deps.logger.info("model.breaker.closed", { endpointId });
-      st.breaker = "closed";
-    } else if (isRetryableModelError(result.error)) {
-      st.failures += 1;
-      if (st.breaker === "half-open" || st.failures >= threshold) {
-        st.breaker = "open";
-        st.openedAt = deps.clock.monotonic();
+    // 调用方主动取消不代表 Provider 故障；真实超时与可重试错误才参与熔断记账。
+    if (!opts.signal?.aborted) {
+      if (result.ok) {
         st.failures = 0;
-        deps.logger.warn("model.breaker.open", { endpointId, error: result.error.kind });
+        if (st.breaker !== "closed") deps.logger.info("model.breaker.closed", { endpointId });
+        st.breaker = "closed";
+      } else if (isRetryableModelError(result.error)) {
+        st.failures += 1;
+        if (st.breaker === "half-open" || st.failures >= threshold) {
+          st.breaker = "open";
+          st.openedAt = deps.clock.monotonic();
+          st.failures = 0;
+          deps.logger.warn("model.breaker.open", { endpointId, error: result.error.kind });
+        }
       }
     }
     return result;

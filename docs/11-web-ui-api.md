@@ -143,7 +143,7 @@ Runtime↔控制面↔UI 的消息是**跨进程契约**，集中在 `protocol` 
 interface Envelope<T> {
   v: number;                 // 协议版本(协商)
   id: string; ts: number;
-  kind: 'command'|'telemetry'|'event'|'ack'|'error';
+  kind: 'handshake'|'command'|'telemetry'|'event'|'ack'|'error'|'request'|'response';
   correlationId?: string;
   payload: T;                // 按 kind 的具体 schema
 }
@@ -162,9 +162,15 @@ type Telemetry =
   | { op: 'event'; milestone: Milestone }
   | { op: 'cost'; usage: CostDelta }
   | { op: 'log'; entry: LogEntry };
+// Runtime→控制面模型代理；取消消息不等待响应
+type ModelProxyMessage =
+  | { op: 'model.chat'; routeKey: string; playerId: string; chatReq: ChatRequest }
+  | { op: 'model.chat.cancel'; forId: string }
+  | { op: 'model.chat.result'; forId: string; ok: boolean; outcome?: ChatOutcome; error?: ModelError };
 ```
 - **版本协商 `[必须]`**：Runtime 与控制面握手时协商 `v`；不兼容则拒绝并告警（防止新旧混部错乱）。这是分布式部署（13）稳定的前提。
 - **schema 校验**：收发两端都校验，非法消息拒绝 + 审计。
+- **模型取消**：控制面按外层玩家 id 与 `forId` 共同定位在途请求，避免不同玩家间误取消；主动取消不回送迟到结果。
 - **传输无关**：本机 IPC 或 WS(分布式) 承载同一套 `Envelope`（02.9，首期不引入 MQ/Redis），便于从一键包平滑扩展到分布式；MQ 属未来扩展选项，引入需另行评审。
 
 ---

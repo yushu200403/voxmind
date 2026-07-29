@@ -24,12 +24,19 @@ export function createMeter(opts?: {
       }
       opts?.sink?.(r);
     },
-    spentSince(playerId: string, sinceTs: number): { usd: number; usdKnown: boolean; tokens: number } {
+    spentSince(
+      playerId: string,
+      sinceTs: number,
+      filter?: { agentId?: string; endpointId?: string; model?: string },
+    ): { usd: number; usdKnown: boolean; tokens: number } {
       let usd = 0;
       let tokens = 0;
       let usdKnown = true;
       for (const r of ring) {
         if (r.playerId !== playerId || r.ts < sinceTs) continue;
+        if (filter?.agentId !== undefined && r.agentId !== filter.agentId) continue;
+        if (filter?.endpointId !== undefined && r.endpointId !== filter.endpointId) continue;
+        if (filter?.model !== undefined && r.model !== filter.model) continue;
         tokens += r.usage.inputTokens + r.usage.outputTokens;
         if (r.usd === undefined) usdKnown = false;
         else usd += r.usd;

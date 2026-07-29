@@ -9,7 +9,11 @@ export const TOOL_RESULT_PREVIEW_LEN = 120;
 
 export class TraceCollector {
   readonly toolCalls: Array<{ name: string; args: unknown; resultPreview: string }> = [];
-  readonly usage: { inputTokens: number; outputTokens: number } = { inputTokens: 0, outputTokens: 0 };
+  readonly usage: { inputTokens: number; outputTokens: number; reasoningTokens: number } = {
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+  };
   modelCalls = 0;
   modelRequestChars = 0;
   modelUsed: string | undefined;
@@ -22,6 +26,7 @@ export class TraceCollector {
   addOutcome(o: ChatOutcome): void {
     this.usage.inputTokens += o.response.usage.inputTokens;
     this.usage.outputTokens += o.response.usage.outputTokens;
+    this.usage.reasoningTokens += o.response.usage.reasoningTokens ?? 0;
     this.modelUsed = o.used.model;
   }
 
