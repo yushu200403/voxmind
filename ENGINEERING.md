@@ -3,25 +3,23 @@
 > 本文件是所有实现工作（人类或 AI 子智能体）的**强制约定**。与 `docs/` 冲突时以 `docs/` 为准并上报。
 > `@doc docs/15-project-structure.md` `@doc docs/16-coding-standards.md`
 
-## 1. 工具链（本机路径，勿用系统 PATH 的 node）
+## 1. 工具链
 
-- Node 24：`D:\MainProgram\NodeJS\node.exe`（**必须绝对路径调用**；系统环境变量里的 node 是用户其他项目的 22.x，禁止依赖）
-- pnpm：`D:\MainProgram\NodeJS\node.exe C:\Users\yushu\voxmind\.tools\node_modules\pnpm\bin\pnpm.cjs <args>`
+- Node.js 24：必须可通过 `node --version` 访问。
+- pnpm 11：建议通过 Corepack 启用，必须可通过 `pnpm --version` 访问。
 - 常用命令（在仓库根执行；PowerShell 语法）：
   ```powershell
-  $node = "D:\MainProgram\NodeJS\node.exe"
-  $pnpm = "C:\Users\yushu\voxmind\.tools\node_modules\pnpm\bin\pnpm.cjs"
-  & $node $pnpm install                # 安装依赖
-  & $node $pnpm typecheck              # 全仓类型检查（tsc --noEmit）
-  & $node $pnpm typecheck:web          # Web UI 类型检查
-  & $node $pnpm test                   # 全部测试（vitest run）
-  & $node $pnpm lint                   # ESLint
-  & $node $pnpm depcruise              # 依赖方向检查
-  & $node $pnpm --dir apps/web-ui build # Web UI 生产构建
-  & $node $pnpm vitest run packages/core   # 只跑某个包的测试
+  pnpm install                # 安装依赖
+  pnpm typecheck              # 全仓类型检查（tsc --noEmit）
+  pnpm typecheck:web          # Web UI 类型检查
+  pnpm test                   # 全部测试（vitest run）
+  pnpm lint                   # ESLint
+  pnpm depcruise              # 依赖方向检查
+  pnpm --dir apps/web-ui build # Web UI 生产构建
+  pnpm vitest run packages/core   # 只跑某个包的测试
   ```
 - 运行 TS 入口（开发期不编译，直接 tsx 运行）：
-  `& $node "C:\Users\yushu\voxmind\node_modules\tsx\dist\cli.mjs" <file.ts>`
+  `node --import tsx <file.ts>`
 
 ## 2. 模块系统与 TS 约定
 
@@ -68,7 +66,7 @@
 
 ## 7. 文档与变更记录
 
-- 根目录 [`CHANGELOG.md`](./CHANGELOG.md) 采用 Keep a Changelog 风格；尚未发布的行为、配置、接口、数据格式、修复和测试基线统一记录在 `[未发布]`。
+- 根目录 [`CHANGELOG.md`](./CHANGELOG.md) 采用 Keep a Changelog 风格。每次合入修改都在文件顶部新增一个带日期的语义化版本章节；既有版本记录只能保留和补充，不能覆盖或替换。
 - 新增或修改用户可见行为时，必须同时更新根 README、所属 `docs/` 章节、相关包 README 和 `CHANGELOG.md`；不允许只改代码或只改设计稿。
 - 新增环境变量时，同步更新 `.env.example`、配置 Schema、加载映射和 `docs/12-persistence-config.md`。涉及重启或热更边界时必须明确写出。
-- 发布版本时才把 `[未发布]` 内容移动到带日期的版本节；不得提前虚构发布日期、版本标签或发布状态。
+- 版本号与发布日期必须对应实际提交状态；不得提前虚构发布日期、版本标签或发布状态。

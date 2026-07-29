@@ -10,12 +10,11 @@ PASS/FAIL/SKIP + 结构化证据，并生成 support-matrix 更新建议（全�
 ## 运行
 
 ```powershell
-$node = "D:\MainProgram\NodeJS\node.exe"
 # 全部探针（未配置 TEST_MC_HOST 时连服类探针 SKIP；F-08/F-10 离线可跑）
-& $node "C:\Users\yushu\voxmind\node_modules\tsx\dist\cli.mjs" scripts/test-mc-client/src/main.ts
+node --import tsx scripts/test-mc-client/src/main.ts
 # 单个探针 / 完整轮次（F-01 20 次循环、F-10 3 次强杀）
-& $node "C:\Users\yushu\voxmind\node_modules\tsx\dist\cli.mjs" scripts/test-mc-client/src/main.ts --probe F-08
-& $node "C:\Users\yushu\voxmind\node_modules\tsx\dist\cli.mjs" scripts/test-mc-client/src/main.ts --full
+node --import tsx scripts/test-mc-client/src/main.ts --probe F-08
+node --import tsx scripts/test-mc-client/src/main.ts --full
 ```
 
 ## 环境变量
@@ -46,5 +45,5 @@ cjs-module-lexer 探不到 `goals: require('./lib/goals')` 形态的导出
 ## 测试
 
 ```powershell
-& $node $pnpm exec vitest run --config scripts/test-mc-client/vitest.config.ts
+pnpm exec vitest run --config scripts/test-mc-client/vitest.config.ts
 ```

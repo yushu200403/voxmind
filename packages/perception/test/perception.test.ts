@@ -527,12 +527,12 @@ describe("聚合器：敌对进出半径", () => {
 
 describe("聚合器：事件映射与合并", () => {
   it("chat → perception.chat.message，isOwner 大小写不敏感", () => {
-    const { ctl, ofType } = setup(undefined, { owners: ["Yushu"] });
-    ctl.incomingChat("yushu", "回家");
+    const { ctl, ofType } = setup(undefined, { owners: ["ExampleOwner"] });
+    ctl.incomingChat("exampleowner", "回家");
     ctl.incomingChat("Steve", "hello");
     const msgs = ofType("perception.chat.message");
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]?.payload).toEqual({ username: "yushu", text: "回家", isOwner: true });
+    expect(msgs[0]?.payload).toEqual({ username: "exampleowner", text: "回家", isOwner: true });
     expect(msgs[1]?.payload).toEqual({ username: "Steve", text: "hello", isOwner: false });
   });
 

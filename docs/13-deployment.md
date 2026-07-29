@@ -15,7 +15,7 @@
 
 | 当前可用形态 | 状态 | 说明 |
 |---|---|---|
-| Windows 本地源码运行 | 已实现、M1 试运行 | 根 `start-voxmind.bat` 或 Node + tsx 启动控制面 |
+| Windows 本地源码运行 | 已实现、M1 试运行 | 由 `start-voxmind.example.bat` 复制出的本机脚本，或 Node + tsx 启动控制面 |
 | 便携一键整合包 | 未交付 | 尚未自带 Node 运行时、首启向导或升级/回滚器 |
 | Docker / PostgreSQL | 未验收 | 当前仓库不能据设计章节宣称 Compose 已可用 |
 | 远程 Web 部署 | 未验收 | 登录、HTTPS、备份与恢复仍待实现和实测 |
@@ -32,10 +32,10 @@
    `VOXMIND_CONFIG` 指向另一份 JSON。
 2. 复制 `.env.example` 为 `.env`，只在其中写 `apiKeyEnv` 对应的真实模型密钥。不得把密钥
    写入 JSON、日志或仓库。
-3. Windows 可双击根 `start-voxmind.bat`；命令行入口是：
+3. Windows 可将根 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击；命令行入口是：
 
    ```powershell
-   & "D:\MainProgram\NodeJS\node.exe" --env-file=.env --import tsx apps/control-plane/src/main.ts
+   node --env-file=.env --import tsx apps/control-plane/src/main.ts
    ```
 
 4. 控制面会 fork `runtime-host`，后者再 fork 各 `player-runtime`。`player-runtime` 需要父进程

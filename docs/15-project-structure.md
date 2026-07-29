@@ -21,7 +21,7 @@
 ```
 voxmind/
 ├─ README.md                    # 部署优先的项目入口与当前能力边界
-├─ CHANGELOG.md                 # 根级未发布/版本变更记录
+├─ CHANGELOG.md                 # 根级版本变更记录
 ├─ LICENSE                      # MIT 许可证
 ├─ .env.example                # 可提交的环境变量模板，不含真实凭据
 ├─ package.json                 # 根：workspaces、scripts、engines(锁 Node LTS)

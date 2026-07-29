@@ -3,14 +3,14 @@
 > 更新时间：2026-07-29（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
 
-## 2026-07-28 Aternos 真实服持续迭代
+## 2026-07-28 外部 Minecraft 服务器持续迭代
 
-- 控制面、runtime-host 与 VoxBot 已连接用户提供的 Aternos 1.21.1 offline 服务器；地址和端口仅保存在被 Git 忽略的 `config/local.json`，不写入公开文档。
-- 现有 VoxBot 通过停止态 `PATCH /players/:id` 原子迁移服务器地址，玩家 ID、`player.db`、检查点、目标、记忆和统计均保留。
+- 控制面、runtime-host 与示例 AI 玩家已连接外部 1.21.1 offline 服务器；地址和端口仅保存在被 Git 忽略的 `config/local.json`，不写入公开文档。
+- 现有示例 AI 玩家通过停止态 `PATCH /players/:id` 原子迁移服务器地址，玩家 ID、`player.db`、检查点、目标、记忆和统计均保留。
 - 真服定位并修复 Mineflayer 氧气单位错误：陆地满氧由错误的 `20/400` 统一为核心契约的 `300`，假溺水 `survive.fleeDanger` 不再反复抢占采集。
 - 真服定位并修复“伪技能假成功”：未注册技能或非法参数会立即反馈并续跑；已授权只读工具被错投为 `nextAction.skill` 时会安全执行并把结果回灌，不再浪费一轮模型调用只为改格式。
 - 采集/挖掘改为 4 格方块交互接近范围，并等待掉落物与合成背包同步；真服已实际拾取丛林原木、合成木板/木棍/工作台与木斧。
-- 新增并真服验证 `place.block`：VoxBot 已把背包工作台放置到附近地面，随后真实合成木斧与木剑；基础工具链已完成。该阶段死亡数为 0，后续溺水事故与当前累计值见下方 2026-07-29 记录。
+- 新增并真服验证 `place.block`：示例 AI 玩家已把背包工作台放置到附近地面，随后真实合成木斧与木剑；基础工具链已完成。该阶段死亡数为 0，后续溺水事故与当前累计值见下方 2026-07-29 记录。
 - 目标操作改为内存计算后原子替换；终态祖先下的活动后代会自动归档，重复 `push` 保留原父级。
   真服 seq 153 已把 `task-suicide-unstuck` 设为 `abandoned`，数据库确认该分支 38 个节点中
   36 个已归档、2 个原本已完成，不再残留活动后代；当时 10 个活动节点收束为一条链，但深度仍需继续治理。
@@ -41,9 +41,9 @@
 
 ## 2026-07-29 配置与模型能力校准补充
 
-- 仓库公开示例与本机运行配置均使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容接口，主 Agent 与子 Agent 均使用 `gemini-3.5-flash`。
+- 仓库公开示例使用官方 OpenAI Chat Completions 端点，主 Agent 与子 Agent 均使用 `gpt-4.1-mini`。
 - 真实密钥只放在被 Git 忽略的本地 `.env`，公开示例仅保留占位符。
-- 真服已持续使用该模型完成文本、工具调用、工具结果多轮和结构化 JSON；工具循环仍必须保留步数上限、结构校验和强制最终输出兜底。
+- 真服已验证文本、工具调用、工具结果多轮和结构化 JSON；工具循环仍必须保留步数上限、结构校验和强制最终输出兜底。
 
 ## 2026-07-29 决策安全、目标树与溺水治理
 
@@ -77,7 +77,7 @@
 
 - **历史质量基线（2026-07-26 22:44 实测）**：类型检查通过；**622 个自动化测试全绿**（45 文件，含三进程真实 fork 链 e2e）；eslint / depcruise 零违规；web 构建通过。当前基线见上方 2026-07-28 更新。
 - **真机 M0（用户本机 1.21.1 offline 服务器，127.0.0.1:25565）**：**9 PASS / 0 FAIL / 1 SKIP**（F-02 微软登录按设计门控）。F-01 完整版 20/20 连接循环、RSS 平台期无泄漏；F-06 事件循环 p99=32ms（判据 100ms）；F-09 模型金丝雀全过。依赖组合已晋升 `support-matrix.json` **verified**（完整证据入档）。
-- **整套系统真机试运行（M1 验收路径，当前证据）**：控制面+runtime-host+player-runtime 三进程真实拉起，AI 玩家 VoxBot 成功连入 Aternos 服务器，完成丛林木采集、工作台放置、木斧与木剑合成；态势/记忆改造、氧气修复和真实 `worldView` 均已在该服运行。
+- **整套系统真机试运行（M1 验收路径，当前证据）**：控制面+runtime-host+player-runtime 三进程真实拉起，示例 AI 玩家成功连入外部服务器，完成丛林木采集、工作台放置、木斧与木剑合成；态势/记忆改造、氧气修复和真实 `worldView` 均已在该服运行。
 
 **真机试运行中发现并处理的问题**：
 1. `.env` 被 PowerShell 写成 UTF-8 BOM → `--env-file` 解析出带隐形前缀的变量名 → 网关 auth 失败。已改 LF 无 BOM 写法（教训：Windows 下生成 env 文件必须无 BOM）。
@@ -96,16 +96,16 @@
 | 23:5x | **控制台增强 + 玩家统计全链路**（3 子智能体并行）：断开/重连世界、暂停/恢复 AI 四个控制端点贯穿 协议→AI进程→控制面→网页；统计（死亡/成就/在线时长/移动距离/决策/技能成败/物品 top50）持久化跨重启续算 + WS 实时推送 + 网页统计面板；成就从服务器广播中英双语解析；顺带修复 cognition stop 后不可重启缺陷 | ✅ 全仓 660 测试全绿，commit `ef4dd56` |
 | 00:0x | **成本实测校准**（docs/8.7.2 要求，数据源=今晚 19 分钟真机运行的 costs 计量表）：主决策 DeepSeek 84 次调用（含工具循环步）/输入 32.6 万 token 其中 **68% 命中提示缓存**/输出 4.6 万；判定层仅 7 次小模型调用（Tier0/1 规则挡掉绝大多数）。折算 ≈120 万 token/时；较文档假设（30 次决策/时）实际唤醒频率更高（夜战威胁风暴 + 每决策多轮工具调用），digest 合并窗口有效但生存高压期决策密度大——后续可调 `minDecisionIntervalMs`/快照预算控频。用户端点免费，预算硬顶无忧 | ✅ 数据入档本表 |
 | 00:1x | **判定层规则补充**：`perception.advancement.made` 进 Tier1 确定性规则（BUFFER low 0.4），成就不再触发小模型判定 | ✅ cognition 62 测试全绿 |
-| 00:1x | **易用性**：新增根 `README.md`（项目门面+快速开始）与 **`start-voxmind.bat` 双击启动脚本**（自动开浏览器/缺 .env 提示/关窗即停） | ✅ |
+| 00:1x | **易用性**：新增根 `README.md`（项目门面+快速开始）与可复制的 **`start-voxmind.example.bat`**（自动开浏览器/缺 .env 提示/关窗即停） | ✅ |
 | 00:2x | **历史 three.js 3D 视觉**：曾实现体素悬浮岛、星野横幅和装饰性粒子；该视觉在 2026-07-28 已由真实局部态势替换，不再作为当前功能说明 | ✅ 历史 commit `7db6e2c` |
 | 00:3x | **新版本上线实测**：重启整套系统——`/ready` 立即翻绿（握手修复生效）✅；统计管线上报 ✅；**检查点恢复实证：重启后 AI 记得"还差 7 个云杉原木"精确续上** ✅；3D 资源正常服务 ✅ | ✅ |
-| 00:4x | **发现用户 MC 服务器已停**（25565 拒绝连接，应为用户睡前关闭）：VoxBot 按设计重试后保持存活等指令未崩溃。鉴于无世界可玩且电脑将自动关机 → 执行优雅收尾：stop VoxBot（status=stopped，检查点在库）→ 停控制面。全链干净落地 | ✅ |
+| 00:4x | **发现外部 MC 服务器已停**（25565 拒绝连接）：示例 AI 玩家按设计重试后保持存活等指令未崩溃。鉴于无世界可玩且电脑将自动关机 → 执行优雅收尾：停止玩家（检查点在库）→ 停控制面。全链干净落地 | ✅ |
 
-### 给明早的你（用户）：怎么继续
+### 后续启动指南
 
-1. 先启动 Aternos Minecraft 服务器；真实地址已保存在本机 `config/local.json`，无需写入仓库。
-2. **双击仓库根的 `start-voxmind.bat`**——控制面自动启动并打开管理网页。
-3. 网页上点 VoxBot 的「启动」——它会带着记忆回到世界（当前已完成木斧与木剑，正在推进木镐、庇护所与后续工具链）。
+1. 先启动目标 Minecraft 服务器；真实地址仅保存在本机 `config/local.json`，无需写入仓库。
+2. 将仓库根的 `start-voxmind.example.bat` 复制为本机忽略的 `start-voxmind.bat`，再双击启动控制面。
+3. 网页上启动示例 AI 玩家；它会带着记忆回到世界（当前已完成木斧与木剑，正在推进木镐、庇护所与后续工具链）。
 4. 新功能都在详情页：**真实局部态势**、**统计面板**（死亡/成就/时长/距离/物品）、**暂停 AI / 断开世界**等控制按钮。
 
 ### 观察备忘（非阻塞小项）
@@ -168,14 +168,14 @@
 ## 三、运行手册与剩余细节（给下一个会话）
 
 1. **已完成的收尾**（2026-07-26 深夜）：scripts/*/test 已并入根 vitest/tsconfig；lint 全仓清零；三进程真实 fork 链 e2e 已入 `test/e2e/`（5 用例，含模型代理往返）；M0 真机全过、support-matrix 晋升 verified。
-2. **运行整套系统**：`node --env-file=.env --import tsx apps/control-plane/src/main.ts`（node 用 D:\MainProgram\NodeJS 绝对路径）→ 浏览器 `http://127.0.0.1:7860`（web-ui 已构建于 apps/web-ui/dist，控制面自动托管）→ 创建/启动玩家。REST 调试注意始终带 `Content-Type: application/json`。
+2. **运行整套系统**：`node --env-file=.env --import tsx apps/control-plane/src/main.ts` → 浏览器 `http://127.0.0.1:7860`（web-ui 已构建于 apps/web-ui/dist，控制面自动托管）→ 创建/启动玩家。REST 调试注意始终带 `Content-Type: application/json`。
 3. **重跑探针**：`TEST_MC_HOST=127.0.0.1` + `tsx scripts/test-mc-client/src/main.ts --probe all [--full]`；模型金丝雀加 `VOXMIND_E2E_LLM=1`（.env 必须无 BOM）。
-4. **当前模型路由事实**：示例使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容端点；主 Agent 与子 Agent均为 `gemini-3.5-flash`。已完成文本、工具调用、工具结果多轮与结构化输出真服验证；工具循环必须保留步数上限与强制最终输出兜底。
+4. **公开模型路由**：示例使用官方 OpenAI Chat Completions 端点；主 Agent 与子 Agent均为 `gpt-4.1-mini`。部署前应对自己的账户完成文本、工具调用、工具结果多轮与结构化输出验证；工具循环必须保留步数上限与强制最终输出兜底。
 5. **已知边界**（诚实清单）：F-04 的 attack/useItem 与跨水域/挖掘搭路地形族需真机剧本补测（探针 notCovered 已标注）；Gemini/Responses/Anthropic 适配器 `[CANARY-VERIFY]` 待对应真实端点；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置。
 
 ## 四、工程入口（新会话必读顺序）
 
-1. `ENGINEERING.md` —— 工具链绝对路径调用（Node 24 在 D:\MainProgram\NodeJS，pnpm 在 .tools/）、严格 TS 陷阱、架构铁律。
+1. `ENGINEERING.md` —— 公开工具链、严格 TS 陷阱、架构铁律。
 2. `docs/README.md` 决策速查表 —— 产品硬约束。
 3. 本文件第三节 —— 从哪继续。
 4. 验证命令：`pnpm typecheck && pnpm test`（另加探针套件 `vitest run --config scripts/test-mc-client/vitest.config.ts`）。

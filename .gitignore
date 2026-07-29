@@ -16,6 +16,7 @@ data/players/
 data/control/
 config/local.json
 config/local.*.json
+start-voxmind.bat
 scripts/test-mc-client/last-run.json
 
 # 日志与临时文件

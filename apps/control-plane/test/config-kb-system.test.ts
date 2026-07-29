@@ -65,7 +65,7 @@ describe("配置", () => {
           "openai-main": {
             baseUrl: "https://api.openai.com/v1",
             apiKeyEnv: "OPENAI_API_KEY",
-            headers: { "x-api-key": "sk-live-supersecret123" },
+            headers: { "x-api-key": "not-a-real-key" },
           },
         },
       },
@@ -74,8 +74,7 @@ describe("配置", () => {
 
     const res = await env.app.inject({ method: "GET", url: "/api/v1/config" });
     expect(res.statusCode).toBe(200);
-    expect(res.body).not.toContain("sk-");
-    expect(res.body).not.toContain("supersecret");
+    expect(res.body).not.toContain("not-a-real-key");
     const body = res.json() as {
       model: { endpoints: Record<string, Record<string, unknown>> };
     };

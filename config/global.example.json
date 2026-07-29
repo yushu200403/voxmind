@@ -1,5 +1,5 @@
 {
-  "$comment": "全局配置示例：复制为 local.json（已 gitignore）按需修改。密钥只写环境变量名，真实密钥放 .env（VOXMIND_KEY_*），启动脚本用 --env-file 注入。",
+  "$comment": "全局配置示例：复制为 local.json（已 gitignore）按需修改。真实密钥只放 .env，通过 OPENAI_API_KEY 注入。",
   "server": {
     "host": "127.0.0.1",
     "port": 25565,
@@ -9,47 +9,47 @@
   },
   "model": {
     "endpoints": {
-      "im33": {
-        "baseUrl": "https://im33.xyz/v1",
-        "apiKeyEnv": "VOXMIND_KEY_IM33"
+      "openai": {
+        "baseUrl": "https://api.openai.com/v1",
+        "apiKeyEnv": "OPENAI_API_KEY"
       }
     },
     "routes": {
       "main-brain": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 120000
       },
       "research": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 120000
       },
       "gatekeeper": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 2500,
         "retries": 0
       },
       "memory-extract": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 120000
       },
       "reflection": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 120000
       },
       "chat-persona": {
         "adapter": "openai-chat-completions",
-        "endpointId": "im33",
-        "model": "gemini-3.5-flash",
+        "endpointId": "openai",
+        "model": "gpt-4.1-mini",
         "timeoutMs": 120000
       }
     },

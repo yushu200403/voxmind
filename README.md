@@ -22,17 +22,17 @@
 ### 运行前准备
 
 - 一台已启动的 **Minecraft Java 1.21.1** 服务器；项目只连接该服务器，不下载、启动或管理服务器本身。
-- Node.js 24 与 pnpm 11。当前开发环境使用 `D:\MainProgram\NodeJS\node.exe`。
-- 一个兼容的模型服务端点及 API 密钥。
+- 已加入 PATH 的 Node.js 24 与 pnpm 11。
+- OpenAI API 密钥；公开示例使用官方 OpenAI Chat Completions 端点。
 - Windows 本地运行环境；Docker、便携整合包和远程部署属于后续发布工作。
 
 ### 首次配置
 
-1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。当前示例使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容接口，主 Agent 与子 Agent 均为 `gemini-3.5-flash`。
+1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。公开示例使用官方 OpenAI Chat Completions 端点，所有路由默认使用 `gpt-4.1-mini`。
 2. 复制 [`.env.example`](./.env.example) 为 `.env`，写入配置中 `apiKeyEnv` 对应的密钥。例如：
 
    ```dotenv
-   VOXMIND_KEY_IM33=你的模型服务密钥
+   OPENAI_API_KEY=你的 OpenAI API 密钥
    ```
 
 3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
@@ -54,7 +54,7 @@ Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` �
 
 ### Windows 一键启动
 
-双击仓库根目录的 [`start-voxmind.bat`](./start-voxmind.bat)。它会启动控制面，并在几秒后打开：<http://127.0.0.1:7860>
+先将 [`start-voxmind.example.bat`](./start-voxmind.example.bat) 复制为 `start-voxmind.bat`，再双击该本机文件。它会启动控制面，并在几秒后打开：<http://127.0.0.1:7860>
 
 随后在网页中完成：**创建玩家 → 启动 → 观察状态与决策追踪**。
 
@@ -65,8 +65,7 @@ Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` �
 在仓库根目录执行：
 
 ```powershell
-$node = "D:\MainProgram\NodeJS\node.exe"
-& $node --env-file=.env --import tsx apps/control-plane/src/main.ts
+node --env-file=.env --import tsx apps/control-plane/src/main.ts
 ```
 
 启动成功后访问 <http://127.0.0.1:7860>。
@@ -127,13 +126,13 @@ Minecraft 服务器
 
 ## 模型路由建议
 
-当前示例配置使用 `https://im33.xyz/v1` 的 OpenAI Chat Completions 兼容接口。已通过持续真服运行验证文本、工具调用、工具结果多轮与结构化 JSON：
+公开示例配置使用官方 OpenAI Chat Completions 端点和 `gpt-4.1-mini`。请在部署前针对自己的账户、区域和模型可用性完成模型金丝雀验证：
 
-| 路由角色 | 默认模型 | 已验证能力 | 使用建议 |
+| 路由角色 | 示例模型 | 使用建议 |
 |---|---|---|---|
-| 主 Agent、研究、门卫、记忆提炼、反思、对话 | `gemini-3.5-flash` | 文本、工具调用、工具结果多轮、结构化 JSON | 保留工具步数上限、结构校验与无工具最终输出兜底 |
+| 主 Agent、研究、门卫、记忆提炼、反思、对话 | `gpt-4.1-mini` | 保留工具步数上限、结构校验与无工具最终输出兜底 |
 
-真服实测中，一轮主决策可能发生多次模型往返；决策追踪会同时记录本轮模型调用次数、累计请求字符数和供应商 Token 用量，便于区分“当前快照大小”与“持续历史及工具循环重发成本”。当前中转响应曾达到 30–50 秒，危险事件仍必须依赖本地反射和分层触发治理，不能等待 LLM。
+一轮主决策可能发生多次模型往返；决策追踪会同时记录本轮模型调用次数、累计请求字符数和供应商 Token 用量，便于区分“当前快照大小”与“持续历史及工具循环重发成本”。危险事件必须依赖本地反射和分层触发治理，不能等待 LLM。
 
 ## 项目结构
 
@@ -158,15 +157,12 @@ packages/
 项目使用 pnpm workspace、TypeScript 严格模式、ESLint、Vitest 与 dependency-cruiser。
 
 ```powershell
-$node = "D:\MainProgram\NodeJS\node.exe"
-$pnpm = "C:\Users\yushu\voxmind\.tools\node_modules\pnpm\bin\pnpm.cjs"
-
-& $node $pnpm typecheck       # 后端与包的类型检查
-& $node $pnpm typecheck:web   # Web UI 类型检查
-& $node $pnpm test            # 自动化测试
-& $node $pnpm lint            # 代码规范检查
-& $node $pnpm depcruise       # 依赖方向检查
-& $node $pnpm --dir apps/web-ui build  # 构建 Web UI
+pnpm typecheck       # 后端与包的类型检查
+pnpm typecheck:web   # Web UI 类型检查
+pnpm test            # 自动化测试
+pnpm lint            # 代码规范检查
+pnpm depcruise       # 依赖方向检查
+pnpm --dir apps/web-ui build  # 构建 Web UI
 ```
 
 如需运行 Minecraft 真机探针，请先准备测试服务器：
@@ -181,7 +177,7 @@ $env:TEST_MC_HOST = "127.0.0.1"
 | 文档 | 适合谁阅读 | 内容 |
 |---|---|---|
 | [`INIT.md`](./INIT.md) | 使用者、接手开发者 | 当前进度、运行手册和已知边界 |
-| [`CHANGELOG.md`](./CHANGELOG.md) | 使用者、开发者 | 未发布变更、修复和验证记录 |
+| [`CHANGELOG.md`](./CHANGELOG.md) | 使用者、开发者 | 版本变更、修复和验证记录 |
 | [`docs/README.md`](./docs/README.md) | 架构与产品人员 | 全部设计文档导航和关键决策 |
 | [`ENGINEERING.md`](./ENGINEERING.md) | 开发者 | 工具链、代码规范和架构约束 |
 | [`docs/17-roadmap.md`](./docs/17-roadmap.md) | 计划与验收人员 | 里程碑、风险和后续路线 |

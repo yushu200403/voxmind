@@ -1,10 +1,18 @@
 @echo off
+setlocal
 chcp 65001 >nul
 title VoxMind 控制面
-cd /d %~dp0
+cd /d "%~dp0"
+
+where node >nul 2>nul
+if errorlevel 1 (
+  echo [VoxMind] 未找到 Node.js。请安装 Node.js 24 并确认 node 已加入 PATH。
+  pause
+  exit /b 1
+)
 
 if not exist ".env" (
-  echo [VoxMind] 缺少 .env 文件（模型密钥）。请参考 INIT.md 配置后重试。
+  echo [VoxMind] 缺少 .env 文件（模型密钥）。请复制 .env.example 后填写 OpenAI API 密钥。
   pause
   exit /b 1
 )
@@ -16,5 +24,5 @@ echo [VoxMind] 关闭本窗口 = 停止整套系统（AI 进度已自动保存�
 echo.
 
 start "" cmd /c "timeout /t 4 >nul & start http://127.0.0.1:7860"
-"D:\MainProgram\NodeJS\node.exe" --env-file=.env --import tsx apps\control-plane\src\main.ts
+node --env-file=.env --import tsx apps\control-plane\src\main.ts
 pause
