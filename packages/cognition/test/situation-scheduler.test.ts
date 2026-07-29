@@ -32,7 +32,7 @@ function event(type: string, payload: unknown, ts: number): VoxEvent {
   return { id: `${type}-${ts}`, type, payload, ts, source: "test" };
 }
 
-function rig(overrides?: Record<string, unknown>) {
+function rig(overrides?: Record<string, unknown>, initialSkill: string | null = null) {
   const clock = new ManualClock(1_000);
   const store = unwrapOk(loadConfig({ env: {}, overrides: [{ gatekeeper: overrides ?? {} }] }));
   const digest = createDigestBuffer({ maxEntries: () => 64 });
@@ -40,18 +40,41 @@ function rig(overrides?: Record<string, unknown>) {
   const invalidations: string[] = [];
   const urgent: string[] = [];
   const delivered: string[][] = [];
+  let runningSkill = initialSkill;
+  let runningPriority: "main" | "reflex" = "main";
   const scheduler = createSituationScheduler({
     config: (): AppConfig => store.current(),
     clock,
     logger: noopLogger,
     digest,
-    currentSkill: () => null,
+    currentSkill: () =>
+      runningSkill === null
+        ? null
+        : {
+            name: runningSkill,
+            invocationId: "inv-running",
+            startedAt: clock.now(),
+            priority: runningPriority,
+          },
     onWake: (trigger) => wakes.push(trigger),
     onInvalidate: (reason) => invalidations.push(reason),
     onUrgent: (reason) => urgent.push(reason),
     onDeliver: (items) => delivered.push(items.map((item) => item.summary)),
   });
-  return { clock, store, digest, wakes, invalidations, urgent, delivered, scheduler };
+  return {
+    clock,
+    store,
+    digest,
+    wakes,
+    invalidations,
+    urgent,
+    delivered,
+    scheduler,
+    setRunningSkill: (name: string | null, priority: "main" | "reflex" = "main") => {
+      runningSkill = name;
+      runningPriority = priority;
+    },
+  };
 }
 
 describe("态势调度器", () => {
@@ -161,6 +184,70 @@ describe("态势调度器", () => {
     r.clock.advance(1);
     r.scheduler.ingest(event("perception.time.nightFalling", {}, r.clock.now()), BUFFER_LOW);
     expect(r.wakes).toHaveLength(2);
+  });
+
+  it("主技能在途时 P2/P3 只归并，技能结束后再唤醒", () => {
+    const r = rig({ p3DebounceMs: 0, p3MaxWaitMs: 1 }, "gather.wood");
+    r.scheduler.ingest(event("perception.time.nightFalling", {}, r.clock.now()), BUFFER_LOW);
+    r.clock.advance(10_000);
+    r.scheduler.tick();
+    expect(r.wakes).toHaveLength(0);
+    expect(r.scheduler.snapshot()).toHaveLength(1);
+
+    r.setRunningSkill(null);
+    r.scheduler.tick();
+    expect(r.wakes).toHaveLength(1);
+    expect(r.wakes[0]).toMatchObject({ kind: "situation", lane: "P3" });
+  });
+
+  it("主技能在途不阻挡 P1 安全唤醒", () => {
+    const r = rig({ p1DebounceMs: 0 }, "gather.wood");
+    r.scheduler.ingest(
+      event(
+        "perception.mob.hostileNear",
+        {
+          entity: {
+            id: 1,
+            kind: "zombie",
+            category: "hostile",
+            position: { x: 20, y: 64, z: 0 },
+            distance: 20,
+          },
+        },
+        r.clock.now(),
+      ),
+      WAKE_HIGH,
+    );
+    expect(r.wakes).toHaveLength(1);
+    expect(r.wakes[0]).toMatchObject({ kind: "situation", lane: "P1" });
+  });
+
+  it("反射技能在途时 P1 继续归并，但不重复失效或唤醒主决策", () => {
+    const r = rig();
+    r.setRunningSkill("survive.surface", "reflex");
+    r.scheduler.ingest(
+      event(
+        "perception.mob.hostileNear",
+        {
+          entity: {
+            id: 1,
+            kind: "drowned",
+            category: "hostile",
+            position: { x: 3, y: 60, z: 0 },
+            distance: 3,
+          },
+        },
+        r.clock.now(),
+      ),
+      WAKE_HIGH,
+    );
+    r.clock.advance(301);
+    r.scheduler.tick();
+
+    expect(r.invalidations).toEqual([]);
+    expect(r.wakes).toEqual([]);
+    expect(r.urgent).toEqual([]);
+    expect(r.scheduler.snapshot()[0]).toMatchObject({ key: "threat:nearby", lane: "P1" });
   });
 
   it("态势容量超限时淘汰低优先级项并留下可诊断摘要", () => {

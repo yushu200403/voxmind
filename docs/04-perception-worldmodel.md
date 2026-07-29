@@ -39,7 +39,7 @@ interface WorldModel {
 ```ts
 interface SelfState {
   position: Vec3; velocity: Vec3; yaw: number; pitch: number;
-  health: number; food: number; saturation: number; air: number;   // 溺水计
+  health: number; food: number; saturation: number; air: number;   // 氧气 0–300，300 为满氧
   xpLevel: number; onGround: boolean; inWater: boolean; inLava: boolean;
   effects: StatusEffect[];         // 药水/负面效果
   gameMode: 'survival'|'creative'|'adventure'|'spectator';
@@ -79,6 +79,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 原始高频信号(每 tick, ~20Hz) ──▶ [感知聚合器] ──▶ 低频语义事件(按需)
   · move/position         ──更新黑板；到达/受阻由导航技能按移动意图判定
   · health 变化           ──阈值/去抖──▶ 'health.drop' / 'health.criticalDrop'
+  · inWater + air         ──阈值沿────▶ 'danger.drowning'
   · entity spawn/move     ──距离分级──▶ 'mob.hostileNear'(进入/跨级) / 'mob.leftArea'
   · time tick             ──跨阈值──▶ 'time.nightFalling' / 'time.dawn'
   · inventory change      ──节流──▶ 'inventory.full' / 'inventory.itemGained'(合并)
@@ -87,6 +88,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 **聚合规则 `[必须]`：**
 - **距离分级与滞回**：默认 32 格开始观测、20 格危险、12 格紧急、超过 40 格解除，跨级使用 3 格滞回；同一实体在同一距离等级内移动不重复发语义事件。
+- **溺水沿**：仅在水中氧气从安全区进入默认 `<180/300` 时发一次 `perception.danger.drowning`；氧气恢复到阈值后重新武装。阈值可配为 `1–299`，持续低氧不逐批刷事件。
 - **阈值化（threshold）**：连续量（生命/饥饿/光照）跨越阈值才发事件，而非每次微变。
 - **状态跃迁（edge-triggered）**：只在状态**变化沿**发事件（白天→夜晚），不在持续态反复发。
 - **空间进出（enter/leave）**：实体进入观测范围、跨越危险等级或离开解除半径时发事件。
@@ -189,6 +191,7 @@ interface IPerceptionQuery {
 
 - **确定性回放**：录制 Adapter 状态流 → 回放 → 断言产生的语义事件与快照（快照测试）。
 - **合成场景**：构造「僵尸从 32 格外逼近并跨越 20/12 格，再退到 40 格外」等脚本，验证进入、跨级、滞回和离开事件；另构造 3/6 只敌对生物验证认知层态势升级。
+- **溺水场景**：构造氧气跨过默认/自定义阈值、持续低氧、恢复后再次下降的状态流，断言只在进入危险沿产生事件，并由 Gatekeeper 选择 `survive.surface`。
 - **预算测试**：给定超大世界状态，验证快照仍在 Token 预算内且优先级正确。
 - 与 09 的契约测试联动：Adapter 升级后回放同一录制流，确保语义层不回归。
 

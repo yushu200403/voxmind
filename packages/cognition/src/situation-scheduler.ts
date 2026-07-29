@@ -128,8 +128,9 @@ export function createSituationScheduler(deps: {
   };
 
   const isThreatSkill = (): boolean => {
-    const name = deps.currentSkill()?.name ?? "";
-    return name.startsWith("combat.") || name === "survive.fleeDanger";
+    const running = deps.currentSkill();
+    const name = running?.name ?? "";
+    return running?.priority === "reflex" || name.startsWith("combat.") || name === "survive.fleeDanger";
   };
 
   const ensureCapacity = (incomingKey: string): void => {
@@ -228,7 +229,9 @@ export function createSituationScheduler(deps: {
     };
     situations.set(input.key, situation);
     if (wakeQueued && situation.lane === "P1") queuedLane = "P1";
-    if (input.invalidatesDecision) deps.onInvalidate(input.summary);
+    if (input.invalidatesDecision && deps.currentSkill()?.priority !== "reflex") {
+      deps.onInvalidate(input.summary);
+    }
     return situation;
   };
 
@@ -312,7 +315,11 @@ export function createSituationScheduler(deps: {
       removeAfterDelivery: status === "resolved",
       occurredAt: event.ts,
     });
-    if (threatSeverity >= 2 && previousSeverity < 2) {
+    if (
+      threatSeverity >= 2 &&
+      previousSeverity < 2 &&
+      deps.currentSkill()?.priority !== "reflex"
+    ) {
       deps.onUrgent(situation.summary);
     }
   };
@@ -482,6 +489,16 @@ export function createSituationScheduler(deps: {
     });
     const lead = due[0];
     if (lead === undefined) return;
+    const running = deps.currentSkill();
+    if (running !== null && (lead.lane !== "P1" || running.priority === "reflex")) {
+      logger.debug("situation.skill-in-progress-delayed", {
+        lane: lead.lane,
+        key: lead.key,
+        skill: running.name,
+        invocationId: running.invocationId,
+      });
+      return;
+    }
     if (lead.lane !== "P1" && tokens < 1) {
       logger.debug("situation.budget-delayed", {
         lane: lead.lane,

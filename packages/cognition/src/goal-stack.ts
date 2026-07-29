@@ -8,10 +8,13 @@
  *    ≤30 节点，已完成节点只保留最近 3 个。
  */
 import type { GoalNodeRow, GoalRepo } from "@voxmind/persistence";
-import type { GoalOp, GoalStatus, IGoalStack } from "./contracts";
+import { GoalStackValidationError, type GoalOp, type GoalStatus, type IGoalStack } from "./contracts";
 
 const PROJECT_MAX_NODES = 30;
 const PROJECT_KEEP_COMPLETED = 3;
+const MAX_ACTIVE_DEPTH = 4;
+const MAX_ACTIVE_SIBLINGS_PER_KIND = 2;
+const KIND_DEPTH = { goal: 0, milestone: 1, task: 2, step: 3 } as const;
 
 const STATUS_MARK: Record<GoalStatus, string> = {
   active: "▶",
@@ -60,6 +63,8 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
     let parentId: string | null;
     if (op.node.parentId !== undefined) {
       parentId = op.node.parentId;
+    } else if (op.node.kind === "goal") {
+      parentId = null;
     } else if (existing !== undefined) {
       parentId = existing.parentId;
     } else {
@@ -81,6 +86,55 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
     return existing === undefined ? [...nodes, row] : nodes.map((n) => (n.id === row.id ? row : n));
   };
 
+  const validateActiveStructure = (nodes: GoalNodeRow[]): void => {
+    const active = nodes.filter((node) => node.status === "active");
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const siblingCounts = new Map<string, number>();
+    for (const node of active) {
+      const siblingKey = `${node.parentId ?? "(root)"}:${node.kind}`;
+      const siblingCount = (siblingCounts.get(siblingKey) ?? 0) + 1;
+      siblingCounts.set(siblingKey, siblingCount);
+      if (siblingCount > MAX_ACTIVE_SIBLINGS_PER_KIND) {
+        throw new GoalStackValidationError(
+          `同一父节点下最多保留 ${MAX_ACTIVE_SIBLINGS_PER_KIND} 个同类活动分支：${siblingKey}`,
+        );
+      }
+      if (node.parentId === null) {
+        if (node.kind !== "goal") {
+          throw new GoalStackValidationError(`活动根节点 ${node.id} 必须是 goal，实际为 ${node.kind}`);
+        }
+        continue;
+      }
+      const parent = byId.get(node.parentId);
+      if (parent === undefined) {
+        throw new GoalStackValidationError(`活动节点 ${node.id} 的父节点 ${node.parentId} 不存在`);
+      }
+      if (parent.status !== "active") {
+        throw new GoalStackValidationError(`活动节点 ${node.id} 不能挂在非活动父节点 ${parent.id} 下`);
+      }
+      if (KIND_DEPTH[node.kind] <= KIND_DEPTH[parent.kind]) {
+        throw new GoalStackValidationError(
+          `目标层级倒置：${parent.kind} ${parent.id} 下不能挂 ${node.kind} ${node.id}`,
+        );
+      }
+
+      const seen = new Set<string>([node.id]);
+      let depth = 1;
+      let current: GoalNodeRow | undefined = parent;
+      while (current !== undefined) {
+        if (seen.has(current.id)) {
+          throw new GoalStackValidationError(`目标树存在循环引用：${node.id}`);
+        }
+        seen.add(current.id);
+        depth += 1;
+        if (depth > MAX_ACTIVE_DEPTH) {
+          throw new GoalStackValidationError(`活动目标路径最多 ${MAX_ACTIVE_DEPTH} 层：${node.id} 超出限制`);
+        }
+        current = current.parentId === null ? undefined : byId.get(current.parentId);
+      }
+    }
+  };
+
   const archiveActiveBelowTerminalAncestors = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const terminal = new Set<GoalStatus>(["completed", "abandoned", "failed"]);
@@ -98,6 +152,12 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
       }
       return node;
     });
+  };
+
+  const normalizeAndValidate = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
+    const normalized = archiveActiveBelowTerminalAncestors(nodes);
+    validateActiveStructure(normalized);
+    return normalized;
   };
 
   return {
@@ -130,31 +190,53 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
             break;
           }
           case "complete": {
+            if (!nodes.some((n) => n.id === op.node.id)) {
+              throw new GoalStackValidationError(`不能完成不存在的目标节点：${op.node.id}`);
+            }
             nodes = nodes.map((n) => (n.id === op.node.id ? { ...n, status: "completed" } : n));
             break;
           }
           case "abandon": {
+            if (!nodes.some((n) => n.id === op.node.id)) {
+              throw new GoalStackValidationError(`不能放弃不存在的目标节点：${op.node.id}`);
+            }
             nodes = nodes.map((n) => (n.id === op.node.id ? { ...n, status: "abandoned" } : n));
             break;
           }
           case "reprioritize": {
             const existing = nodes.find((n) => n.id === op.node.id);
-            if (existing !== undefined) {
-              const row = { ...existing, ord: maxOrdOf(nodes) + 1, ts };
-              nodes = nodes.map((n) => (n.id === row.id ? row : n));
+            if (existing === undefined) {
+              throw new GoalStackValidationError(`不能重排不存在的目标节点：${op.node.id}`);
             }
+            const row = { ...existing, ord: maxOrdOf(nodes) + 1, ts };
+            nodes = nodes.map((n) => (n.id === row.id ? row : n));
             break;
           }
         }
       }
-      await repo.replaceAll(archiveActiveBelowTerminalAncestors(nodes));
+      await repo.replaceAll(normalizeAndValidate(nodes));
     },
 
     async activePath() {
       return activePathOf(await repo.tree());
     },
 
-    markStatus: (id, status, lastError) => repo.updateStatus(id, status, lastError),
+    async markStatus(id, status, lastError) {
+      const nodes = await repo.tree();
+      if (!nodes.some((node) => node.id === id)) {
+        throw new GoalStackValidationError(`不能更新不存在的目标节点：${id}`);
+      }
+      const updated = nodes.map((node) =>
+        node.id === id
+          ? {
+              ...node,
+              status,
+              ...(lastError !== undefined ? { lastError } : {}),
+            }
+          : node,
+      );
+      await repo.replaceAll(normalizeAndValidate(updated));
+    },
     bumpAttempts: (id) => repo.bumpAttempts(id),
 
     async projectText() {
@@ -195,6 +277,8 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
       return lines.join("\n");
     },
 
-    restore: (nodes) => repo.replaceAll(nodes),
+    async restore(nodes) {
+      await repo.replaceAll(normalizeAndValidate(nodes));
+    },
   };
 }

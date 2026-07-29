@@ -14,7 +14,7 @@
 ## 约定与边界（下游注意）
 
 - **`perception.arrived` / `perception.path.blocked` 事件类型保留但本层不产生**——到达/卡住的判定归技能层（导航意图只有技能层知道）；`PerceptionTuning.stuckMs` 为其预留。
-- `danger.drowning` 任务规格未标注 edge，本实现按**沿触发**处理（air 回到 ≥60 后重新武装），避免持续态每批刷屏。
+- `danger.drowning` 按**沿触发**处理：`air` 统一为 0–300，在水中进入 `< drowningAirThreshold` 时触发，恢复到 `≥ drowningAirThreshold` 后重新武装；默认阈值为 180，避免持续态每批刷屏。
 - reflex 优先级事件（criticalDrop/lava/drowning，见 core `DEFAULT_EVENT_PRIORITY`）**不受背压抑制**（安全兜底，仍计入窗口计数）。
 - `PerceptionTuning.hostileDebounceMs` 是废弃兼容字段；感知层使用距离滞回，时间合并由 cognition 的态势调度器负责。
 - 聚合器无定时器（可用 ManualClock 测试）：itemGained 窗口与 summary 在**下一个输入激励**（状态批/事件）到达时结算；`stop()` 会冲刷在途聚合。

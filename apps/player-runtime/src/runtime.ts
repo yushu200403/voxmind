@@ -341,6 +341,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       hostileUrgentRadius: cfg().gatekeeper.hostileUrgentRadius,
       hostileLeaveRadius: cfg().gatekeeper.hostileLeaveRadius,
       hostileDistanceHysteresis: cfg().gatekeeper.hostileDistanceHysteresis,
+      drowningAirThreshold: cfg().gatekeeper.drowningAirThreshold,
     },
   });
   const knowledge = deps.knowledge ?? createKnowledgeBase({ gameData: createGameData() });

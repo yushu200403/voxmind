@@ -131,6 +131,8 @@ export interface PerceptionTuning {
   healthDropThreshold?: number;
   criticalHealth?: number;
   lowFood?: number;
+  /** 氧气低于该 air ticks 时触发一次本地上浮反射。 */
+  drowningAirThreshold?: number;
   /** 位移停滞判定：移动技能中 N ms 无位移发 path.blocked。 */
   stuckMs?: number;
   /** 聚合器速率上限（超限合并为 perception.summary）。 */

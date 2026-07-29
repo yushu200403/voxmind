@@ -2,7 +2,7 @@
  * DigestBuffer 测试：签名合并 / 容量淘汰（计数摘要保留尾部）/ drain 清空 / 重要度合计。
  */
 import { describe, expect, it } from "vitest";
-import { createDigestBuffer, type DigestEntry } from "@voxmind/cognition";
+import { createDigestBuffer, summarizeEvent, type DigestEntry } from "@voxmind/cognition";
 
 function entry(partial: Partial<DigestEntry> & { eventType: string; summary: string }): DigestEntry {
   return { importance: 0.5, ts: 1000, count: 1, ...partial };
@@ -82,5 +82,32 @@ describe("DigestBuffer", () => {
     d.add(entry({ eventType: "c", summary: "z", importance: 0.2 }));
     expect(d.size()).toBe(2);
     expect(d.totalImportance()).toBeCloseTo(0.9 + 0.7, 5);
+  });
+
+  it("配置热降容量后，即使下一条命中已有签名也立即收缩", () => {
+    let limit = 4;
+    const d = createDigestBuffer({ maxEntries: () => limit });
+    d.add(entry({ eventType: "a", summary: "A", importance: 0.9 }));
+    d.add(entry({ eventType: "b", summary: "B", importance: 0.8 }));
+    d.add(entry({ eventType: "c", summary: "C", importance: 0.1 }));
+    limit = 2;
+
+    d.add(entry({ eventType: "a", summary: "A", importance: 0.9 }));
+
+    expect(d.size()).toBe(2);
+    expect(d.peek().some((item) => item.eventType === "a" && item.count === 2)).toBe(true);
+  });
+
+  it("技能中止摘要明确取消不构成物理死锁证据", () => {
+    const summary = summarizeEvent({
+      id: "e1",
+      type: "skill.aborted",
+      ts: 1,
+      source: "skill-engine",
+      payload: { skill: "nav.goto", abortReason: "preempted" },
+    });
+
+    expect(summary).toContain("调度、抢占或生命周期取消");
+    expect(summary).toContain("不能作为碰撞、寻路或物理死锁证据");
   });
 });

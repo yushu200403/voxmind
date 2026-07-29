@@ -343,20 +343,34 @@ describe("聚合器：阈值与状态沿", () => {
     expect(ofType("perception.hunger.low")).toHaveLength(2);
   });
 
-  it("danger.drowning：air<60 沿触发一次，回升后可再发", () => {
+  it("danger.drowning：默认 air<180 沿触发一次，回升后可再发", () => {
     const { ctl, step, ofType } = setup();
     step();
-    ctl.setSelf({ air: 30 });
+    ctl.setSelf({ air: 179, inWater: true });
     step();
     step();
     expect(ofType("perception.danger.drowning")).toHaveLength(1);
-    expect(ofType("perception.danger.drowning")[0]?.payload).toEqual({ air: 30 });
+    expect(ofType("perception.danger.drowning")[0]?.payload).toEqual({ air: 179 });
 
     ctl.setSelf({ air: 300 });
     step();
     ctl.setSelf({ air: 10 });
     step();
     expect(ofType("perception.danger.drowning")).toHaveLength(2);
+  });
+
+  it("danger.drowning：自定义阈值以上不触发，以下触发", () => {
+    const { ctl, step, ofType } = setup(undefined, { tuning: { drowningAirThreshold: 120 } });
+    step();
+    ctl.setSelf({ air: 150, inWater: true });
+    step();
+    expect(ofType("perception.danger.drowning")).toHaveLength(0);
+    ctl.setSelf({ air: 119, inWater: false });
+    step();
+    expect(ofType("perception.danger.drowning")).toHaveLength(0);
+    ctl.setSelf({ inWater: true });
+    step();
+    expect(ofType("perception.danger.drowning")).toHaveLength(1);
   });
 
   it("danger.lava 沿触发（带位置），离开岩浆后可再发", () => {

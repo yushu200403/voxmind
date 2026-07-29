@@ -7,6 +7,7 @@
  */
 import type { VoxEvent } from "@voxmind/core";
 import type { DigestEntry, IDigestBuffer } from "./contracts";
+import { classifySkillInterruption } from "./skill-failure";
 import { safeJsonStringify } from "./util";
 
 const SIG_SUMMARY_LEN = 40;
@@ -64,9 +65,7 @@ export function createDigestBuffer(opts: { maxEntries: () => number }): IDigestB
         if (entry.ts >= existing.ts) existing.summary = entry.summary;
         existing.ts = Math.max(existing.ts, entry.ts);
         existing.importance = Math.max(existing.importance, entry.importance);
-        return;
-      }
-      entries.push({ ...entry });
+      } else entries.push({ ...entry });
       const max = Math.max(1, opts.maxEntries());
       while (entries.length + (overflow === null ? 0 : 1) > max) evictOne();
     },
@@ -137,7 +136,13 @@ export function summarizeEvent(e: VoxEvent): string {
     case "skill.failed": {
       const reason = asRecord(p["reason"]);
       const obs = typeof p["observations"] === "string" ? `：${p["observations"]}` : "";
-      return `技能 ${str(p["skill"])} 失败（${str(reason["kind"])}）${obs}`;
+      const classification = classifySkillInterruption(p);
+      const category = classification.schedulingCancellation ? "调度取消" : str(reason["kind"]);
+      return `技能 ${str(p["skill"])} 失败（${category}：${classification.detail}；${classification.evidenceNote}）${obs}`;
+    }
+    case "skill.aborted": {
+      const classification = classifySkillInterruption(p);
+      return `技能 ${str(p["skill"])} 已中止（${classification.detail}；${classification.evidenceNote}）`;
     }
     default:
       return `${e.type} ${safeJsonStringify(e.payload).slice(0, 80)}`;

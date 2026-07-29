@@ -6,7 +6,7 @@
 
 - 密钥不入配置明文：模型端点只存 `apiKeyEnv`（环境变量名），密钥由 Model Gateway 读取。
 - 调度 tick、态势时间窗/容量/额度按当前配置动态读取或订阅；敌对数量阈值在下一次威胁
-  事件时重新参与分级。敌对距离/滞回、`player.owners`、连接和存储配置在 Runtime 装配时
-  读取，修改后需重启对应 Runtime。
+  事件时重新参与分级。溺水空气阈值（默认 `180/300`）、敌对距离/滞回、`player.owners`、
+  连接和存储配置在 Runtime 装配时读取，修改后需重启对应 Runtime。
 - `decisionTraceLimitPerPlayer` 固定 200（Schema 拒绝其他值）。
 - `@doc docs/12-persistence-config.md#124-配置系统分层--校验--热更必须`

@@ -98,6 +98,13 @@ export const DecisionOutputSchema = z.object({
 export type DecisionOutput = z.infer<typeof DecisionOutputSchema>;
 
 // ── 目标栈（3.7）──────────────────────────────────────
+export class GoalStackValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GoalStackValidationError";
+  }
+}
+
 export interface IGoalStack {
   tree(): Promise<GoalNodeRow[]>;
   /** 决策收束后一次性原子应用 goalOps（3.5.2）。 */

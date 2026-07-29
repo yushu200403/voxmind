@@ -77,6 +77,8 @@ export interface ContainerHandle {
 
 export interface IActuator {
   moveTo(goal: NavGoal, opts?: ActOpts): Promise<ActResult>;
+  /** 水下紧急上浮，直到头部重新获得空气；不依赖寻路器。 */
+  surface(opts?: ActOpts): Promise<ActResult>;
   dig(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
   /** 把 itemName 放置在 refPos 相邻面（refPos 为支撑方块）。 */
   placeBlock(refPos: Vec3, face: Vec3, itemName: string, opts?: ActOpts): Promise<ActResult>;
@@ -85,8 +87,8 @@ export interface IActuator {
   /** 吃/喝手上物品直至完成。 */
   consume(itemName: string, opts?: ActOpts): Promise<ActResult>;
   equip(itemName: string, dest: EquipDest, opts?: ActOpts): Promise<ActResult>;
-  /** 用真实配方合成（内部经 minecraft-data 解析；不存在返回 precondition 失败）。 */
-  craft(itemName: string, count: number, opts?: ActOpts & { craftingTable?: Vec3 }): Promise<ActResult>;
+  /** 用真实配方执行指定次数的合成；产物数量由配方单次产量决定。 */
+  craft(itemName: string, crafts: number, opts?: ActOpts & { craftingTable?: Vec3 }): Promise<ActResult>;
   smelt(
     inputItem: string,
     count: number,

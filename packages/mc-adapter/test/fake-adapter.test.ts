@@ -147,10 +147,10 @@ describe("动作副作用与 actionLog", () => {
 });
 
 describe("craft / smelt", () => {
-  it("未注入配方表：任意合成成功且只加不减（聚焦流程模式）", async () => {
+  it("未注入配方表：每次模拟合成增加一个产物且不扣材料（聚焦流程模式）", async () => {
     const { adapter } = createFakeAdapter();
-    expect((await adapter.act.craft("stick", 4)).ok).toBe(true);
-    expect(adapter.world.view().inventory()?.items).toEqual([{ name: "stick", count: 4 }]);
+    expect((await adapter.act.craft("stick", 1)).ok).toBe(true);
+    expect(adapter.world.view().inventory()?.items).toEqual([{ name: "stick", count: 1 }]);
   });
 
   it("注入配方表：按配方增减物品；缺料与缺配方返回 precondition", async () => {
@@ -162,11 +162,11 @@ describe("craft / smelt", () => {
         ],
       },
     );
-    expect((await adapter.act.craft("stick", 4)).ok).toBe(true);
+    expect((await adapter.act.craft("stick", 1)).ok).toBe(true);
     const items = adapter.world.view().inventory()?.items;
     expect(items).toEqual([{ name: "stick", count: 4 }]); // 木板耗尽
 
-    const noMats = await adapter.act.craft("stick", 4);
+    const noMats = await adapter.act.craft("stick", 1);
     expect(noMats.ok).toBe(false);
     if (!noMats.ok) expect(noMats.error.reason.kind).toBe("precondition");
 

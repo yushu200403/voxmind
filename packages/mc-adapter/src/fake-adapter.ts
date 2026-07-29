@@ -361,6 +361,15 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
         return okAct();
       }),
 
+    surface: (o?: ActOpts) =>
+      runAction("surface", {}, o, (): ActResult => {
+        self.position = { ...self.position, y: self.position.y + 1 };
+        self.velocity = { ...self.velocity, y: 0 };
+        self.inWater = false;
+        self.air = 300;
+        return okAct("surfaced");
+      }),
+
     dig: (pos: Vec3, o?: ActOpts) =>
       runAction("dig", { pos }, o, (): ActResult => {
         const key = posKey(pos);
@@ -414,19 +423,18 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
         return okAct(`equipped ${itemName} to ${dest}`);
       }),
 
-    craft: (itemName: string, count: number, o?: ActOpts & { craftingTable?: Vec3 }) =>
-      runAction("craft", { itemName, count, craftingTable: o?.craftingTable }, o, (): ActResult => {
+    craft: (itemName: string, crafts: number, o?: ActOpts & { craftingTable?: Vec3 }) =>
+      runAction("craft", { itemName, crafts, craftingTable: o?.craftingTable }, o, (): ActResult => {
         if (recipes === null) {
           // 未注入配方表：允许任意合成，聚焦下游流程测试
-          addTo(inventory, itemName, count);
-          return okAct(`crafted ${count} ${itemName} (free mode)`);
+          addTo(inventory, itemName, crafts);
+          return okAct(`crafted ${crafts} ${itemName} (free mode)`);
         }
         const recipe = recipes.find((r) => r.result.name === itemName);
         if (!recipe) return err(precondition(`recipe:${itemName}`));
         if (recipe.requiresTable === true && o?.craftingTable === undefined) {
           return err(precondition("crafting_table"));
         }
-        const crafts = Math.ceil(count / recipe.result.count);
         for (const ing of recipe.ingredients) {
           const need = ing.count * crafts;
           if (countOf(inventory, ing.name) < need) {

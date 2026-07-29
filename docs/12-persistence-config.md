@@ -105,6 +105,7 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
   "model": { "routes": { /* 08.3 */ }, "budgets": { "perPlayerPerHourUsd": 2.0 }, "timeoutMs": 60000 },
   "gatekeeper": {
     "bufferMaxEvents": 8, "bufferMaxSec": 45, "tier2Enabled": true,
+    "drowningAirThreshold": 180,
     "hostileObserveRadius": 32, "hostileDangerRadius": 20, "hostileUrgentRadius": 12,
     "hostileLeaveRadius": 40, "hostileDistanceHysteresis": 3,
     "hostileDangerCount": 3, "hostileUrgentCount": 6,
@@ -126,17 +127,18 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 - `decisionTraceLimitPerPlayer` 在当前产品要求中固定为 200，配置 schema 拒绝其他值，避免不同部署产生不可预测行为。
 - `serverPolicy` 的频率限制默认关闭；部署者可按目标服务器规则显式填写。
 - **热更范围**：路由、预算、语言、人设、Tier2 开关、调度 tick、态势时间窗/容量/额度和 `allowServerCommands` 按当前配置动态读取；敌对数量阈值在下一次威胁事件时重新参与分级。
-- **重启范围**：敌对距离/滞回、`player.owners` 与 `memory.recentHistoryLimit` 在组件创建时注入，连接、存储配置同样在装配期读取；这些字段修改后需重启对应 Runtime。
+- **重启范围**：溺水空气阈值、敌对距离/滞回、`player.owners` 与 `memory.recentHistoryLimit` 在组件创建时注入，连接、存储配置同样在装配期读取；这些字段修改后需重启对应 Runtime。
 - **每玩家覆盖**：Schema 中的配置可在玩家级覆盖全局，但是否立即生效仍遵守上述动态读取/静态装配边界。
 
 态势相关环境变量由 `config` 包集中映射，禁止业务包散落读取：
 
 - 敌对距离与数量：`VOXMIND_HOSTILE_OBSERVE_RADIUS`、`VOXMIND_HOSTILE_DANGER_RADIUS`、`VOXMIND_HOSTILE_URGENT_RADIUS`、`VOXMIND_HOSTILE_LEAVE_RADIUS`、`VOXMIND_HOSTILE_DISTANCE_HYSTERESIS`、`VOXMIND_HOSTILE_DANGER_COUNT`、`VOXMIND_HOSTILE_URGENT_COUNT`。
+- 溺水阈值：`VOXMIND_DROWNING_AIR_THRESHOLD`，核心氧气量纲为 `0–300`，默认 `180`。
 - 调度周期与双时间窗：`VOXMIND_TRIGGER_TICK_MS`、`VOXMIND_TRIGGER_P1_DEBOUNCE_MS`、`VOXMIND_TRIGGER_P1_MAX_WAIT_MS`，P2/P3 使用同名 `P2`/`P3` 变量。
 - 容量与普通调用额度：`VOXMIND_TRIGGER_MAX_SITUATIONS`、`VOXMIND_TRIGGER_CALLS_PER_MINUTE`、`VOXMIND_TRIGGER_BURST`。
 - 认知与记忆：`VOXMIND_ALLOW_SERVER_COMMANDS`、`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT`。
 
-Schema 强制 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`，并要求 `schedulerTickMs ≤ p1MaxWaitMs`；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
+Schema 强制溺水阈值为 `1–299` 的整数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`，以及 `schedulerTickMs ≤ p1MaxWaitMs`；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
 
 ---
 

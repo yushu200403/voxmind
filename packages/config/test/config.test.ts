@@ -47,6 +47,7 @@ describe("默认层", () => {
     expect(cfg.gatekeeper.hostileDangerRadius).toBe(20);
     expect(cfg.gatekeeper.hostileUrgentRadius).toBe(12);
     expect(cfg.gatekeeper.hostileLeaveRadius).toBe(40);
+    expect(cfg.gatekeeper.drowningAirThreshold).toBe(180);
     expect(cfg.gatekeeper.schedulerTickMs).toBe(100);
     expect(cfg.gatekeeper.p1MaxWaitMs).toBe(300);
     expect(cfg.gatekeeper.situationCallsPerMinute).toBe(12);
@@ -131,6 +132,7 @@ describe("环境变量层", () => {
         VOXMIND_HOSTILE_DANGER_RADIUS: "22",
         VOXMIND_HOSTILE_URGENT_RADIUS: "13",
         VOXMIND_HOSTILE_LEAVE_RADIUS: "44",
+        VOXMIND_DROWNING_AIR_THRESHOLD: "210",
         VOXMIND_TRIGGER_TICK_MS: "80",
         VOXMIND_TRIGGER_P1_DEBOUNCE_MS: "60",
         VOXMIND_TRIGGER_P1_MAX_WAIT_MS: "240",
@@ -142,11 +144,17 @@ describe("环境变量层", () => {
     expect(cfg.gatekeeper.hostileDangerRadius).toBe(22);
     expect(cfg.gatekeeper.hostileUrgentRadius).toBe(13);
     expect(cfg.gatekeeper.hostileLeaveRadius).toBe(44);
+    expect(cfg.gatekeeper.drowningAirThreshold).toBe(210);
     expect(cfg.gatekeeper.schedulerTickMs).toBe(80);
     expect(cfg.gatekeeper.p1DebounceMs).toBe(60);
     expect(cfg.gatekeeper.p1MaxWaitMs).toBe(240);
     expect(cfg.gatekeeper.situationCallsPerMinute).toBe(18);
     expect(cfg.gatekeeper.situationBurst).toBe(4);
+  });
+
+  it("溺水阈值必须位于 1–299 air ticks", () => {
+    expect(loadConfig({ env: { VOXMIND_DROWNING_AIR_THRESHOLD: "0" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_DROWNING_AIR_THRESHOLD: "300" } }).ok).toBe(false);
   });
 
   it("危险距离与双时间窗组合矛盾时拒绝配置", () => {

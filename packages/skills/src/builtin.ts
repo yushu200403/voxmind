@@ -30,14 +30,14 @@ export const LOG_NAMES = [
 const CHEST_NAMES = ["chest", "trapped_chest", "barrel"];
 const FURNACE_NAMES = ["furnace", "blast_furnace", "smoker"];
 const BLOCK_INTERACTION_RANGE = 4;
-const INVENTORY_SYNC_POLL_MS = 100;
-const INVENTORY_SYNC_POLLS = 20;
+const STATE_SYNC_POLL_MS = 100;
+const STATE_SYNC_POLLS = 20;
 
 const waitForCondition = async (
   ctx: SkillContext,
   predicate: () => boolean,
 ): Promise<boolean> => {
-  for (let i = 0; i < INVENTORY_SYNC_POLLS; i++) {
+  for (let i = 0; i < STATE_SYNC_POLLS; i++) {
     if (predicate()) return true;
     if (ctx.signal.aborted) return false;
     const continued = await new Promise<boolean>((resolve) => {
@@ -50,7 +50,7 @@ const waitForCondition = async (
         resolve(value);
       };
       const onAbort = (): void => finish(false);
-      const timer = setTimeout(() => finish(true), INVENTORY_SYNC_POLL_MS);
+      const timer = setTimeout(() => finish(true), STATE_SYNC_POLL_MS);
       ctx.signal.addEventListener("abort", onAbort, { once: true });
     });
     if (!continued) return false;
@@ -480,7 +480,7 @@ const craftItem: ISkill<CraftItemArgs, { crafted: number }> = {
     }
     if (ctx.signal.aborted) return cancelled();
     const before = invCountOf(ctx, args.item);
-    const r = await ctx.act.craft(args.item, count, {
+    const r = await ctx.act.craft(args.item, picked.crafts, {
       signal: ctx.signal,
       ...(tablePos !== undefined ? { craftingTable: tablePos } : {}),
     });
@@ -575,6 +575,46 @@ const surviveEat: ISkill<SurviveEatArgs, { item: string; foodBefore: number; foo
       return success({ item: food, foodBefore: before, foodAfter: after }, `吃了 ${food}，饥饿值 ${before}→${after}`);
     }
     return failed({ kind: "unknown", detail: "food-not-restored" }, true, `吃了 ${food} 但饥饿值未上升（${before}→${after}）`);
+  },
+};
+
+// ── survive.surface ──────────────────────────────────────
+const surviveSurfaceSchema = z.object({});
+type SurviveSurfaceArgs = z.infer<typeof surviveSurfaceSchema>;
+
+const surviveSurface: ISkill<SurviveSurfaceArgs, { surfaced: boolean; airBefore: number; airAfter: number }> = {
+  name: "survive.surface",
+  description: "溺水时立即持续上浮，直到头部重新获得空气；不依赖寻路器。",
+  argsSchema: surviveSurfaceSchema,
+  tags: ["reflex", "interruptible"],
+  preconditions: () => ok(undefined),
+  async run(_args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const before = ctx.world.self();
+    if (before === null) return failed({ kind: "precondition", missing: "self-state" }, true);
+    if (!before.inWater) {
+      return success({ surfaced: false, airBefore: before.air, airAfter: before.air }, "当前不在水下，无需上浮");
+    }
+    const result = await ctx.act.surface({ signal: ctx.signal, timeoutMs: 15_000 });
+    if (!result.ok) return fromAct(ctx, result.error);
+    await waitForCondition(ctx, () => {
+      const observed = ctx.world.self();
+      return observed !== null && (observed.air > before.air || !observed.inWater);
+    });
+    if (ctx.signal.aborted) return cancelled();
+    const after = ctx.world.self();
+    const airAfter = after?.air ?? before.air;
+    if (after !== null && (airAfter > before.air || !after.inWater)) {
+      return success(
+        { surfaced: true, airBefore: before.air, airAfter },
+        `已上浮并重新获得空气（${before.air}→${airAfter}）`,
+      );
+    }
+    return failed(
+      { kind: "unknown", detail: "surface-not-observed" },
+      true,
+      `上浮动作结束但尚未观察到空气恢复（${before.air}→${airAfter}）`,
+    );
   },
 };
 
@@ -754,6 +794,7 @@ export const BUILTIN_SKILL_NAMES = [
   "craft.item",
   "smelt.item",
   "survive.eat",
+  "survive.surface",
   "survive.fleeDanger",
   "combat.retreat",
   "collect.drops",
@@ -770,6 +811,7 @@ export function registerBuiltinSkills(registry: ISkillRegistry): void {
   registry.register(toRegistrable(craftItem));
   registry.register(toRegistrable(smeltItem));
   registry.register(toRegistrable(surviveEat));
+  registry.register(toRegistrable(surviveSurface));
   registry.register(toRegistrable(fleeDanger));
   registry.register(toRegistrable(combatRetreat));
   registry.register(toRegistrable(collectDrops));

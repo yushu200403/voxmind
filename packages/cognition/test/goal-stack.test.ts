@@ -27,6 +27,73 @@ describe("GoalStack", () => {
     expect(path.every((n) => n.status === "active")).toBe(true);
   });
 
+  it("新的 goal 无 parentId 时始终成为根节点，不挂到旧活动叶子下", async () => {
+    const { stack } = setup();
+    await stack.apply([push("g1", "goal", "旧目标"), push("t1", "task", "旧任务")], 1);
+    await stack.apply([push("g2", "goal", "新目标")], 2);
+    const tree = await stack.tree();
+    expect(tree.find((node) => node.id === "g2")?.parentId).toBeNull();
+    expect((await stack.activePath()).map((node) => node.id)).toEqual(["g2"]);
+  });
+
+  it("拒绝非 goal 活动根与倒置层级，整批变更不落库", async () => {
+    const { stack } = setup();
+    await expect(stack.apply([push("bad-root", "task", "错误根任务")], 1)).rejects.toThrow(
+      "活动根节点 bad-root 必须是 goal",
+    );
+    expect(await stack.tree()).toEqual([]);
+
+    await stack.apply([push("g", "goal", "正常目标"), push("t", "task", "正常任务")], 2);
+    await expect(stack.apply([push("m", "milestone", "倒置里程碑")], 3)).rejects.toThrow("目标层级倒置");
+    expect((await stack.tree()).map((node) => node.id).sort()).toEqual(["g", "t"]);
+  });
+
+  it("活动路径最多使用 goal→milestone→task→step 四层", async () => {
+    const { stack } = setup();
+    await stack.apply(
+      [
+        push("g", "goal", "目标"),
+        push("m", "milestone", "里程碑"),
+        push("t", "task", "任务"),
+        push("s", "step", "步骤"),
+      ],
+      1,
+    );
+    expect((await stack.activePath()).map((node) => node.id)).toEqual(["g", "m", "t", "s"]);
+    await expect(stack.apply([push("overflow", "step", "第五层")], 2)).rejects.toThrow("目标层级倒置");
+  });
+
+  it("终结未知节点会原子失败，不静默伪装清理成功", async () => {
+    const { stack } = setup();
+    await stack.apply([push("g", "goal", "目标")], 1);
+    await expect(
+      stack.apply(
+        [
+          { op: "abandon", node: { id: "missing", kind: "task", desc: "不存在" } },
+          push("m", "milestone", "不应落库"),
+        ],
+        2,
+      ),
+    ).rejects.toThrow("不能放弃不存在的目标节点：missing");
+    expect((await stack.tree()).map((node) => node.id)).toEqual(["g"]);
+  });
+
+  it("同一父节点下同类活动分支最多两个，第三个会整批拒绝", async () => {
+    const { stack } = setup();
+    await stack.apply(
+      [
+        push("g", "goal", "目标"),
+        push("t1", "task", "任务一", "g"),
+        push("t2", "task", "任务二", "g"),
+      ],
+      1,
+    );
+    await expect(stack.apply([push("t3", "task", "任务三", "g")], 2)).rejects.toThrow(
+      "同一父节点下最多保留 2 个同类活动分支",
+    );
+    expect((await stack.tree()).map((node) => node.id).sort()).toEqual(["g", "t1", "t2"]);
+  });
+
   it("complete 收口叶子后 activePath 回缩；显式 parentId 生效", async () => {
     const { stack } = setup();
     await stack.apply(
@@ -113,7 +180,13 @@ describe("GoalStack", () => {
   it("projectText 节点总量 ≤30 行（超出折叠为省略）", async () => {
     const { stack } = setup();
     await stack.apply([push("g", "goal", "根")], 1);
-    for (let i = 1; i <= 40; i++) await stack.apply([push(`s${i}`, "step", `步骤${i}`, "g")], 1 + i);
+    for (let i = 1; i <= 40; i++) {
+      await stack.apply([push(`s${i}`, "step", `步骤${i}`, "g")], 1 + i);
+      await stack.apply(
+        [{ op: "complete", node: { id: `s${i}`, kind: "step", desc: `步骤${i}` } }],
+        1 + i,
+      );
+    }
     const text = await stack.projectText();
     const lines = text.split("\n");
     expect(lines.length).toBeLessThanOrEqual(31); // 30 节点 + 1 行省略说明
@@ -133,13 +206,25 @@ describe("GoalStack", () => {
     expect((await stack.activePath()).map((n) => n.id)).toEqual(["n1", "n2"]);
   });
 
-  it("markStatus / bumpAttempts 透传仓储", async () => {
+  it("restore 拒绝非法活动结构且不覆盖当前目标树", async () => {
     const { stack } = setup();
-    await stack.apply([push("g", "goal", "目标")], 1);
+    await stack.apply([push("old", "goal", "当前目标")], 1);
+    const invalid: GoalNodeRow[] = [
+      { id: "bad", parentId: null, kind: "task", desc: "非法根", status: "active", attempts: 0, ord: 1, ts: 2 },
+    ];
+
+    await expect(stack.restore(invalid)).rejects.toThrow("活动根节点 bad 必须是 goal");
+    expect((await stack.tree()).map((node) => node.id)).toEqual(["old"]);
+  });
+
+  it("markStatus 原子归档活动后代，未知 ID 报错；bumpAttempts 透传仓储", async () => {
+    const { stack } = setup();
+    await stack.apply([push("g", "goal", "目标"), push("t", "task", "子任务", "g")], 1);
     await stack.markStatus("g", "failed", "路被堵死");
     const tree = await stack.tree();
-    expect(tree[0]?.status).toBe("failed");
-    expect(tree[0]?.lastError).toBe("路被堵死");
+    expect(tree.find((node) => node.id === "g")).toMatchObject({ status: "failed", lastError: "路被堵死" });
+    expect(tree.find((node) => node.id === "t")?.status).toBe("abandoned");
+    await expect(stack.markStatus("missing", "failed")).rejects.toThrow("不能更新不存在的目标节点");
     expect(await stack.bumpAttempts("g")).toBe(1);
     expect(await stack.bumpAttempts("g")).toBe(2);
   });

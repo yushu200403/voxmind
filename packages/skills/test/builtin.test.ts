@@ -2,7 +2,7 @@
  * M1 内置技能测试（docs/05 · 5.5/5.8）：真实 game-data 配方接地 + FakeAdapter 世界编排。
  * 覆盖：craft 反幻觉闸（不存在物品/无配方/缺料清单/工作台）、执行后核验（背包增减量）、
  * gather/mine 采集与 resource-depleted、survive.eat 食物核验、store 存取往返、
- * nav 移动与失败映射、flee/retreat、collect.drops、注册表全量注册。
+ * nav 移动与失败映射、上浮/flee/retreat、collect.drops、注册表全量注册。
  */
 import { describe, expect, it } from "vitest";
 import { ok, type ActFailure } from "@voxmind/core";
@@ -13,7 +13,7 @@ const actionNames = (rig: ReturnType<typeof createRig>): string[] =>
   rig.handle.ctl.actionLog().map((l) => l.action);
 
 describe("registerBuiltinSkills", () => {
-  it("注册全部 13 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
+  it("注册全部 14 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
     const registry = createSkillRegistry();
     registerBuiltinSkills(registry);
     const list = registry.list();
@@ -75,6 +75,33 @@ describe("craft.item（接地闸 + 核验）", () => {
     if (r.status === "success") expect(r.value).toEqual({ crafted: 4 });
     const inv = rig.handle.adapter.world.view().inventory()?.items ?? [];
     expect(inv).toEqual([{ name: "torch", count: 4 }]); // 原料消耗、产物入包
+    expect(rig.handle.ctl.actionLog().find((entry) => entry.action === "craft")?.args).toMatchObject({
+      itemName: "torch",
+      crafts: 1,
+    });
+  });
+
+  it("目标数量不是单次产量整数倍时，仅执行满足目标所需的配方次数", async () => {
+    const rig = createRig({
+      world: { inventory: [{ name: "oak_log", count: 2 }] },
+      fake: {
+        recipes: [
+          {
+            result: { name: "oak_planks", count: 4 },
+            ingredients: [{ name: "oak_log", count: 1 }],
+          },
+        ],
+      },
+    });
+
+    const r = await rig.engine.invoke("craft.item", { item: "oak_planks", count: 5 });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ crafted: 8 });
+    expect(rig.handle.ctl.actionLog().find((entry) => entry.action === "craft")?.args).toMatchObject({
+      itemName: "oak_planks",
+      crafts: 2,
+    });
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([{ name: "oak_planks", count: 8 }]);
   });
 
   it("requiresTable 配方无工作台 → precondition crafting_table", async () => {
@@ -127,8 +154,8 @@ describe("craft.item（接地闸 + 核验）", () => {
       },
       actWrap: (act, handle) => ({
         ...act,
-        async craft(itemName, count, opts) {
-          const result = await act.craft(itemName, count, opts);
+        async craft(itemName, crafts, opts) {
+          const result = await act.craft(itemName, crafts, opts);
           if (!result.ok) return result;
           const synced = handle.adapter.world.view().inventory()?.items ?? [];
           handle.ctl.setInventory([]);
@@ -346,6 +373,68 @@ describe("survive.eat", () => {
     } else {
       expect.fail("expected precondition failure");
     }
+  });
+});
+
+describe("survive.surface", () => {
+  it("水下时执行专用上浮动作并恢复空气", async () => {
+    const rig = createRig({
+      world: { self: { inWater: true, air: 90, position: { x: 0, y: 52, z: 0 } } },
+    });
+    const r = await rig.engine.invoke("survive.surface", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") {
+      expect(r.value).toMatchObject({ surfaced: true, airBefore: 90, airAfter: 300 });
+    }
+    expect(actionNames(rig)).toEqual(["surface"]);
+    expect(rig.handle.adapter.world.view().self()).toMatchObject({
+      inWater: false,
+      air: 300,
+      position: { y: 53 },
+    });
+  });
+
+  it("已离水时即使氧气尚未补满也直接成功，不发送动作", async () => {
+    const rig = createRig({ world: { self: { inWater: false, air: 180 } } });
+    const r = await rig.engine.invoke("survive.surface", {});
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ surfaced: false });
+    expect(rig.handle.ctl.actionLog()).toEqual([]);
+  });
+
+  it("上浮结果延迟同步到感知状态时在有限窗口内等待", async () => {
+    const rig = createRig({
+      world: { self: { inWater: true, air: 45, position: { x: 0, y: 52, z: 0 } } },
+      actWrap: (act, handle) => ({
+        ...act,
+        async surface(opts) {
+          const result = await act.surface(opts);
+          if (!result.ok) return result;
+          const surfaced = handle.adapter.world.view().self();
+          handle.ctl.setSelf({ inWater: true, air: 45, position: { x: 0, y: 52, z: 0 } });
+          setTimeout(() => {
+            if (surfaced !== null) handle.ctl.setSelf(surfaced);
+          }, 20);
+          return result;
+        },
+      }),
+    });
+
+    const r = await rig.engine.invoke("survive.surface", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ surfaced: true, airBefore: 45, airAfter: 300 });
+  });
+
+  it("上浮动作失败时返回结构化失败，不伪装成功", async () => {
+    const rig = createRig({ world: { self: { inWater: true, air: 45 } } });
+    const failure: ActFailure = {
+      reason: { kind: "blocked", detail: "head-blocked" },
+      recoverable: true,
+    };
+    rig.handle.ctl.failNext("surface", failure);
+    const r = await rig.engine.invoke("survive.surface", {}, { priority: "reflex" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") expect(r.reason).toEqual(failure.reason);
   });
 });
 

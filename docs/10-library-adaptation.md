@@ -47,12 +47,13 @@ interface IWorldSource {
 // 动作执行（供技能层 05）
 interface IActuator {
   moveTo(goal: NavGoal, opts?): Promise<ActResult>;       // 封装 pathfinder
+  surface(opts?): Promise<ActResult>;                     // 原生跳跃控制上浮，不经过 pathfinder
   dig(pos: Vec3, opts?): Promise<ActResult>;
   placeBlock(ref: PlaceRef): Promise<ActResult>;
   attack(entityId: number): Promise<ActResult>;
   useItem(opts?): Promise<ActResult>;
   equip(item: ItemSel, dest: EquipDest): Promise<ActResult>;
-  craft(recipeRef: RecipeRef, count: number, tableRef?): Promise<ActResult>;
+  craft(itemName: string, crafts: number, opts?: { craftingTable?: Vec3 }): Promise<ActResult>;
   smelt(...): Promise<ActResult>;
   openContainer(pos: Vec3): Promise<ContainerHandle>;
   dropItem(item: ItemSel, count?): Promise<ActResult>;
@@ -78,7 +79,9 @@ interface ICapabilities { has(feature: McFeature): boolean; mcVersion(): string;
 
 - **归一化类型（`WorldStateBatch`/`NormalizedMcEvent`/`ActResult`/`Vec3`…）由我们在 `core` 定义**，不复用 mineflayer 的类型（避免类型层面的耦合）。
 - **`ActResult` 用 05 的结构化失败模型**（`server-rejected`/`unreachable`/`blocked`…），把上游异常翻译成业务语义。
+- **合成次数语义**：`IActuator.craft` 的 `crafts` 是配方执行次数，单次产量由真实配方决定；面向 Agent 的 `craft.item(item, count)` 在技能层把目标产物数换算为 `ceil(count / 单次产量)`。
 - **急停 `stopAll`**：支撑 03 的抢占与 05 的中断，必须可靠。
+- **专用上浮 `surface`**：持续设置 `jump` 控制状态，观测到氧气恢复后成功返回；超时、取消、断线或异常退出时必须在 `finally` 路径释放控制键。该动作不调用 pathfinder，避免把溺水错误映射为水平撤离。
 
 ---
 
@@ -161,8 +164,9 @@ capabilities.mcVersion();           // 运行时实际版本
 
 ### 10.6.2 端到端冒烟（对下：真的能玩）
 - CI 或开发者提供 `TEST_MC_HOST/PORT` 指向一台预配置的真实 1.21.1 测试服务器，Adapter 只负责连接并跑关键路径冒烟：
-  - 连接/重连/断开；移动到点；挖一个方块；合成一件物品；攻击一个实体；聊天收发；开箱存取。
+  - 连接/重连/断开；移动到点；安全水域上浮并恢复氧气；挖一个方块；合成一件物品；攻击一个实体；聊天收发；开箱存取。
 - 断言这些**真实交互**成功。这能抓到「契约没变但上游行为漂移」的隐蔽回归。
+- `surface` 的 Fake/单元/契约路径已覆盖；真实服务器必须等待安全自然场景复验，不得为验收故意制造溺水，也不得在完成前标记为真服通过。
 - 录制真实状态流用于 04 的回放测试（离线回归，省去每次起服务器）。
 
 ### 10.6.3 假实现（对业务：可离线测）

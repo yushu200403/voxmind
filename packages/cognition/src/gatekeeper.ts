@@ -76,7 +76,7 @@ export function createGatekeeper(deps: {
       case "perception.danger.lava":
         return reflex("survive.fleeDanger", "身处岩浆，反射逃离");
       case "perception.danger.drowning":
-        return reflex("survive.fleeDanger", "溺水，反射脱困");
+        return reflex("survive.surface", "溺水，立即上浮恢复空气");
       default:
         return null;
     }
@@ -107,12 +107,17 @@ export function createGatekeeper(deps: {
     if (t === "perception.hunger.low") return buffer("normal", 0.6, "饥饿值偏低");
     if (t === "perception.summary") return buffer("low", 0.4, "感知聚合摘要");
     if (t === "perception.mob.leftArea") return buffer("low", 0.3, "敌对生物离开");
+    if (t === "skill.aborted") {
+      const abortReason = (e.payload as { abortReason?: unknown } | null)?.abortReason;
+      return abortReason === "timeout"
+        ? wakeNow("normal", 0.7, "技能超时中止，需在短时间窗内恢复规划")
+        : buffer("normal", 0.6, "技能已被调度或生命周期取消，合并到后续决策");
+    }
     if (
       t.startsWith("perception.connection.") ||
       t === "system.timer.tick" ||
       t === "skill.progress" ||
       t === "skill.started" ||
-      t === "skill.aborted" ||
       t.startsWith("agent.") ||
       t.startsWith("health.")
     ) {

@@ -257,6 +257,7 @@ export interface EngineStub extends ISkillEngine {
   /** invoke 的固定返回（默认 success）。 */
   nextResult: SkillResult<unknown>;
   runningName: string | null;
+  runningPriority: "main" | "reflex";
 }
 
 export function createEngineStub(): EngineStub {
@@ -265,6 +266,7 @@ export function createEngineStub(): EngineStub {
     aborts: [],
     nextResult: { status: "success", value: null },
     runningName: null,
+    runningPriority: "main",
     async invoke(name, args, opts) {
       stub.invocations.push({ name, args, opts });
       return stub.nextResult;
@@ -272,7 +274,7 @@ export function createEngineStub(): EngineStub {
     current: () =>
       stub.runningName === null
         ? null
-        : { name: stub.runningName, invocationId: "inv-1", startedAt: 0, priority: "main" },
+        : { name: stub.runningName, invocationId: "inv-1", startedAt: 0, priority: stub.runningPriority },
     async abortCurrent(reason) {
       stub.aborts.push(reason);
       stub.runningName = null;

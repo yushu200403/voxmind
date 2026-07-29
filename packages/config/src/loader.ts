@@ -30,6 +30,7 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" | 
   HOSTILE_DISTANCE_HYSTERESIS: { path: ["gatekeeper", "hostileDistanceHysteresis"], kind: "number" },
   HOSTILE_DANGER_COUNT: { path: ["gatekeeper", "hostileDangerCount"], kind: "number" },
   HOSTILE_URGENT_COUNT: { path: ["gatekeeper", "hostileUrgentCount"], kind: "number" },
+  DROWNING_AIR_THRESHOLD: { path: ["gatekeeper", "drowningAirThreshold"], kind: "number" },
   TRIGGER_TICK_MS: { path: ["gatekeeper", "schedulerTickMs"], kind: "number" },
   TRIGGER_P1_DEBOUNCE_MS: { path: ["gatekeeper", "p1DebounceMs"], kind: "number" },
   TRIGGER_P1_MAX_WAIT_MS: { path: ["gatekeeper", "p1MaxWaitMs"], kind: "number" },

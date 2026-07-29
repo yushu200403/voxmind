@@ -6,7 +6,7 @@
  * 说明：
  * - arrived / path.blocked 事件类型保留但本层不产生（导航意图归技能层）；
  * - reflex 优先级事件（criticalDrop/lava/drowning）不受背压抑制（安全兜底）；
- * - danger.drowning 任务未标注 edge，这里按 edge 实现（air 回到 ≥60 后重新武装），避免持续态刷屏；
+ * - danger.drowning 任务未标注 edge，这里按 edge 实现（air 回到配置阈值后重新武装），避免持续态刷屏；
  * - 成就广播解析（chat/serverMessage 文本，中英双语；注入 selfUsername 时启用）：
  *   识别**本玩家**的成就/进度/挑战广播 → perception.advancement.made {title}，同 title 进程内去重。
  */
@@ -27,7 +27,6 @@ import type { PerceptionTuning } from "./contracts";
 const SOURCE = "perception";
 const PICKUP_WINDOW_MS = 500;
 const RATE_WINDOW_MS = 1_000;
-const DROWNING_AIR_THRESHOLD = 60;
 
 /** 英文成就广播（vanilla 三型；可选 [前缀]）。 */
 const ADVANCEMENT_EN =
@@ -46,6 +45,7 @@ export interface ResolvedTuning {
   healthDropThreshold: number;
   criticalHealth: number;
   lowFood: number;
+  drowningAirThreshold: number;
   maxEventsPerSec: number;
 }
 
@@ -60,6 +60,7 @@ export function resolveTuning(t?: PerceptionTuning): ResolvedTuning {
     healthDropThreshold: t?.healthDropThreshold ?? 2,
     criticalHealth: t?.criticalHealth ?? 6,
     lowFood: t?.lowFood ?? 6,
+    drowningAirThreshold: t?.drowningAirThreshold ?? 180,
     maxEventsPerSec: t?.maxEventsPerSec ?? 10,
   };
 
@@ -84,6 +85,9 @@ export function resolveTuning(t?: PerceptionTuning): ResolvedTuning {
     if (resolved[name] < 0) {
       throw new Error(`感知配置 ${name} 不能小于 0`);
     }
+  }
+  if (resolved.drowningAirThreshold <= 0 || resolved.drowningAirThreshold >= 300) {
+    throw new Error("感知配置 drowningAirThreshold 必须大于 0 且小于 300");
   }
   if (resolved.hostileUrgentRadius >= resolved.hostileDangerRadius) {
     throw new Error("感知配置 hostileUrgentRadius 必须小于 hostileDangerRadius");
@@ -260,7 +264,7 @@ export function createAggregator(deps: {
           }
         } else hungerArmed = true;
         // 沿触发：溺水
-        if (s.air < DROWNING_AIR_THRESHOLD) {
+        if (s.inWater && s.air < tun.drowningAirThreshold) {
           if (drowningArmed) {
             drowningArmed = false;
             publish("perception.danger.drowning", { air: s.air }, "溺水风险");

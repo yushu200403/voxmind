@@ -66,6 +66,7 @@
     "recentHistoryLimit": 32
   },
   "gatekeeper": {
+    "drowningAirThreshold": 180,
     "hostileObserveRadius": 32,
     "hostileDangerRadius": 20,
     "hostileUrgentRadius": 12,

@@ -138,6 +138,8 @@ export const AppConfigSchema = z.object({
       hostileDistanceHysteresis: z.number().min(0).max(16).default(3),
       hostileDangerCount: z.number().int().positive().default(3),
       hostileUrgentCount: z.number().int().positive().default(6),
+      /** 氧气低于该 air ticks 时直接触发本地上浮反射。 */
+      drowningAirThreshold: z.number().int().min(1).max(299).default(180),
       /** Runtime 本地调度时钟；不触发模型调用。 */
       schedulerTickMs: z.number().int().min(25).max(1000).default(100),
       p1DebounceMs: z.number().int().min(0).default(100),

@@ -753,6 +753,26 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         await b.pathfinder.goto(g);
       }),
 
+    surface: (o) =>
+      runAct("surface", o, 15_000, async (b, signal) => {
+        const startedOxygen = b.oxygenLevel;
+        if (startedOxygen >= MINEFLAYER_MAX_OXYGEN_LEVEL) return;
+        let previousOxygen = startedOxygen;
+        await safeStopAll();
+        b.setControlState("jump", true);
+        try {
+          for (;;) {
+            if (signal.aborted) throw new CancelledError("surface aborted");
+            await raceAbort(b.waitForTicks(2), signal);
+            const currentOxygen = b.oxygenLevel;
+            if (currentOxygen > previousOxygen) return;
+            previousOxygen = currentOxygen;
+          }
+        } finally {
+          b.setControlState("jump", false);
+        }
+      }),
+
     dig: (pos, o) =>
       runAct("dig", o, 30_000, async (b) => {
         const block = requireBlockAt(b, pos, "block");
@@ -797,7 +817,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         await b.equip(item, DEST_MAP[dest]);
       }),
 
-    craft: (itemName, count, o) =>
+    craft: (itemName, crafts, o) =>
       runAct("craft", o, 30_000, async (b) => {
         const itemInfo = b.registry.itemsByName[itemName];
         if (itemInfo === undefined) throw new ActError(precondition(`item:${itemName}`));
@@ -807,7 +827,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         }
         const recipe = b.recipesFor(itemInfo.id, null, 1, table)[0];
         if (recipe === undefined) throw new ActError(precondition(`recipe:${itemName}`));
-        await b.craft(recipe, count, table ?? undefined);
+        await b.craft(recipe, crafts, table ?? undefined);
       }),
 
     smelt: (inputItem, count, furnacePos, fuelItem, o) =>

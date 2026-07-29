@@ -390,6 +390,7 @@ describe("决策应用：接地闸与动作分发", () => {
         {
           kind: "structured",
           value: decision({
+            goalOps: [{ op: "push", node: { id: "invalid-goal", kind: "goal", desc: "无效制作计划" } }],
             nextAction: { kind: "skill", skill: { name: "craft.item", args: {} } },
           }),
         },
@@ -401,8 +402,10 @@ describe("决策应用：接地闸与动作分发", () => {
     await flush(10);
 
     expect(rig.engine.invocations).toEqual([]);
+    expect(await rig.cognition.goalStack.tree()).toEqual([]);
     expect(rig.traces).toHaveLength(2);
     expect(rig.traces[0]?.summary.outcome).toBe("skill-validation-failed");
+    expect(rig.traces[0]?.summary.goalChanged).toBe(false);
     expect(userTextOf(rig.fpMain, 1)).toContain("craft.item 参数不合法");
   });
 
@@ -424,8 +427,10 @@ describe("决策应用：接地闸与动作分发", () => {
     await flush(10);
 
     expect(rig.engine.invocations.length).toBe(0); // 从未提交引擎
+    expect(await rig.cognition.goalStack.tree()).toEqual([]);
     expect(rig.traces.length).toBe(2); // 否决后立即安排了下一轮
     expect(rig.traces[0]?.summary.outcome).toBe("grounding-vetoed");
+    expect(rig.traces[0]?.summary.goalChanged).toBe(false);
     const ctx2 = userTextOf(rig.fpMain, 1);
     expect(ctx2).toContain("接地否决");
     expect(ctx2).toContain("generator");
@@ -449,6 +454,27 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.engine.invocations[0]?.name).toBe("craft.item");
   });
 
+  it("玩家指令选择 wait 时也会中断旧技能", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "wait", wait: { reason: "按玩家要求停止动作", timeoutSec: 1 } },
+          }),
+        },
+      ],
+    });
+    rig.engine.runningName = "gather.wood";
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "停在原地观察", origin: "ui" });
+    await flush();
+
+    expect(rig.engine.aborts).toEqual(["cancelled"]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("waiting");
+  });
+
   it("同一技能已在途时不取消并重复提交", async () => {
     const rig = createRig({
       main: [
@@ -465,6 +491,30 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.engine.aborts).toEqual([]);
     expect(rig.engine.invocations).toEqual([]);
     expect(rig.traces[0]?.summary.outcome).toBe("skill-already-running");
+  });
+
+  it("普通恢复决策选择新动作时延后执行，不取消在途技能", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: {
+              kind: "skill",
+              skill: { name: "craft.item", args: { item: "crafting_table" } },
+            },
+          }),
+        },
+      ],
+    });
+    rig.engine.runningName = "gather.wood";
+    rig.cognition.start();
+    rig.cognition.wake({ kind: "recovery", note: "普通恢复检查" });
+    await flush();
+
+    expect(rig.engine.aborts).toEqual([]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("action-deferred-current-skill");
   });
 
   it("server_command：回调 + 审计 + 回执入 digest", async () => {
@@ -542,6 +592,149 @@ describe("决策应用：接地闸与动作分发", () => {
     });
     expect(await rig.cognition.goalStack.tree()).toEqual([]);
     expect(rig.fpMain.calls.length).toBe(2);
+  });
+
+  it("代码级安全策略拒绝主动求死计划，目标和动作均不应用", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            reasoningDigest: "等待怪物击杀后重生脱困",
+            goalOps: [
+              {
+                op: "push",
+                node: { id: "die-to-reset", kind: "goal", desc: "等待敌对生物击杀并重生解卡" },
+              },
+            ],
+            nextAction: { kind: "wait", wait: { reason: "等待僵尸击杀", timeoutSec: 30 } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "安全继续普通生存", origin: "ui" });
+    await flush(10);
+
+    expect(await rig.cognition.goalStack.tree()).toEqual([]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.traces[0]?.summary).toMatchObject({
+      outcome: "decision-policy-vetoed",
+      goalChanged: false,
+    });
+    expect(userTextOf(rig.fpMain, 1)).toContain("拒绝主动求死");
+  });
+
+  it("代码级安全策略拒绝以物理技能重置碰撞，正常采集计划不误伤", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            reasoningDigest: "挖脚下方块刷新碰撞",
+            goalOps: [],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "survival", kind: "goal", desc: "正常采集木材" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续普通生存", origin: "ui" });
+    await flush(10);
+
+    expect(rig.traces[0]?.summary.outcome).toBe("decision-policy-vetoed");
+    expect(rig.traces[1]?.summary.outcome).toBe("skill-submitted");
+    expect(rig.engine.invocations.map((invocation) => invocation.name)).toEqual(["mine.block"]);
+    expect((await rig.cognition.goalStack.tree()).map((node) => node.id)).toEqual(["survival"]);
+  });
+
+  it("同类安全否决只立即重试一次，不同否决类型可重新反馈一次", async () => {
+    const selfHarm = decision({
+      reasoningDigest: "等待僵尸击杀后重生",
+      nextAction: { kind: "wait", wait: { reason: "等待僵尸击杀", timeoutSec: 30 } },
+    });
+    const physicalReset = decision({
+      reasoningDigest: "挖方块重置碰撞",
+      nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+    });
+    const rig = createRig({
+      main: [
+        { kind: "structured", value: selfHarm },
+        { kind: "structured", value: selfHarm },
+        { kind: "structured", value: physicalReset },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "安全继续普通生存", origin: "ui" });
+    await flush(10);
+    expect(rig.traces).toHaveLength(2);
+
+    rig.bus.publish("test", "control.command", { text: "重新检查当前计划", origin: "ui" });
+    await flush(10);
+
+    expect(rig.traces).toHaveLength(4);
+    expect(rig.traces.slice(0, 3).map((trace) => trace.summary.outcome)).toEqual([
+      "decision-policy-vetoed",
+      "decision-policy-vetoed",
+      "decision-policy-vetoed",
+    ]);
+    expect(rig.engine.invocations).toEqual([]);
+  });
+
+  it("目标结构校验失败时整份决策不执行，并把原因反馈给下一轮", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "bad-root", kind: "task", desc: "没有目标父级的任务" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "开始生存", origin: "ui" });
+    await flush(10);
+
+    expect(await rig.cognition.goalStack.tree()).toEqual([]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("goal-validation-failed");
+    expect(rig.traces[0]?.summary.goalChanged).toBe(false);
+    expect(userTextOf(rig.fpMain, 1)).toContain("活动根节点 bad-root 必须是 goal");
+  });
+
+  it("玩家提交无效新技能时不取消正在执行的主技能", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "skill", skill: { name: "craft.item", args: {} } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.engine.runningName = "gather.wood";
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "制作物品", origin: "ui" });
+    await flush(10);
+
+    expect(rig.engine.aborts).toEqual([]);
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("skill-validation-failed");
   });
 
   it("wait untilEvent：事件到达即唤醒（一次性订阅）", async () => {
@@ -732,6 +925,25 @@ describe("反射层集成（REFLEX）", () => {
     // 反射完成续跑了新一轮决策
     expect(rig.traces.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("反射在途时新的 Tier0 保命事件只归并，不互相抢占或额外唤醒", async () => {
+    const rig = createRig();
+    rig.engine.runningName = "survive.surface";
+    rig.engine.runningPriority = "reflex";
+    rig.cognition.start();
+
+    rig.bus.publish("test", "perception.health.criticalDrop", { health: 2 });
+    await flush();
+
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.engine.aborts).toEqual([]);
+    expect(rig.traces).toHaveLength(0);
+
+    rig.engine.runningName = null;
+    rig.cognition.wake({ kind: "recovery", note: "反射终态后统一复核" });
+    await flush();
+    expect(userTextOf(rig.fpMain, 0)).toContain("新的 survive.eat 保命证据已归并");
+  });
 });
 
 describe("显式唤醒", () => {
@@ -780,5 +992,25 @@ describe("持续 Agent 会话与执行历史", () => {
     expect(second).toContain("技能 mine.block 失败");
     expect(second).toContain("没有合适的工具");
     expect(rig.fpMain.calls[1]?.req.messages.some((m) => m.role === "assistant")).toBe(true);
+  });
+
+  it("取消类技能结果明确归为调度中断，不作为物理死锁证据", async () => {
+    const rig = createRig({
+      main: [{ kind: "structured", value: decision() }, { kind: "structured", value: decision() }],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "开始普通生存", origin: "ui" });
+    await flush();
+    rig.bus.publish("test", "skill.aborted", {
+      skill: "nav.goto",
+      invocationId: "inv-cancelled",
+      abortReason: "cancelled",
+    });
+    rig.cognition.wake({ kind: "recovery", note: "检查取消原因" });
+    await flush();
+
+    const second = userTextOf(rig.fpMain, 1);
+    expect(second).toContain("调度、抢占或生命周期取消");
+    expect(second).toContain("不能作为碰撞、寻路或物理死锁证据");
   });
 });

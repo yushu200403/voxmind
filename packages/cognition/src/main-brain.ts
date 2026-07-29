@@ -20,6 +20,7 @@ import type { ISnapshotProjector } from "@voxmind/perception";
 import type { ISkillEngine, ISkillRegistry } from "@voxmind/skills";
 import {
   DecisionOutputSchema,
+  GoalStackValidationError,
   type DecisionOutput,
   type DecisionTrace,
   type IDigestBuffer,
@@ -28,6 +29,7 @@ import {
   type TraceSink,
   type WakeTrigger,
 } from "./contracts";
+import { reviewDecisionPolicy } from "./decision-policy";
 import { runResearchDelegation } from "./delegation";
 import { TraceCollector } from "./traces";
 import { errMsg, parseJsonWithSchema, preview, safeJsonStringify, splitKeywords } from "./util";
@@ -38,6 +40,17 @@ const MEMORY_RECALL_K = 5;
 const MEMORY_KEYWORDS_MAX = 5;
 const FAIL_STREAK_STUCK = 3;
 const GROUNDED_PREFIXES = ["craft.", "mine.", "place.", "build."] as const;
+
+type ActionPreflight =
+  | { status: "ready"; normalizedSkillArgs?: Record<string, unknown> }
+  | { status: "read-tool"; name: string; args: Record<string, unknown> }
+  | {
+      status: "rejected";
+      outcome: "skill-validation-failed" | "grounding-vetoed";
+      eventType: "skill.validation.failed" | "grounding.vetoed";
+      summary: string;
+      skillName: string;
+    };
 
 export interface MainBrainDeps {
   bus: IEventBus;
@@ -136,10 +149,17 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let periodicAnchorMs = deps.clock.now();
   let lastSpokeMs = Number.NEGATIVE_INFINITY;
   let failStreak = 0;
+  let policyVetoStreak = 0;
+  let lastPolicyVetoCode: NonNullable<ReturnType<typeof reviewDecisionPolicy>>["code"] | null = null;
   let preempted = false;
   let invalidationEpoch = 0;
   let latestInvalidationReason = "";
   let currentRun: Promise<void> | null = null;
+
+  const resetPolicyVetoStreak = (): void => {
+    policyVetoStreak = 0;
+    lastPolicyVetoCode = null;
+  };
 
   // ── clock 驱动定时器（到期表 + checkTimers；不依赖真实 setTimeout）──
   let timerSeq = 0;
@@ -430,6 +450,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       wasInvalidated = invalidationEpoch !== decisionEpoch;
       try {
         if (wasPreempted || wasInvalidated) {
+          resetPolicyVetoStreak();
           // 3.10：被中断的在途决策不产生任何目标栈变更，goalOps 整体作废
           outcomeNote = wasPreempted ? "preempted" : "stale";
           digest.add({
@@ -445,6 +466,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           const serverCommandDisabled =
             decision.nextAction.kind === "server_command" && !cfg.cognition.allowServerCommands;
           if (serverCommandDisabled && decision.nextAction.kind === "server_command") {
+            resetPolicyVetoStreak();
             wasActionRejected = true;
             outcomeNote = "server-command-disabled";
             const text = decision.nextAction.serverCommand.text;
@@ -459,11 +481,80 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             });
             wake({ kind: "recovery", note: "server-command-disabled" });
           } else {
-            if (decision.goalOps.length > 0) await deps.goalStack.apply(decision.goalOps, deps.clock.now());
-            const path2 = await deps.goalStack.activePath();
-            deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
-            outcomeNote = await dispatchAction(decision, correlationId);
-            await handleSay(decision, correlationId, cfg);
+            const policyVeto = reviewDecisionPolicy(decision);
+            if (policyVeto !== null) {
+              wasActionRejected = true;
+              outcomeNote = "decision-policy-vetoed";
+              if (lastPolicyVetoCode === policyVeto.code) policyVetoStreak += 1;
+              else {
+                lastPolicyVetoCode = policyVeto.code;
+                policyVetoStreak = 1;
+              }
+              const summary = `决策安全否决：${policyVeto.summary}`;
+              digest.add({
+                eventType: `decision.policy.${policyVeto.code}`,
+                summary,
+                importance: 1,
+                ts: deps.clock.now(),
+                count: 1,
+              });
+              deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+              logger.warn("decision.policy-vetoed", {
+                code: policyVeto.code,
+                policyVetoStreak,
+              });
+              if (policyVetoStreak === 1) {
+                wake({ kind: "recovery", note: `decision-policy-vetoed:${policyVeto.code}` });
+              }
+            } else {
+              resetPolicyVetoStreak();
+              const preflight = preflightAction(decision);
+              if (preflight.status === "rejected") {
+                wasActionRejected = true;
+                outcomeNote = preflight.outcome;
+                digest.add({
+                  eventType: preflight.eventType,
+                  summary: preflight.summary,
+                  importance: 0.9,
+                  ts: deps.clock.now(),
+                  count: 1,
+                });
+                logger.warn(preflight.eventType, {
+                  skill: preflight.skillName,
+                  summary: preflight.summary,
+                });
+                wake({ kind: "recovery", note: preflight.outcome });
+              } else {
+                if (preflight.status === "read-tool") {
+                  wasActionRejected = true;
+                } else if (decision.goalOps.length > 0) {
+                  try {
+                    await deps.goalStack.apply(decision.goalOps, deps.clock.now());
+                  } catch (e) {
+                    if (!(e instanceof GoalStackValidationError)) throw e;
+                    wasActionRejected = true;
+                    outcomeNote = "goal-validation-failed";
+                    const summary = `目标变更未应用：${e.message}`;
+                    digest.add({
+                      eventType: "goal.validation.failed",
+                      summary,
+                      importance: 0.9,
+                      ts: deps.clock.now(),
+                      count: 1,
+                    });
+                    deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+                    logger.warn("goal.validation-failed", { summary });
+                    wake({ kind: "recovery", note: "goal-validation-failed" });
+                  }
+                }
+                if (outcomeNote === undefined) {
+                  const path2 = await deps.goalStack.activePath();
+                  deps.onTaskChanged(path2[path2.length - 1]?.desc ?? "");
+                  outcomeNote = await dispatchAction(decision, correlationId, trigger, preflight);
+                  await handleSay(decision, correlationId, cfg);
+                }
+              }
+            }
           }
           deps.workingMemory.appendExecution(
             `主Agent动作 ${decision.nextAction.kind} 执行阶段：${outcomeNote}`,
@@ -532,98 +623,143 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   };
 
   // ── nextAction 分发（编排器确定性代码）──
-  const dispatchAction = async (decision: DecisionOutput, correlationId: string): Promise<string> => {
+  const preflightAction = (decision: DecisionOutput): ActionPreflight => {
     const action = decision.nextAction;
+    if (action.kind !== "skill") return { status: "ready" };
+    const { name, args } = action.skill;
+    const registered = deps.skillRegistry.get(name);
+    if (registered === null) {
+      const readTool = deps.toolRegistry.forAgent("main-brain").find((tool) => tool.name === name);
+      if (readTool !== undefined) return { status: "read-tool", name, args };
+      return {
+        status: "rejected",
+        outcome: "skill-validation-failed",
+        eventType: "skill.validation.failed",
+        skillName: name,
+        summary: `技能提交失败：${name} 未注册。请先通过 skills.describe 查询可执行技能；只读工具只能在工具调用阶段使用，不能作为 nextAction.skill。`,
+      };
+    }
+    const parsedArgs = registered.argsSchema.safeParse(args);
+    if (!parsedArgs.success) {
+      const detail = parsedArgs.error.issues
+        .map((issue) => {
+          const path = issue.path.map((part) => String(part)).join(".") || "(root)";
+          return `${path}: ${issue.message}`;
+        })
+        .join("; ");
+      return {
+        status: "rejected",
+        outcome: "skill-validation-failed",
+        eventType: "skill.validation.failed",
+        skillName: name,
+        summary: `技能提交失败：${name} 参数不合法（${detail}）`,
+      };
+    }
+    const normalizedSkillArgs = parsedArgs.data as Record<string, unknown>;
+    if (GROUNDED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+      const target = firstStringValue(normalizedSkillArgs);
+      if (target !== undefined) {
+        const verdict = deps.knowledge.guard.check(target);
+        if (!verdict.allowed) {
+          const suggestions =
+            verdict.suggestions !== undefined && verdict.suggestions.length > 0
+              ? `；建议改走：${verdict.suggestions.join("、")}`
+              : "";
+          return {
+            status: "rejected",
+            outcome: "grounding-vetoed",
+            eventType: "grounding.vetoed",
+            skillName: name,
+            summary: `接地否决 ${name}（${target}）：${verdict.reason ?? "目标不存在或不可达"}${suggestions}`,
+          };
+        }
+      }
+    }
+    return { status: "ready", normalizedSkillArgs };
+  };
+
+  const dispatchAction = async (
+    decision: DecisionOutput,
+    correlationId: string,
+    trigger: WakeTrigger,
+    preflight: Exclude<ActionPreflight, { status: "rejected" }>,
+  ): Promise<string> => {
+    const action = decision.nextAction;
+    if (preflight.status === "read-tool") {
+      try {
+        const observation = await deps.toolRegistry.invoke(
+          "main-brain",
+          preflight.name,
+          preflight.args,
+          { correlationId },
+        );
+        const summary = `只读工具纠偏执行 ${preflight.name}：${preview(observation, 300)}`;
+        deps.workingMemory.appendExecution(summary, deps.clock.now());
+        digest.add({
+          eventType: "tool.replayed",
+          summary,
+          importance: 0.8,
+          ts: deps.clock.now(),
+          count: 1,
+        });
+        wake({ kind: "recovery", note: "read-tool-replayed" });
+        return "read-tool-replayed";
+      } catch (e) {
+        const summary = `只读工具纠偏失败 ${preflight.name}：${preview(errMsg(e), 180)}`;
+        deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+        digest.add({
+          eventType: "tool.replay.failed",
+          summary,
+          importance: 0.9,
+          ts: deps.clock.now(),
+          count: 1,
+        });
+        wake({ kind: "recovery", note: "read-tool-replay-failed" });
+        return "read-tool-replay-failed";
+      }
+    }
+    const running = deps.skillEngine.current();
+    if (running !== null) {
+      const requestsSameSkill =
+        action.kind === "skill" && action.skill.name === running.name;
+      if (requestsSameSkill) {
+        logger.debug("skill.duplicate-submit-skipped", {
+          skill: running.name,
+          invocationId: running.invocationId,
+        });
+        return "skill-already-running";
+      }
+      if (trigger.kind === "player-command") {
+        await deps.skillEngine.abortCurrent("cancelled");
+        logger.info("skill.owner-command-preempted", {
+          runningSkill: running.name,
+          invocationId: running.invocationId,
+          nextAction: action.kind,
+        });
+      } else {
+        const requested = action.kind === "skill" ? action.skill.name : action.kind;
+        digest.add({
+          eventType: "skill.action-deferred",
+          signature: `skill.action-deferred:${running.invocationId}`,
+          summary: `在途技能 ${running.name} 尚未结束；${requested} 延后到技能终态后重新决策`,
+          importance: 0.65,
+          ts: deps.clock.now(),
+          count: 1,
+        });
+        logger.debug("skill.action-deferred", {
+          runningSkill: running.name,
+          invocationId: running.invocationId,
+          requested,
+          trigger: trigger.kind,
+        });
+        return "action-deferred-current-skill";
+      }
+    }
     switch (action.kind) {
       case "skill": {
-        const { name, args } = action.skill;
-        const rejectInvalidSkill = (summary: string): string => {
-          digest.add({
-            eventType: "skill.validation.failed",
-            summary,
-            importance: 0.9,
-            ts: deps.clock.now(),
-            count: 1,
-          });
-          logger.warn("skill.validation-failed", { skill: name, summary });
-          wake({ kind: "recovery", note: "skill-validation-failed" });
-          return "skill-validation-failed";
-        };
-        const registered = deps.skillRegistry.get(name);
-        if (registered === null) {
-          const readTool = deps.toolRegistry.forAgent("main-brain").find((tool) => tool.name === name);
-          if (readTool !== undefined) {
-            try {
-              const observation = await deps.toolRegistry.invoke("main-brain", name, args, { correlationId });
-              const summary = `只读工具纠偏执行 ${name}：${preview(observation, 300)}`;
-              deps.workingMemory.appendExecution(summary, deps.clock.now());
-              digest.add({
-                eventType: "tool.replayed",
-                summary,
-                importance: 0.8,
-                ts: deps.clock.now(),
-                count: 1,
-              });
-              wake({ kind: "recovery", note: "read-tool-replayed" });
-              return "read-tool-replayed";
-            } catch (e) {
-              const summary = `只读工具纠偏失败 ${name}：${preview(errMsg(e), 180)}`;
-              deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
-              digest.add({
-                eventType: "tool.replay.failed",
-                summary,
-                importance: 0.9,
-                ts: deps.clock.now(),
-                count: 1,
-              });
-              wake({ kind: "recovery", note: "read-tool-replay-failed" });
-              return "read-tool-replay-failed";
-            }
-          }
-          return rejectInvalidSkill(
-            `技能提交失败：${name} 未注册。请先通过 skills.describe 查询可执行技能；只读工具只能在工具调用阶段使用，不能作为 nextAction.skill。`,
-          );
-        }
-        const parsedArgs = registered.argsSchema.safeParse(args);
-        if (!parsedArgs.success) {
-          const detail = parsedArgs.error.issues
-            .map((issue) => {
-              const path = issue.path.map((part) => String(part)).join(".") || "(root)";
-              return `${path}: ${issue.message}`;
-            })
-            .join("; ");
-          return rejectInvalidSkill(`技能提交失败：${name} 参数不合法（${detail}）`);
-        }
-        const normalizedArgs = parsedArgs.data as Record<string, unknown>;
-        // 接地闸（3.14 / 07.6）：craft./mine./build. 类技能先过 guard
-        if (GROUNDED_PREFIXES.some((p) => name.startsWith(p))) {
-          const target = firstStringValue(normalizedArgs);
-          if (target !== undefined) {
-            const verdict = deps.knowledge.guard.check(target);
-            if (!verdict.allowed) {
-              const suggestions =
-                verdict.suggestions !== undefined && verdict.suggestions.length > 0
-                  ? `；建议改走：${verdict.suggestions.join("、")}`
-                  : "";
-              digest.add({
-                eventType: "grounding.vetoed",
-                summary: `接地否决 ${name}（${target}）：${verdict.reason ?? "目标不存在或不可达"}${suggestions}`,
-                importance: 0.9,
-                ts: deps.clock.now(),
-                count: 1,
-              });
-              wake({ kind: "recovery", note: "grounding-vetoed" }); // 反馈可学习：立即安排下一轮
-              return "grounding-vetoed";
-            }
-          }
-        }
-        const running = deps.skillEngine.current();
-        if (running !== null && running.name === name) {
-          // 高频事件合并后若仍选择同一在途技能，保持原执行，避免取消后立即重复入队。
-          logger.debug("skill.duplicate-submit-skipped", { skill: name, invocationId: running.invocationId });
-          return "skill-already-running";
-        }
-        if (running !== null) await deps.skillEngine.abortCurrent("cancelled");
+        const { name } = action.skill;
+        const normalizedArgs = preflight.normalizedSkillArgs;
+        if (normalizedArgs === undefined) throw new Error(`技能 ${name} 缺少预检参数`);
         // 引擎外提交制：不 await 完成——skill.completed/failed 事件驱动下一轮
         deps.skillEngine.invoke(name, normalizedArgs, { correlationId }).catch((e: unknown) => {
           logger.error("skill.invoke-error", { skill: name, error: errMsg(e) });

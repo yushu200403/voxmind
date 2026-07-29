@@ -30,6 +30,7 @@ import { createGatekeeper } from "./gatekeeper";
 import { createGoalStack } from "./goal-stack";
 import { createMainBrain } from "./main-brain";
 import { loadPrompts } from "./prompts";
+import { classifySkillInterruption } from "./skill-failure";
 import { createSituationScheduler, type SituationScheduler } from "./situation-scheduler";
 import { createToolRegistry } from "./tool-registry";
 import { registerCognitionTools, type SkillCtxBase } from "./tools";
@@ -158,13 +159,19 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
   const recordFullEvent = (verdict: GatekeeperVerdict, e: VoxEvent, activityText?: string): void => {
     // 遵守玩家聊天持久化开关：关闭时仍由本轮 digest 提供决策输入，但不写入跨重启会话。
     if (e.type === "perception.chat.message" && !deps.config().memory.persistPlayerChat) return;
+    const interruption =
+      e.type === "skill.failed" || e.type === "skill.aborted"
+        ? classifySkillInterruption(e.payload)
+        : null;
     deps.workingMemory.appendEvent(
-      `[${verdict.disposition}/${verdict.priority}] ${summarizeEvent(e)}\n事件详情：${eventPayloadText(e)}`,
+      `[${verdict.disposition}/${verdict.priority}] ${summarizeEvent(e)}\n事件详情：${eventPayloadText(e)}${
+        interruption !== null ? `\n证据分类：${interruption.evidenceNote}` : ""
+      }`,
       e.ts,
       {
         critical:
           verdict.disposition === "REFLEX" ||
-          e.type === "skill.failed" ||
+          (e.type === "skill.failed" && interruption?.schedulingCancellation !== true) ||
           e.type === "perception.player.died" ||
           e.type === "control.command",
         ...(activityText !== undefined ? { activityText } : {}),
@@ -273,6 +280,23 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
       case "REFLEX": {
         recordFullEvent(verdict, e, activityText);
         const skillName = verdict.reflexSkill ?? "survive.fleeDanger";
+        const running = deps.skillEngine.current();
+        if (running?.priority === "reflex") {
+          digest.add({
+            eventType: "reflex.evidence-merged",
+            signature: `reflex.evidence-merged:${running.invocationId}`,
+            summary: `反射 ${running.name} 在途；新的 ${skillName} 保命证据已归并，待当前反射终态后统一重评估`,
+            importance: 1,
+            ts: e.ts,
+            count: 1,
+          });
+          logger.debug("reflex.inflight-evidence-merged", {
+            runningSkill: running.name,
+            requestedSkill: skillName,
+            invocationId: running.invocationId,
+          });
+          break;
+        }
         digest.add({
           eventType: e.type,
           summary: `反射触发 ${skillName}：${verdict.reason}`,
@@ -359,12 +383,16 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
       unsubs.push(deps.bus.subscribePrefix("perception.", onEvent));
       unsubs.push(deps.bus.subscribe("skill.completed", onEvent));
       unsubs.push(deps.bus.subscribe("skill.failed", onEvent));
+      unsubs.push(deps.bus.subscribe("skill.aborted", onEvent));
       const recordSkillLifecycle = async (e: VoxEvent): Promise<void> => {
         if (e.type !== "skill.started" && e.type !== "skill.aborted") return;
+        const interruption = e.type === "skill.aborted" ? classifySkillInterruption(e.payload) : null;
         deps.workingMemory.appendExecution(
-          `${e.type === "skill.started" ? "技能开始" : "技能中断"}：${eventPayloadText(e)}`,
+          e.type === "skill.started"
+            ? `技能开始：${eventPayloadText(e)}`
+            : `技能中断：${eventPayloadText(e)}\n证据分类：${interruption?.evidenceNote ?? "原因未知"}`,
           e.ts,
-          { critical: e.type === "skill.aborted" },
+          { critical: e.type === "skill.aborted" && interruption?.schedulingCancellation !== true },
         );
       };
       unsubs.push(deps.bus.subscribe("skill.started", recordSkillLifecycle));

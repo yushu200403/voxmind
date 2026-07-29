@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-728%20通过-2EA44F" alt="728 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-756%20通过-2EA44F" alt="756 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -44,6 +44,9 @@
 `VOXMIND_HOSTILE_*` 与 `VOXMIND_TRIGGER_*` 调整，完整变量见 [`.env.example`](./.env.example)；
 单个敌对生物进入 12 格紧急线时会直接执行本地逃离反射，不等待 LLM。距离阈值修改后需重启对应玩家
 Runtime；数量阈值会在下一次威胁事件时重新参与分级，调度 tick、态势时间窗和额度支持配置热更。
+
+水中氧气低于默认 `180/300` 时会执行不经过寻路器的专用 `survive.surface` 上浮反射；
+可用 `VOXMIND_DROWNING_AIR_THRESHOLD` 在 `1–299` 范围内调整，修改后需重启对应玩家 Runtime。
 
 Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` 等命令破坏普通生存逻辑；只有明确接受风险时才设置
 `VOXMIND_ALLOW_SERVER_COMMANDS=true`。连续上下文超过 50 条后会压缩旧段，默认完整保留最近 32 条，可用
@@ -97,7 +100,11 @@ $node = "D:\MainProgram\NodeJS\node.exe"
 | 多个独立 AI 的控制面与实时 Web 管理 | 下界、末地与末影龙通关能力 |
 | 检查点、重启恢复、结构化日志、成本记录 | Docker、远程部署、备份恢复和正式发行包 |
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、728 项自动化测试、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+普通态势、周期检查和恢复建议不会取消正在执行的主技能；新动作会等当前技能进入终态后再提交。
+只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
+任一项非法时，目标变更与动作均不落地。
+
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、756 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 

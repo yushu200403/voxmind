@@ -22,11 +22,11 @@ describe("Gatekeeper Tier0 反射（纯代码）", () => {
     expect(v.tier).toBe(0);
   });
 
-  it("溺水 → REFLEX survive.fleeDanger", async () => {
+  it("溺水 → REFLEX survive.surface", async () => {
     const rig = createRig();
     const v = await rig.cognition.gatekeeper.judge(evt("perception.danger.drowning", { air: 0 }));
     expect(v.disposition).toBe("REFLEX");
-    expect(v.reflexSkill).toBe("survive.fleeDanger");
+    expect(v.reflexSkill).toBe("survive.surface");
   });
 
 });
@@ -100,6 +100,7 @@ describe("Gatekeeper Tier1 确定性规则", () => {
       ["perception.hunger.low", { food: 5 }],
       ["perception.summary", { text: "远处敌对怪出现", count: 12 }],
       ["perception.mob.leftArea", { entityId: 1, kind: "zombie" }],
+      ["skill.aborted", { skill: "mine.block", invocationId: "i1", abortReason: "cancelled" }],
       // 成就走 Tier1 确定性规则（不惊动小模型，实测成本校准后的补充）
       ["perception.advancement.made", { title: "Stone Age" }],
     ];
@@ -112,6 +113,20 @@ describe("Gatekeeper Tier1 确定性规则", () => {
     }
   });
 
+  it("技能超时中止进入短恢复窗，普通取消只缓冲", async () => {
+    const rig = createRig();
+    const timedOut = await rig.cognition.gatekeeper.judge(
+      evt("skill.aborted", { skill: "nav.goto", invocationId: "i1", abortReason: "timeout" }),
+    );
+    expect(timedOut.disposition).toBe("WAKE_NOW");
+    expect(timedOut.priority).toBe("normal");
+
+    const cancelled = await rig.cognition.gatekeeper.judge(
+      evt("skill.aborted", { skill: "nav.goto", invocationId: "i2", abortReason: "cancelled" }),
+    );
+    expect(cancelled.disposition).toBe("BUFFER");
+  });
+
   it("专门通路事件 → IGNORE（连接/心跳/技能过程/agent/health）", async () => {
     const rig = createRig();
     const types: Array<[string, unknown]> = [
@@ -120,7 +135,6 @@ describe("Gatekeeper Tier1 确定性规则", () => {
       ["system.timer.tick", { tickMs: 1000 }],
       ["skill.progress", { skill: "mine.block", invocationId: "i1" }],
       ["skill.started", { skill: "mine.block", args: {}, invocationId: "i1" }],
-      ["skill.aborted", { skill: "mine.block", invocationId: "i1", abortReason: "cancelled" }],
       ["agent.decision.made", { traceId: "t", nextActionKind: "wait" }],
       ["health.stuck", { signal: "s", detail: "d", class: "generic" }],
     ];

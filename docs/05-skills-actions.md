@@ -74,9 +74,9 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 ```
 
 **引擎职责 `[必须]`：**
-1. **单主技能**：同一时刻只运行一个「主技能」；新调用需先优雅中断当前（03 并发规则）。反射技能可**抢占**。
+1. **单主技能**：同一时刻只运行一个「主技能」；普通自主决策的新动作等待当前技能进入终态，不主动替换；玩家显式指令可优雅中断，反射技能可**抢占**（03 并发规则）。
 2. **生命周期事件**：`started/progress/completed/failed/aborted` 广播到 Event Bus（供决策续跑、Web UI 展示、记忆记录）。
-3. **超时与预算**：每技能带超时；超时→中断→上报 `failed(timeout)`，绝不无限挂起（无人值守关键）。
+3. **超时与预算**：每技能带超时；超时→中断→上报 `aborted(timeout)`，绝不无限挂起（无人值守关键）。
 4. **重试策略**：对 `recoverable` 失败按策略重试（退避 + 上限）；不可恢复直接上报。
 5. **调用去重**：`idempotencyKey` 只防止同一提交在引擎队列中重复入队，不能把世界动作变成严格幂等；进程重启后仍须按实际世界状态重算。
 6. **卡死检测联动**：技能长时间无 `progress` → 触发卡死信号（09），引擎中断并上报。
@@ -109,10 +109,12 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 
 > 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
 > [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
-> `survive.fleeDanger`，已有 `combat.retreat`，尚无常驻 `combat.defend` / `combat.attack` 决策循环。
+> `survive.fleeDanger`，溺水使用 `survive.surface`，已有 `combat.retreat`，尚无常驻
+> `combat.defend` / `combat.attack` 决策循环。
 
 ### 生存与自保（reflex/reactive）
 - `survive.eat` `[核心]`：饥饿/回血进食（含反射版，不经 LLM）。
+- `survive.surface` `[核心][reflex]`：溺水时持续按住跳跃上浮，观测到氧气开始恢复即成功；不经过 pathfinder，结束、中断和超时路径都必须释放控制键。
 - `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻。
 - `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
@@ -126,7 +128,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `collect.drops` `[核心]`：拾取掉落物（含死亡找回，见下）。
 
 ### 合成与冶炼
-- `craft.item(item, count)` `[核心]`：**用 KB 真实配方**合成；缺料自动回溯需求（见 5.8 接地）。
+- `craft.item(item, count)` `[核心]`：**用 KB 真实配方**合成；`count` 是目标产物数量，技能按 `ceil(count / 单次产量)` 换算配方执行次数，实际产物允许超过目标；缺料自动回溯需求（见 5.8 接地）。
 - `smelt.item` `[核心]`：熔炼（管理燃料/熔炉）。
 - `craft.toolchain(target)` `[高阶]`：从现有资源推导「补齐工具链到目标装备」的步骤序列（确定性规划）。
 
@@ -181,6 +183,8 @@ type FailureReason =
 ```
 - 每类携带 `recoverable` 与 `observations`（自然语言线索，供 LLM 决策参考）。
 - 决策层据此选择：重试 / 换路 / 补料（回溯需求）/ 放弃并改目标 / 交恢复 Agent。
+- `aborted`、`cancelled`、`preempted`、`PathStopped`、`stopAll` 或 `AbortSignal` 表示调度/生命周期取消；它们会作为历史事实进入 digest 与持续记忆，但不能单独作为方块碰撞、物理死锁或客户端损坏的证据。
+- 取消态势按原因节流：`timeout` 进入 P2 短恢复窗；玩家取消与反射抢占通常已有对应指令/反射续跑，只缓冲证据，不额外高频唤醒模型。
 
 ---
 
@@ -191,7 +195,7 @@ type FailureReason =
 - **物理/规则可行性**：拒绝执行不可能动作（如合成不存在的物品、挖基岩、无梯无水从高处硬走）。校验优先于尝试。
 - **危险操作确认**：`dangerous` 标签技能（挖脚下方块、临岩浆作业、丢弃贵重物、跳伞）需满足额外安全条件或经更高确认。
 - **服务器策略可配置**：默认不增加 Mineflayer 之外的固定行为限制；部署者可按目标服务器规则配置攻击、聊天和交互频率。被踢或拒绝时记录原因并暂停自动重连风暴，不臆测一定是反作弊。
-- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占进入 `survive.fleeDanger`/`survive.eat`。
+- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占进入相应保命技能。敌对/岩浆等撤离使用 `survive.fleeDanger`，进食使用 `survive.eat`，溺水只使用 `survive.surface`。
 - **越权拒绝**：技能只能用 `SkillContext` 暴露的能力；无法触达配置/网络/文件系统（最小权限）。
 - **资源保护**：高价值物品操作前做快照和意图记录，操作后复核。Minecraft 容器没有跨客户端事务与可靠回滚，失败时只能重新观测、补偿或报告人工处理。
 
@@ -201,8 +205,8 @@ type FailureReason =
 
 技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
 
-- `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。
-- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；掉落物与合成结果允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因背包更新稍晚而误报失败。
+- `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
+- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
