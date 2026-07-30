@@ -93,6 +93,8 @@ pathfinder、pvp、collectblock、tool、auto-eat、armor-manager 等均是**独
 - 若插件停止维护或不兼容 → 优先回退 Mineflayer 原生 API，再评估自研或替代插件；能力不可用时明确返回 `unsupported`。
 - Adapter 为动作提供超时、尽力取消、执行后核验与错误归一化。第三方库不支持真正取消时，不能谎称 `AbortSignal` 已撤销服务器副作用。
 
+候选优先级不是固定版本承诺。当前后续评估顺序为：`mineflayer-collectblock` 高优先级（若契约与真服验证通过，可显著减少“寻路→挖掘→拾取→核验”的组合试错并改善使用体验），随后评估 `mineflayer-tool`、`mineflayer-armor-manager`；PVP 与远程弹道最后处理。现阶段尚未安装 collectblock，不能把候选价值写成已实现能力。
+
 其中 pathfinder 与保命通路共享单线程事件循环，是插件中唯一直接威胁主线程实时性的，其计算预算与阻塞控制单列为强制约束（10.3.1）。
 
 ### 10.3.1 寻路计算预算与阻塞控制 `[必须]`
@@ -135,7 +137,7 @@ pathfinder 的路径生成器可能在单次 tick 内阻塞事件循环（00 章
 - Mineflayer npm `4.37.1`，要求 Node.js `>=22`；官方 README 声明覆盖 1.21.1。
 - `minecraft-data` npm `3.111.0`。
 - pathfinder、collectblock、pvp、tool、auto-eat、armor-manager 的观察版本与维护状态见 00 章。
-- 以上全部只能写入 `observed` 或 `candidate`，当前没有真实测试服务器证据，`verified` 必须保持为空。
+- 当前 `mineflayer 4.37.1 + minecraft-data 3.111.0 + mineflayer-pathfinder 2.4.5` 已由真实 1.21.1 服务器探针登记为 `verified`；其余插件仍未引入并保持 SKIP。详情与日期以 `packages/mc-adapter/support-matrix.json` 为唯一事实源。
 - lockfile 可以固定第三方包的传递依赖；`package.json` 不必复制锁定所有传递依赖，但顶层生产依赖禁止使用无界范围。
 
 ---

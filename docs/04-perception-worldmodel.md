@@ -107,7 +107,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 ### 4.4.1 投影原则
 - **相关性裁剪**：只投影与「当前目标 + 当前事件」相关的信息（如战斗决策不需要作物成熟度）。
-- **预算感知**：快照有 Token 预算；超预算时按优先级丢弃（威胁 > 自身状态 > 目标相关资源 > 环境 > 远处细节）。
+- **预算感知**：快照有 Token 预算；超预算时按优先级丢弃（威胁 > 自身状态 > 即时行动提示 > 目标相关资源 > 环境 > 远处细节）。
 - **人类可读的紧凑表达**：用自然语言化的结构（LLM 友好）而非原始坐标海洋。
 - **显式新鲜度**：过期信息标注「(可能已过期)」。
 - **确定性**：同一世界状态 + 同一投影配置 → 同一快照（可测试、可缓存）。
@@ -151,14 +151,14 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 ```ts
 interface IPerceptionQuery {
-  self(): SelfState;
+  self(): SelfState | null;
+  env(): EnvState | null;
   nearestBlock(filter: BlockFilter, maxDist?: number): BlockRef | null;
   blocksInRadius(filter: BlockFilter, r: number, limit?: number): BlockRef[];
   nearestEntity(filter: EntityFilter): EntityRef | null;
   hostilesNear(r: number): EntityRef[];
-  canSee(target: Vec3 | EntityRef): boolean;           // 视线/遮挡
-  pathProbe(to: Vec3, budgetMs: number): Promise<{ status: 'reachable'|'unreachable'|'unknown'; reason?: string }>;
-  inventory(): InventoryState;
+  pathProbe(to: Vec3, budgetMs: number): Promise<'reachable'|'unreachable'|'unknown'>;
+  inventory(): InventoryState | null;
   hasItems(req: ItemReq[]): { ok: boolean; missing: ItemReq[] };
   landmark(kind: LandmarkKind): LandmarkRef | null;
   snapshot(profile: ProjectionProfile, tokenBudget?: number): Snapshot;
@@ -166,6 +166,13 @@ interface IPerceptionQuery {
 ```
 - 查询本身无游戏副作用；路径探测必须异步、带严格计算预算，并允许返回 `unknown`。禁止为了填一个快照而计算完整长距离路径。计算预算机制（pathfinder 分帧参数与阻塞控制，超预算立即返回 `unknown`）见 10.3.1。
 - `hasItems` / `pathProbe` 是常用接地工具；`pathProbe` 可返回 `unknown`，决策不得把预算耗尽误判为不可达。
+
+### 4.5.1 动作可供性（`perception.affordance`）
+
+主决策可对 `sleep/mine/place/craft/fight/escape/reach` 发起统一只读评估。结果包含
+`status(allowed/blocked/unknown)`、执行建议、原因、风险、缺失条件、替代建议与已解析目标。
+采掘判断结合 07 的真实 `harvestTools`，合成判断结合配方、背包与工作台；路径仍受严格预算约束。
+该工具不执行动作，也不替代技能自己的 `preconditions` 和执行后核验。
 
 ---
 

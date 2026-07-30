@@ -360,6 +360,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   // ── L2 技能（kb 包成 SkillKbView：requirementsFor 取树根首分支原料，对照背包出 missing）──
   const skillKbView: SkillKbView = {
     exists: (name) => knowledge.facts.exists(name).exists,
+    getBlock: (name) => knowledge.facts.getBlock(name),
     getRecipe: (item) => knowledge.facts.getRecipe(item),
     getSmelting: (item) => knowledge.facts.getSmelting(item),
     requirementsFor: (item, count = 1) => {

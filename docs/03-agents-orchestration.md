@@ -27,8 +27,8 @@ Agent 以**声明式**定义并注册（见 3.9）。核心 Agent 及其**最小
 | Agent | 角色 | 触发方式 | 允许的工具（最小权限） | 建议模型档位 |
 |-------|------|----------|------------------------|--------------|
 | **Gatekeeper（判定）** | 判定事件是否值得唤醒主决策，做事件分类与优先级 | 每个事件（经反射/规则预筛后的模糊项） | `classifyEvent`（只读世界快照摘要）；**无**任何执行/写工具 | 小模型（cheap/fast） |
-| **Main Brain（主决策）** | 设定/推进目标，拆解任务，选择技能并经决策输出 `nextAction` 提交执行，必要时委派 | 被 Gatekeeper 唤醒 / 任务完成 / 缓冲达阈值 / 定时 | `perception.query`、`kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getRecipe/getSmelting/requirementsFor/getMob/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层）、`memory.recall`、`skills.describe/estimate/precheck`（只读；技能执行不在工具循环内，经决策输出 `nextAction` 由编排器提交，见 3.5.2）、`delegate(subAgent, brief)`、`goal.view`、`server.commandPreview`；**不含** `config.write`、**不含**危险系统操作 | 强模型（reasoning） |
-| **Research/Knowledge（研究）** | 多步检索求证，回答「X 是否存在/怎么做/最优路径」 | 被主决策委派 | `kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getRecipe/getSmelting/requirementsFor/getMob/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层，均只读，见 07.10）、`web.search`、`web.fetch`、`memory.recall`；**只读**，产出结论 | 中/强模型 |
+| **Main Brain（主决策）** | 设定/推进目标，拆解任务，选择技能并经决策输出 `nextAction` 提交执行，必要时委派 | 被 Gatekeeper 唤醒 / 任务完成 / 缓冲达阈值 / 定时 | `perception.query/affordance`、`kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层）、`memory.recall`、`skills.describe/precheck`（只读；技能执行不在工具循环内，经决策输出 `nextAction` 由编排器提交，见 3.5.2）、`goal.view`、`server.commandPreview`；委派同样通过最终 `nextAction.delegate` 提交；**不含** `config.write`、**不含**危险系统操作 | 强模型（reasoning） |
+| **Research/Knowledge（研究）** | 多步检索求证，回答「X 是否存在/怎么做/最优路径」 | 被主决策委派 | `kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层，均只读，见 07.10）、`memory.recall`；**只读**，产出结论 | 中/强模型 |
 | **Config（配置）** | 安全地读/改玩家或项目配置（行为参数、节流、模型路由…） | 仅被主决策委派（恢复路径调参不经委派，由确定性恢复阶梯应用白名单化配置预案，见 09.5） | `config.read`、`config.proposeChange`（经校验+审计）、`config.apply`（受限白名单） | 中模型 |
 | **Recovery/Error（错误诊断）** | 在确定性恢复无效后分析连环失败并给出建议 | 由恢复阶梯 L1 末端触发（见 09） | `perception.query`、`memory.recall`、`diagnostics.read`、`goal.suggest`；默认无重启、检查点恢复或配置写权限 | 中/强模型 |
 | **Reflection（自省）** | 周期性回顾经验，提炼语义/程序/反思记忆，修正策略 | 定时 / 里程碑 / 空闲 | `memory.recall`、`memory.write`（长期）、`kb.search`（对照）、`goal.suggest`；**无**执行技能权 | 中模型 |
@@ -182,14 +182,15 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 | 工具 | 说明 | 读/写 |
 |------|------|-------|
 | `perception.query(q)` | 查询世界模型细节（附近方块/实体/自身状态/背包…） | 只读 |
-| `kb.search(keywords)` / `kb.read(docId, section?)` / `kb.suggestKeywords(topic)`（B 层）；`kb.exists/getItem/getRecipe/getSmelting/requirementsFor/getMob/getBiome/whatCanCraftFrom`（A 层）；`kb.techPathTo(goal)` / `kb.nextAchievable()` / `kb.validateGoal(goal)`（C 层） | 知识库主动检索、全文阅读、换词重查与结构化事实/科技树（工具名单一事实源见 07.10） | 只读 |
+| `perception.affordance(action, ...)` | 确定性评估睡眠、采掘、放置、合成、战斗、逃生和可达性的条件、风险与替代建议；不执行动作 | 只读 |
+| `kb.search(keywords)` / `kb.read(docId, section?)` / `kb.suggestKeywords(topic)`（B 层）；`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）；`kb.techPathTo(goal)` / `kb.nextAchievable()` / `kb.validateGoal(goal)`（C 层） | 知识库主动检索、全文阅读、换词重查与结构化事实/科技树（工具名单一事实源见 07.10） | 只读 |
 | `memory.recall(query, scope?)` | 召回相关长期记忆 | 只读 |
 | `goal.view()` | 查看当前目标/任务栈 | 只读 |
-| `skills.describe/estimate/precheck(name,args)` | 查询技能能力、成本与前置条件；不得在 Agent 工具循环内启动任何世界动作 | 只读 |
-| `delegate(agent, brief)` | 委派子 Agent（研究/配置/恢复/反省），拿回其**摘要结论** | — |
+| `skills.describe/precheck(name,args)` | 查询技能能力与前置条件；不得在 Agent 工具循环内启动任何世界动作 | 只读 |
 | `server.commandPreview(command)` | 校验命令长度与连接状态；账户权限由服务器最终判定 | 只读 |
 
 > 注意：主决策不持有配置写入、外网抓取、长期记忆写入或检查点恢复工具。世界动作技能**一律**不在模型工具循环内执行；Agent 最终输出 `nextAction`，编排器再提交技能，完成或失败事件触发下一轮决策，避免请求超时后重复产生游戏副作用。目标栈变更同理不在工具循环内发生：Agent 只在最终决策的 `goalOps` 中声明变更，由编排器在决策正常收束后**一次性原子应用**。主决策也不直接发声，仅通过决策输出的 `sayToPlayer` 字段表达发言意图（见 3.5.3）。
+> 研究委派也不作为模型工具立即执行；主决策通过最终 `nextAction.delegate` 提交受限研究循环，结论在后续事件中回灌。
 
 ### 3.5.3 决策输出 schema（节选）
 

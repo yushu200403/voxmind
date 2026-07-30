@@ -666,6 +666,8 @@ describe("感知查询", () => {
 function richSetup(): Ctx {
   const ctx = setup({
     blocks: [block("iron_ore", 6, 64, 0), block("crafting_table", 2, 64, 0)],
+    self: { saturation: 7.5, effects: [{ name: "speed", amplifier: 0, durationTicks: 200 }] },
+    env: { biome: "plains", lightLevel: 15 },
     inventory: [
       { name: "cobblestone", count: 23 },
       { name: "wooden_pickaxe", count: 1, durabilityLeft: 0.6 },
@@ -692,6 +694,13 @@ describe("快照投影", () => {
     expect(snap.text).toContain("iron_ore");
     expect(snap.text).toContain("cobblestone×23");
     expect(snap.text).toContain("bed");
+    expect(snap.text).toContain("饱和7.5");
+    expect(snap.text).toContain("效果[speed:1]");
+    expect(snap.text).toContain("生态plains");
+    expect(snap.text).toContain("亮度15");
+    expect(snap.text).toContain("盔甲[无]");
+    expect(snap.data["self"]).toMatchObject({ saturation: 7.5, gameMode: "survival" });
+    expect(snap.data["env"]).toMatchObject({ biome: "plains", lightLevel: 15 });
     expect(snap.data["threats"]).toEqual([
       { id: 1, kind: "zombie", distance: 10, position: { x: 10, y: 64, z: 0 } },
     ]);

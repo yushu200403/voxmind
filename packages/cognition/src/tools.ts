@@ -8,6 +8,7 @@ import type { IKnowledgeBase } from "@voxmind/knowledge";
 import type { ILongTermMemory } from "@voxmind/memory";
 import type { IPerceptionQuery, LandmarkKind } from "@voxmind/perception";
 import type { ISkillRegistry, SkillContext } from "@voxmind/skills";
+import { assessAffordance } from "@voxmind/perception";
 import type { CognitionToolDef, IGoalStack, IToolRegistry } from "./contracts";
 import { errMsg, preview, safeJsonStringify } from "./util";
 
@@ -33,10 +34,14 @@ const LANDMARK_KINDS: readonly string[] = [
 
 export const RESEARCH_TOOL_NAMES: readonly string[] = [
   "kb.exists",
+  "kb.getItem",
+  "kb.getBlock",
   "kb.getRecipe",
   "kb.getSmelting",
   "kb.requirementsFor",
   "kb.getMob",
+  "kb.getFood",
+  "kb.getBiome",
   "kb.whatCanCraftFrom",
   "kb.search",
   "kb.read",
@@ -49,6 +54,7 @@ export const RESEARCH_TOOL_NAMES: readonly string[] = [
 
 export const MAIN_BRAIN_TOOL_NAMES: readonly string[] = [
   "perception.query",
+  "perception.affordance",
   ...RESEARCH_TOOL_NAMES,
   "goal.view",
   "skills.describe",
@@ -107,6 +113,7 @@ function fallbackCtxBase(deps: ToolDeps): SkillCtxBase {
     act,
     kb: {
       exists: (name) => deps.knowledge.facts.exists(name).exists,
+      getBlock: (name) => deps.knowledge.facts.getBlock(name),
       getRecipe: (item) => deps.knowledge.facts.getRecipe(item),
       getSmelting: (item) => deps.knowledge.facts.getSmelting(item),
       requirementsFor: (item, count = 1) => {
@@ -131,17 +138,34 @@ export function registerCognitionTools(deps: ToolDeps): void {
   const defs: CognitionToolDef[] = [
     tool(
       "perception.query",
-      "查询世界模型：what=self|inventory|hostiles|nearest_block|landmark；nearest_block 需 names（方块名列表），landmark 需 names[0]（地标类型），radius 为搜索半径。",
+      "查询世界模型：自身、环境、背包、敌对生物、方块、实体、地标或路径可达性。方块/实体可传 names 与 radius；path_probe 需 target。",
       z.object({
-        what: z.enum(["self", "inventory", "hostiles", "nearest_block", "landmark"]),
+        what: z.enum([
+          "self",
+          "environment",
+          "inventory",
+          "hostiles",
+          "nearest_block",
+          "blocks_in_radius",
+          "nearest_entity",
+          "landmark",
+          "path_probe",
+        ]),
         names: z.array(z.string()).optional(),
         radius: z.number().positive().optional(),
+        limit: z.number().int().positive().max(128).optional(),
+        category: z.enum(["player", "hostile", "passive", "neutral", "other", "unknown"]).optional(),
+        target: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+        budgetMs: z.number().int().positive().max(200).optional(),
       }),
-      (a) => {
+      async (a) => {
         let result: unknown;
         switch (a.what) {
           case "self":
             result = q.self();
+            break;
+          case "environment":
+            result = q.env();
             break;
           case "inventory":
             result = q.inventory();
@@ -155,6 +179,19 @@ export function registerCognitionTools(deps: ToolDeps): void {
             result = q.nearestBlock({ names }, a.radius ?? 64);
             break;
           }
+          case "blocks_in_radius": {
+            const names = a.names ?? [];
+            if (names.length === 0) return "参数缺失：blocks_in_radius 需要 names（方块 canonical 名列表）";
+            result = q.blocksInRadius({ names }, a.radius ?? 16, a.limit ?? 32);
+            break;
+          }
+          case "nearest_entity":
+            result = q.nearestEntity({
+              ...(a.names !== undefined ? { kinds: a.names } : {}),
+              ...(a.category !== undefined ? { category: a.category } : {}),
+              ...(a.radius !== undefined ? { maxDist: a.radius } : {}),
+            });
+            break;
           case "landmark": {
             const kind = a.names?.[0];
             if (kind === undefined || !LANDMARK_KINDS.includes(kind)) {
@@ -163,14 +200,44 @@ export function registerCognitionTools(deps: ToolDeps): void {
             result = q.landmark(kind as LandmarkKind);
             break;
           }
+          case "path_probe":
+            if (a.target === undefined) return "参数缺失：path_probe 需要 target 坐标";
+            result = await q.pathProbe(a.target, a.budgetMs ?? 40);
+            break;
         }
         return preview(safeJsonStringify(result), PERCEPTION_RESULT_MAX);
       },
     ),
 
+    tool(
+      "perception.affordance",
+      "确定性评估动作当前是否可执行、风险、缺失条件与替代建议。action=sleep|mine|place|craft|fight|escape|reach；mine/place/craft/fight 可传 name，craft 可传 count，已知坐标可传 target。",
+      z.object({
+        action: z.enum(["sleep", "mine", "place", "craft", "fight", "escape", "reach"]),
+        name: z.string().optional(),
+        count: z.number().int().positive().optional(),
+        target: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+      }),
+      async (a) =>
+        safeJsonStringify(
+          await assessAffordance(q, kb.facts, {
+            action: a.action,
+            ...(a.name !== undefined ? { name: a.name } : {}),
+            ...(a.count !== undefined ? { count: a.count } : {}),
+            ...(a.target !== undefined ? { target: a.target } : {}),
+          }),
+        ),
+    ),
+
     // ── A 层结构化事实 ──
     tool("kb.exists", "查询某物品/方块/实体在原版 1.21.1 是否存在（canonical 名或中文名）。", z.object({ name: z.string() }), (a) =>
       safeJsonStringify(kb.facts.exists(a.name)),
+    ),
+    tool("kb.getItem", "查询物品名称、显示名、堆叠上限等结构化事实。", z.object({ name: z.string() }), (a) =>
+      safeJsonStringify(kb.facts.getItem(a.name)),
+    ),
+    tool("kb.getBlock", "查询方块硬度、可采集工具、掉落物与可挖掘性。", z.object({ name: z.string() }), (a) =>
+      safeJsonStringify(kb.facts.getBlock(a.name)),
     ),
     tool("kb.getRecipe", "查询物品的合成配方（无配方返回 null）。", z.object({ item: z.string() }), (a) =>
       safeJsonStringify(kb.facts.getRecipe(a.item)),
@@ -186,6 +253,12 @@ export function registerCognitionTools(deps: ToolDeps): void {
     ),
     tool("kb.getMob", "查询生物资料（敌对性/血量）。", z.object({ name: z.string() }), (a) =>
       safeJsonStringify(kb.facts.getMob(a.name)),
+    ),
+    tool("kb.getFood", "查询食物恢复的饥饿值与饱和度。", z.object({ name: z.string() }), (a) =>
+      safeJsonStringify(kb.facts.getFood(a.name)),
+    ),
+    tool("kb.getBiome", "查询生态域的维度、类别、温度与降水信息。", z.object({ name: z.string() }), (a) =>
+      safeJsonStringify(kb.facts.getBiome(a.name)),
     ),
     tool("kb.whatCanCraftFrom", "给定材料列表，查询能直接合成出的物品。", z.object({ items: z.array(z.string()) }), (a) =>
       safeJsonStringify(kb.facts.whatCanCraftFrom(a.items)),

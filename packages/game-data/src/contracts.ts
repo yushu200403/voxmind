@@ -53,6 +53,16 @@ export interface FoodFact {
   saturation: number;
 }
 
+export interface BiomeFact {
+  id: number;
+  name: string;
+  displayName: string;
+  category: string;
+  dimension: string;
+  temperature: number;
+  hasPrecipitation: boolean;
+}
+
 export interface CanonicalRef {
   kind: "item" | "block" | "entity";
   name: string;
@@ -71,6 +81,7 @@ export interface IGameData {
   smeltingFor(item: string): SmeltFact | null;
   fuels(): FuelFact[];
   food(name: string): FoodFact | null;
+  biome(name: string): BiomeFact | null;
   /** 自维护 1.21.1 中文译名；缺失返回 null（显示 canonical id，不编造）。 */
   zhName(name: string): string | null;
   allItemNames(): string[];

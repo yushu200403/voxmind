@@ -144,7 +144,17 @@ export function createGameDataStub(): Parameters<typeof createKnowledgeBase>[0][
       return items.has(name) ? { id: 1, name, displayName: name, stackSize: 64 } : null;
     },
     block(name: string) {
-      return items.has(name) ? { id: 1, name, displayName: name, drops: [name], diggable: true } : null;
+      return items.has(name)
+        ? {
+            id: 1,
+            name,
+            displayName: name,
+            harvestTools:
+              name === "iron_ore" ? ["stone_pickaxe", "iron_pickaxe"] : [],
+            drops: [name],
+            diggable: true,
+          }
+        : null;
     },
     entity(name: string) {
       const e = STUB_ENTITIES[name];
@@ -163,6 +173,19 @@ export function createGameDataStub(): Parameters<typeof createKnowledgeBase>[0][
     fuels: () => [{ name: "coal", burnTicks: 1600 }],
     food(name: string) {
       return name === "bread" ? { name, foodPoints: 5, saturation: 6 } : null;
+    },
+    biome(name: string) {
+      return name === "plains"
+        ? {
+            id: 1,
+            name,
+            displayName: "Plains",
+            category: "plains",
+            dimension: "overworld",
+            temperature: 0.8,
+            hasPrecipitation: true,
+          }
+        : null;
     },
     zhName(name: string) {
       return name === "iron_pickaxe" ? "铁镐" : null;
@@ -216,6 +239,14 @@ export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?
       gameMode: "survival",
       isSleeping: false,
       dimension: "overworld",
+    }),
+    env: () => ({
+      timeOfDay: 6_000,
+      phase: "day",
+      weather: "clear",
+      dimension: "overworld",
+      biome: "plains",
+      lightLevel: 15,
     }),
     nearestBlock: () => null,
     blocksInRadius: () => [],

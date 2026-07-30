@@ -51,7 +51,7 @@ VoxMind 的总体方向**可以实施**：Mineflayer 能连接 Java 版 1.21.1�
 | 包 | npm 观察版本 | npm 最近修改 | 审计判断 |
 |----|--------------|--------------|----------|
 | `mineflayer-pathfinder` | 2.4.5 | 2023-09-04 | 必须实测；其路径生成器文档明确可能在单次 tick 内阻塞事件循环 |
-| `mineflayer-collectblock` | 1.6.0 | 2025-01-24 | 候选；依赖 pathfinder 与 tool，失败面会叠加 |
+| `mineflayer-collectblock` | 1.6.0 | 2025-01-24 | 后续高优先级候选；成功适配可显著减少采集组合试错，但依赖 pathfinder 与 tool，验证门槛不降低 |
 | `mineflayer-pvp` | 1.3.2 | 2022-07-03 | 只能作为基础战斗候选，不足以直接承担末影龙战斗 |
 | `mineflayer-tool` | 1.2.0 | 2022-05-11 | 候选；须核验 1.21.1 方块、附魔与耐久行为 |
 | `mineflayer-auto-eat` | 5.0.3 | 2025-08-01 | 第三方插件（linkle69 个人仓库），不属于 PrismarineJS 组织；**ESM-only，不支持 CommonJS**，集成时须核验构建链兼容 |

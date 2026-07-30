@@ -4,7 +4,7 @@
  * @doc docs/07-knowledge-base.md#710-对-ai-暴露的知识工具汇总供-03-注册
  */
 import type { ItemReq } from "@voxmind/core";
-import type { FoodFact, MobRefFact, RecipeFact, SmeltFact } from "./facts-types";
+import type { BiomeFact, BlockRefFact, FoodFact, MobRefFact, RecipeFact, SmeltFact } from "./facts-types";
 
 export type { MobRefFact };
 
@@ -28,13 +28,20 @@ export interface MaterialTreeNode {
 
 export interface IStructuredKB {
   exists(name: string): ExistsVerdict;
-  getItem(name: string): { name: string; displayName: string; zhName?: string; stackSize: number } | null;
+  getItem(name: string): {
+    name: string;
+    displayName: string;
+    zhName?: string;
+    stackSize: number;
+    maxDurability?: number;
+  } | null;
+  getBlock(name: string): BlockRefFact | null;
   getRecipe(item: string): RecipeFact[] | null;
   getSmelting(item: string): SmeltFact | null;
   whatCanCraftFrom(items: string[]): string[];
   requirementsFor(item: string, count?: number): MaterialTreeNode | null;
   getMob(name: string): MobRefFact | null;
-  getBiome(name: string): { name: string; displayName: string } | null;
+  getBiome(name: string): BiomeFact | null;
   getFood(name: string): FoodFact | null;
 }
 

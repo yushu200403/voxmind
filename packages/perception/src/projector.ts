@@ -1,7 +1,7 @@
 /**
  * 快照投影器（docs/04 · 4.4）：把世界模型裁剪成 Token 友好的紧凑中文快照。
  * - 六档 profile 按 4.4.3 侧重；确定性（同状态同配置同输出，排序稳定）；
- * - tokenBudget 超预算按优先级丢段：威胁 > 自身 > 目标资源 > 地标 > 环境 > 细节；
+ * - tokenBudget 超预算按优先级丢段：威胁 > 自身 > 行动提示 > 目标资源 > 地标 > 环境 > 细节；
  * - 过期信念标注「(可能已过期)」；掉线附加连接提示段（不参与裁剪）。
  */
 import type { BlockObs, Clock, EntityObs } from "@voxmind/core";
@@ -15,6 +15,7 @@ import type {
 } from "./contracts";
 import type { WorldModelStore } from "./world-model";
 import { resolveTuning } from "./aggregator";
+import { summarizeImmediateAffordances } from "./affordance";
 
 /** Token 估算：ceil(ascii/4 + cjk/1.6)。CJK 判定按码点 ≥ 0x2E80（含标点全角区）。 */
 export function estimateTokens(text: string): number {
@@ -32,6 +33,7 @@ export function estimateTokens(text: string): number {
 const P_CONNECTION = 0;
 const P_THREATS = 10;
 const P_SELF = 20;
+const P_AFFORDANCE = 25;
 const P_RESOURCES = 30;
 const P_INVENTORY = 35;
 const P_LANDMARKS = 40;
@@ -81,15 +83,18 @@ export function createProjector(deps: {
     const selfLine = (opts?: { detail?: boolean; noCoords?: boolean }): string => {
       if (selfB === null) return "自身: 未知";
       const s = selfB.value;
-      let t = `自身: HP${s.health}/20 饥饿${s.food}/20`;
+      let t = `自身: HP${s.health}/20 饥饿${s.food}/20 饱和${Math.round(s.saturation * 10) / 10}`;
       if (opts?.noCoords !== true) t += ` 位置${fmtVec(s.position)}`;
-      t += ` ${s.dimension}`;
+      t += ` ${s.dimension} 模式${s.gameMode}`;
       if (s.air < 300) t += ` 氧${s.air}`;
       if (s.inLava) t += " 在岩浆中";
       else if (s.inWater) t += " 在水中";
       if (s.isSleeping) t += " 睡眠中";
-      if (opts?.detail === true && s.effects.length > 0) {
-        t += ` 效果[${s.effects.map((e) => e.name).sort().join(",")}]`;
+      if (s.effects.length > 0) {
+        t += ` 效果[${s.effects
+          .map((e) => `${e.name}:${e.amplifier + 1}`)
+          .sort()
+          .join(",")}]`;
       }
       return t + staleMark(selfB);
     };
@@ -97,7 +102,10 @@ export function createProjector(deps: {
     const envLine = (): string => {
       if (envB === null) return "时间: 未知";
       const e = envB.value;
-      return `时间: ${e.phase}(${e.timeOfDay}) 天气${e.weather}${staleMark(envB)}`;
+      let t = `时间: ${e.phase}(${e.timeOfDay}) 天气${e.weather} 维度${e.dimension}`;
+      if (e.biome !== undefined) t += ` 生态${e.biome}`;
+      if (e.lightLevel !== undefined) t += ` 亮度${e.lightLevel}`;
+      return t + staleMark(envB);
     };
 
     const threatLine = (detail: boolean): string => {
@@ -144,6 +152,16 @@ export function createProjector(deps: {
       }
       t += ` 空位${inv.freeSlots}`;
       if (inv.heldItem !== undefined) t += ` 手持${inv.heldItem.name}`;
+      const armor = [
+        ["头", inv.armor.head],
+        ["胸", inv.armor.chest],
+        ["腿", inv.armor.legs],
+        ["脚", inv.armor.feet],
+      ] as const;
+      const equipped = armor
+        .filter((entry) => entry[1] !== undefined)
+        .map(([label, item]) => `${label}${item?.name ?? ""}`);
+      t += equipped.length > 0 ? ` 盔甲[${equipped.join(",")}]` : " 盔甲[无]";
       return t + staleMark(invB);
     };
 
@@ -191,6 +209,16 @@ export function createProjector(deps: {
     const connSection: Section[] = connStale
       ? [{ id: "connection", priority: P_CONNECTION, text: "连接: 已断开(以下为断线前信念)" }]
       : [];
+    const affordanceHint =
+      connStale || selfB === null || isStale(selfB)
+        ? null
+        : summarizeImmediateAffordances({
+            self: selfB.value,
+            env: envB !== null && !isStale(envB) ? envB.value : null,
+            inventory: invB !== null && !isStale(invB) ? invB.value : null,
+            hostiles: threats,
+            bed: model.landmark("bed"),
+          });
 
     // ── 档位组装（显示顺序即数组顺序；裁剪按 priority）──
     let sections: Section[];
@@ -202,6 +230,9 @@ export function createProjector(deps: {
           { id: "self", priority: P_SELF, text: selfLine() },
           { id: "time", priority: P_ENV, text: envLine() },
           { id: "threats", priority: P_THREATS, text: threatLine(false) },
+          ...(affordanceHint !== null
+            ? [{ id: "affordance", priority: P_AFFORDANCE, text: affordanceHint }]
+            : []),
           { id: "resources", priority: P_RESOURCES, text: resourceLine() },
           { id: "inventory", priority: P_INVENTORY, text: invLine(false) },
           { id: "landmarks", priority: P_LANDMARKS, text: landmarkLine() },
@@ -277,15 +308,29 @@ export function createProjector(deps: {
           ? {
               health: selfB.value.health,
               food: selfB.value.food,
+              saturation: selfB.value.saturation,
               air: selfB.value.air,
               position: { ...selfB.value.position },
               dimension: selfB.value.dimension,
+              gameMode: selfB.value.gameMode,
+              onGround: selfB.value.onGround,
+              inWater: selfB.value.inWater,
+              inLava: selfB.value.inLava,
+              effects: selfB.value.effects.map((effect) => ({ ...effect })),
               stale: isStale(selfB),
             }
           : null,
       env:
         envB !== null
-          ? { phase: envB.value.phase, weather: envB.value.weather, dimension: envB.value.dimension, stale: isStale(envB) }
+          ? {
+              phase: envB.value.phase,
+              timeOfDay: envB.value.timeOfDay,
+              weather: envB.value.weather,
+              dimension: envB.value.dimension,
+              ...(envB.value.biome !== undefined ? { biome: envB.value.biome } : {}),
+              ...(envB.value.lightLevel !== undefined ? { lightLevel: envB.value.lightLevel } : {}),
+              stale: isStale(envB),
+            }
           : null,
       threats: threats.map((e) => ({
         id: e.id,
@@ -298,11 +343,18 @@ export function createProjector(deps: {
         invB !== null
           ? {
               freeSlots: invB.value.freeSlots,
-              items: invB.value.items.map((it) => ({ name: it.name, count: it.count })),
+              items: invB.value.items.map((it) => ({ ...it })),
+              ...(invB.value.heldItem !== undefined ? { heldItem: { ...invB.value.heldItem } } : {}),
+              armor: Object.fromEntries(
+                Object.entries(invB.value.armor)
+                  .filter((entry) => entry[1] !== undefined)
+                  .map(([slot, item]) => [slot, { ...item }]),
+              ),
               stale: isStale(invB),
             }
           : null,
       landmarks: lms,
+      affordanceHint,
       droppedSections: dropped,
     };
 

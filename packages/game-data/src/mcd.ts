@@ -12,6 +12,7 @@
  * - 1.21.1 实体数据无 hp 字段；type 取值 mob/other/animal/living/projectile/ambient/
  *   hostile/water_creature/passive/player，另有 category（"Hostile mobs" 等）。
  * - foodsByName 含 foodPoints / saturation；language 仅 en_us（键如 item.minecraft.iron_pickaxe）。
+ * - biomesByName 含 displayName/category/dimension/temperature/has_precipitation。
  */
 import minecraftData from "minecraft-data";
 

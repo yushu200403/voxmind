@@ -10,6 +10,7 @@ import { z } from "zod";
 import { dist, err, fmtVec, ok } from "@voxmind/core";
 import type { ActFailure, FailureReason, ItemReq, Vec3 } from "@voxmind/core";
 import type { RecipeFact } from "@voxmind/game-data";
+import type { EquipDest } from "@voxmind/mc-adapter";
 import type { ISkill, ISkillRegistry, Precheck, SkillContext, SkillResult } from "./contracts";
 import { toRegistrable } from "./engine";
 
@@ -29,6 +30,24 @@ export const LOG_NAMES = [
 
 const CHEST_NAMES = ["chest", "trapped_chest", "barrel"];
 const FURNACE_NAMES = ["furnace", "blast_furnace", "smoker"];
+const BED_NAMES = [
+  "white_bed",
+  "orange_bed",
+  "magenta_bed",
+  "light_blue_bed",
+  "yellow_bed",
+  "lime_bed",
+  "pink_bed",
+  "gray_bed",
+  "light_gray_bed",
+  "cyan_bed",
+  "purple_bed",
+  "blue_bed",
+  "brown_bed",
+  "green_bed",
+  "red_bed",
+  "black_bed",
+] as const;
 const BLOCK_INTERACTION_RANGE = 4;
 const STATE_SYNC_POLL_MS = 100;
 const STATE_SYNC_POLLS = 20;
@@ -114,6 +133,46 @@ const FOOD_PRIORITY = [
 
 const FLEE_DISTANCE = 16;
 const NATURAL_REGEN_FOOD_LEVEL = 18;
+const SLEEP_HOSTILE_RADIUS = 8;
+
+type ArmorSlot = Extract<EquipDest, "head" | "chest" | "legs" | "feet">;
+
+/** 同一槽位从左到右优先；不比较当前观测尚未提供的附魔。 */
+const ARMOR_PRIORITY: Record<ArmorSlot, readonly string[]> = {
+  head: [
+    "netherite_helmet",
+    "diamond_helmet",
+    "iron_helmet",
+    "turtle_helmet",
+    "chainmail_helmet",
+    "golden_helmet",
+    "leather_helmet",
+  ],
+  chest: [
+    "netherite_chestplate",
+    "diamond_chestplate",
+    "iron_chestplate",
+    "chainmail_chestplate",
+    "golden_chestplate",
+    "leather_chestplate",
+  ],
+  legs: [
+    "netherite_leggings",
+    "diamond_leggings",
+    "iron_leggings",
+    "chainmail_leggings",
+    "golden_leggings",
+    "leather_leggings",
+  ],
+  feet: [
+    "netherite_boots",
+    "diamond_boots",
+    "iron_boots",
+    "chainmail_boots",
+    "golden_boots",
+    "leather_boots",
+  ],
+};
 
 // ── 结果/前置构造助手 ────────────────────────────────────
 function success<R>(value: R, observations?: string): SkillResult<R> {
@@ -170,6 +229,46 @@ const vec3Schema = z.object({
   y: z.number(),
   z: z.number(),
 });
+
+function armorAt(ctx: SkillContext, slot: ArmorSlot): string | null {
+  return ctx.world.inventory()?.armor[slot]?.name ?? null;
+}
+
+function toolPriority(name: string): number {
+  if (name.startsWith("netherite_")) return 0;
+  if (name.startsWith("diamond_")) return 1;
+  if (name.startsWith("iron_")) return 2;
+  if (name.startsWith("stone_")) return 3;
+  if (name.startsWith("golden_")) return 4;
+  if (name.startsWith("wooden_")) return 5;
+  return 6;
+}
+
+function requiredHarvestTool(ctx: SkillContext, blockName: string): string | null | undefined {
+  const self = ctx.world.self();
+  if (self?.gameMode === "creative") return null;
+  const block = ctx.kb.getBlock(blockName);
+  if (block === null || !block.diggable) return undefined;
+  if (block.harvestTools.length === 0) return null;
+  const inv = ctx.world.inventory();
+  if (inv === null) return undefined;
+  const held = inv.heldItem?.name;
+  if (held !== undefined && block.harvestTools.includes(held)) return null;
+  const available = inv.items
+    .map((item) => item.name)
+    .filter((name) => block.harvestTools.includes(name))
+    .sort((a, b) => toolPriority(a) - toolPriority(b) || a.localeCompare(b));
+  return available[0];
+}
+
+function bestArmorForSlot(ctx: SkillContext, slot: ArmorSlot): string | null {
+  const inv = ctx.world.inventory();
+  if (inv === null) return null;
+  const available = new Set(inv.items.map((item) => item.name));
+  const equipped = inv.armor[slot]?.name;
+  if (equipped !== undefined) available.add(equipped);
+  return ARMOR_PRIORITY[slot].find((name) => available.has(name)) ?? null;
+}
 
 // ── nav.goto ─────────────────────────────────────────────
 const navGotoSchema = z.object({
@@ -297,7 +396,10 @@ const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
   argsSchema: mineBlockSchema,
   tags: ["core", "longrunning", "interruptible"],
   preconditions(args, ctx) {
-    if (!ctx.kb.exists(args.block)) return preFail(`unknown-item:${args.block}`);
+    const block = ctx.kb.getBlock(args.block);
+    if (block === null) return preFail(`unknown-block:${args.block}`);
+    if (!block.diggable) return preFail(`undiggable:${args.block}`);
+    if (requiredHarvestTool(ctx, args.block) === undefined) return preFail(`harvest-tool:${args.block}`);
     return ok(undefined);
   },
   async run(args, ctx) {
@@ -307,6 +409,23 @@ const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
       if (ctx.signal.aborted) return cancelled();
       if (++guard > args.count * 4 + 8) {
         return failed({ kind: "unknown", detail: "mine-loop-guard" }, false, "挖掘循环超出保护上限");
+      }
+      const tool = requiredHarvestTool(ctx, args.block);
+      if (tool === undefined) {
+        return failed({ kind: "precondition", missing: `harvest-tool:${args.block}` }, true);
+      }
+      if (tool !== null) {
+        const equipped = await ctx.act.equip(tool, "hand", { signal: ctx.signal });
+        if (!equipped.ok) return fromAct(ctx, equipped.error);
+        const verified = await waitForCondition(ctx, () => ctx.world.inventory()?.heldItem?.name === tool);
+        if (ctx.signal.aborted) return cancelled();
+        if (!verified) {
+          return failed(
+            { kind: "unknown", detail: `harvest-tool-not-equipped:${tool}` },
+            true,
+            `装备动作返回成功，但未观察到手持 ${tool}`,
+          );
+        }
       }
       const block = ctx.world.nearestBlock({ names: [args.block] }, 64);
       if (block === null) {
@@ -547,6 +666,135 @@ const smeltItem: ISkill<SmeltItemArgs, { smelted: number; output: string }> = {
       );
     }
     return success({ smelted: gained, output: fact.output }, `已熔炼得到 ${fact.output} x${gained}`);
+  },
+};
+
+// ── survive.sleep ────────────────────────────────────────
+const surviveSleepSchema = z.object({
+  bed: vec3Schema.optional().describe("已知床坐标；省略时按床地标、附近床的顺序查找"),
+});
+type SurviveSleepArgs = z.infer<typeof surviveSleepSchema>;
+
+function sleepBed(args: SurviveSleepArgs, ctx: SkillContext): Vec3 | null {
+  const self = ctx.world.self();
+  const landmark = ctx.world.landmark("bed");
+  const landmarkBed =
+    landmark !== null && landmark.dimension === self?.dimension ? landmark.position : undefined;
+  return (
+    args.bed ??
+    landmarkBed ??
+    ctx.world.nearestBlock({ names: [...BED_NAMES] }, 32)?.position ??
+    null
+  );
+}
+
+function sleepPreconditions(args: SurviveSleepArgs, ctx: SkillContext): Precheck {
+  const self = ctx.world.self();
+  if (self === null) return preFail("self-state");
+  if (self.isSleeping) return ok(undefined);
+  if (self.dimension !== "overworld") return preFail(`unsafe-bed-dimension:${self.dimension}`);
+  if (self.gameMode === "spectator") return preFail("gamemode:spectator");
+  const env = ctx.world.env();
+  if (env === null) return preFail("environment-state");
+  if (env.phase !== "night" && env.weather !== "thunder") return preFail("sleep-time");
+  if (ctx.world.hostilesNear(SLEEP_HOSTILE_RADIUS).length > 0) return preFail("nearby-hostile");
+  return sleepBed(args, ctx) === null ? preFail("bed") : ok(undefined);
+}
+
+const surviveSleep: ISkill<SurviveSleepArgs, { bed: Vec3; spawnSet: boolean }> = {
+  name: "survive.sleep",
+  description:
+    "在主世界的夜晚或雷暴天气前往安全床位睡眠，并在成功后登记床地标与出生点。下界、末地或附近有敌对生物时拒绝执行。",
+  argsSchema: surviveSleepSchema,
+  tags: ["core", "interruptible"],
+  preconditions: sleepPreconditions,
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const pre = sleepPreconditions(args, ctx);
+    if (!pre.ok) return failed(pre.error, true);
+    const before = ctx.world.self();
+    if (before === null) return failed({ kind: "precondition", missing: "self-state" }, true);
+    const bed = sleepBed(args, ctx);
+    if (bed === null) return failed({ kind: "precondition", missing: "bed" }, true);
+    if (before.isSleeping) return success({ bed, spawnSet: true }, "当前已在床上睡眠");
+
+    const moved = await ctx.act.moveTo({ kind: "pos", pos: bed, range: 2 }, { signal: ctx.signal });
+    if (!moved.ok) return fromAct(ctx, moved.error);
+    const slept = await ctx.act.sleep(bed, { signal: ctx.signal });
+    if (!slept.ok) return fromAct(ctx, slept.error);
+
+    const observed = await waitForCondition(ctx, () => {
+      const self = ctx.world.self();
+      const env = ctx.world.env();
+      return self?.isSleeping === true || (env !== null && env.phase !== "night");
+    });
+    if (ctx.signal.aborted) return cancelled();
+    if (!observed) {
+      return failed(
+        { kind: "unknown", detail: "sleep-not-observed" },
+        true,
+        "睡眠动作返回成功，但未观察到入睡或夜晚结束",
+      );
+    }
+    ctx.registerLandmark({
+      kind: "bed",
+      position: { ...bed },
+      dimension: before.dimension,
+      label: "出生床",
+      observedAt: Date.now(),
+    });
+    return success({ bed, spawnSet: true }, `已在 ${fmtVec(bed)} 睡眠并登记出生床`);
+  },
+};
+
+// ── equip.bestArmor ──────────────────────────────────────
+const equipBestArmorSchema = z.object({});
+type EquipBestArmorArgs = z.infer<typeof equipBestArmorSchema>;
+
+const equipBestArmor: ISkill<
+  EquipBestArmorArgs,
+  { equipped: Array<{ slot: ArmorSlot; item: string }>; unchanged: ArmorSlot[] }
+> = {
+  name: "equip.bestArmor",
+  description: "按确定性的原版材质优先级，为头、胸、腿、脚四个槽位装备背包中防护等级更高的盔甲；不臆测附魔效果。",
+  argsSchema: equipBestArmorSchema,
+  tags: ["core", "helper", "interruptible"],
+  preconditions(_args, ctx) {
+    if (ctx.world.inventory() === null) return preFail("inventory-state");
+    if (ctx.world.self()?.gameMode === "spectator") return preFail("gamemode:spectator");
+    const hasArmor = (Object.keys(ARMOR_PRIORITY) as ArmorSlot[]).some((slot) => bestArmorForSlot(ctx, slot) !== null);
+    return hasArmor ? ok(undefined) : preFail("no-armor");
+  },
+  async run(_args, ctx) {
+    const equipped: Array<{ slot: ArmorSlot; item: string }> = [];
+    const unchanged: ArmorSlot[] = [];
+    for (const slot of Object.keys(ARMOR_PRIORITY) as ArmorSlot[]) {
+      if (ctx.signal.aborted) return cancelled();
+      const best = bestArmorForSlot(ctx, slot);
+      const current = armorAt(ctx, slot);
+      if (best === null || best === current) {
+        unchanged.push(slot);
+        continue;
+      }
+      const result = await ctx.act.equip(best, slot, { signal: ctx.signal });
+      if (!result.ok) return fromAct(ctx, result.error);
+      const verified = await waitForCondition(ctx, () => armorAt(ctx, slot) === best);
+      if (ctx.signal.aborted) return cancelled();
+      if (!verified) {
+        return failed(
+          { kind: "unknown", detail: `armor-equip-not-observed:${slot}` },
+          true,
+          `装备动作返回成功，但 ${slot} 槽位未观察到 ${best}`,
+        );
+      }
+      equipped.push({ slot, item: best });
+    }
+    return success(
+      { equipped, unchanged },
+      equipped.length > 0
+        ? `已装备最佳盔甲：${equipped.map((entry) => `${entry.slot}=${entry.item}`).join("，")}`
+        : "当前已是背包可提供的最佳盔甲组合",
+    );
   },
 };
 
@@ -846,6 +1094,8 @@ export const BUILTIN_SKILL_NAMES = [
   "place.block",
   "craft.item",
   "smelt.item",
+  "survive.sleep",
+  "equip.bestArmor",
   "survive.stabilize",
   "survive.eat",
   "survive.surface",
@@ -864,6 +1114,8 @@ export function registerBuiltinSkills(registry: ISkillRegistry): void {
   registry.register(toRegistrable(placeBlock));
   registry.register(toRegistrable(craftItem));
   registry.register(toRegistrable(smeltItem));
+  registry.register(toRegistrable(surviveSleep));
+  registry.register(toRegistrable(equipBestArmor));
   registry.register(toRegistrable(surviveStabilize));
   registry.register(toRegistrable(surviveEat));
   registry.register(toRegistrable(surviveSurface));

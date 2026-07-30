@@ -55,18 +55,20 @@ VoxMind 的知识库刻意**双轨**：
 ## 7.3 结构化事实层（A）：`minecraft-data`
 
 - **数据源**：`minecraft-data`（prismarine 生态，Mineflayer 同源），锁定 1.21.1 对应版本（版本矩阵见 10）。**许可宽松**，可内置分发。
-- **提供的真值**：物品/方块/实体定义、合成配方（shaped/shapeless）、食物回复、工具挖掘（`harvestTools`）、附魔、生物群系、药水效果等。
+- **当前提供的真值**：物品、方块、实体分类/血量、合成配方（shaped/shapeless）、食物回复、工具挖掘（`harvestTools`）和生物群系；熔炼、燃料与中文名由版本化策展数据补齐。附魔和药水事实尚未暴露为知识工具。
 - **实测缺口 `[必须]`**（minecraft-data 3.111.0 @ 1.21.1 实测）：**不含**熔炼/燃料（smelting/fuel）数据与方块标签（tags）；`recipes` 仅覆盖合成配方；`language` 仅含 `en_us`（无中文译名，见 14.4.3）。这些缺口由**版本化策展数据**（随 KB 产物分发、按 F-08 与目标服实测核验）补齐，不得假定上游提供。
 - **查询工具（对 AI 暴露）**：
 ```ts
 interface IStructuredKB {
   exists(name: string): { exists: boolean; canonical?: string; kind?: 'item'|'block'|'entity' };
   getItem(name: string): ItemFact | null;
+  getBlock(name: string): BlockFact | null;           // 硬度/采集工具/掉落物/可挖掘性
   getRecipe(item: string): Recipe[] | null;          // 真实配方（供 craft.item 接地）
   getSmelting(item: string): SmeltFact | null;       // 数据来自策展补充层（minecraft-data 无此数据）
   whatCanCraftFrom(items: string[]): string[];       // 现有材料能合成什么
   requirementsFor(item: string, count?: number): MaterialTree; // 递归展开原料需求
-  getMob(name: string): MobFact | null;              // 血量/掉落/敌对/生成条件
+  getMob(name: string): MobFact | null;              // 实体分类/血量
+  getFood(name: string): FoodFact | null;
   getBiome(name: string): BiomeFact | null;
 }
 ```
@@ -219,10 +221,10 @@ interface IWebResearch {
 
 | 工具 | 层 | 谁可用 | 读/写 |
 |------|----|--------|-------|
-| `kb.exists / getItem / getRecipe / getSmelting / requirementsFor / getMob / getBiome / whatCanCraftFrom` | A | 主决策、研究、技能 | 只读 |
+| `kb.exists / getItem / getBlock / getRecipe / getSmelting / requirementsFor / getMob / getFood / getBiome / whatCanCraftFrom` | A | 主决策、研究；技能使用其中受限结构化视图 | 只读 |
 | `kb.search / read / suggestKeywords` | B | 主决策、研究、反省（Reflection，仅 search 对照用） | 只读 |
 | `kb.techPathTo / nextAchievable / validateGoal` | C | 主决策、研究 | 只读 |
-| `web.search / web.fetch` | 兜底 | **仅研究 Agent** | 联网只读→回填 |
+| `web.search / web.fetch` | 兜底规划项 | 当前未注册；未来仅研究 Agent | 联网只读→回填 |
 | `grounding.check(goalOrItem)` | 闸 | 编排器内部（guard） | 只读判定 |
 
 > 本表是知识工具**命名与授权的单一事实源**：03 的 Agent 工具注册（03.2 / 03.5.2）以本表为准；C 层工具实名为 `kb.techPathTo / nextAchievable / validateGoal`，不设 `kb.progression` 等别名。

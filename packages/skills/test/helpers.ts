@@ -40,6 +40,7 @@ export function createTestPerception(handle: FakeAdapterHandleEx): TestPerceptio
 
   const query: IPerceptionQuery = {
     self: () => view.self(),
+    env: () => view.env(),
     nearestBlock: (filter, maxDist = 64) => view.findBlocks(filter.names, { maxDist, count: 1 })[0] ?? null,
     blocksInRadius: (filter, r, limit = 32) => view.findBlocks(filter.names, { maxDist: r, count: limit }),
     nearestEntity: (filter) => {
@@ -86,6 +87,12 @@ export function createTestKb(): SkillKbView {
   const gd = cachedGameData;
   return {
     exists: (name) => gd.exists(name),
+    getBlock: (name) => {
+      const block = gd.block(name);
+      return block === null
+        ? null
+        : { name: block.name, diggable: block.diggable, harvestTools: [...(block.harvestTools ?? [])] };
+    },
     getRecipe: (item) => {
       const recipes = gd.recipesFor(item);
       return recipes.length > 0 ? recipes : null;

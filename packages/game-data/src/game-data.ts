@@ -11,6 +11,7 @@
  * raw_iron 冶炼）；无产物匹配时按「原料」匹配（如 raw_iron → iron_ingot）。均无则 null。
  */
 import type {
+  BiomeFact,
   BlockFact,
   CanonicalRef,
   EntityFact,
@@ -171,6 +172,25 @@ export function createGameData(): IGameData {
     return { name: raw.name, foodPoints: raw.foodPoints, saturation: raw.saturation };
   }
 
+  function biome(name: string): BiomeFact | null {
+    const query = name.trim().toLowerCase().replace(/^minecraft:/, "");
+    if (query === "") return null;
+    const raw =
+      mcd.biomesByName[query] ??
+      mcd.biomesArray.find((candidate) => candidate.displayName.toLowerCase() === query);
+    if (raw === undefined) return null;
+    if (typeof raw.has_precipitation !== "boolean") return null;
+    return {
+      id: raw.id,
+      name: raw.name,
+      displayName: raw.displayName,
+      category: raw.category,
+      dimension: raw.dimension,
+      temperature: raw.temperature,
+      hasPrecipitation: raw.has_precipitation,
+    };
+  }
+
   function zhName(name: string): string | null {
     const direct = ZH_NAMES[name];
     if (direct !== undefined) return direct;
@@ -191,6 +211,7 @@ export function createGameData(): IGameData {
     smeltingFor,
     fuels: (): FuelFact[] => FUELS.map((f) => ({ ...f })),
     food,
+    biome,
     zhName,
     allItemNames: () => mcd.itemsArray.map((i) => i.name),
   };

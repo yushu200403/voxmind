@@ -18,6 +18,25 @@ export interface FoodFact {
   saturation: number;
 }
 
+export interface BlockRefFact {
+  name: string;
+  displayName: string;
+  zhName?: string;
+  hardness?: number;
+  harvestTools: string[];
+  drops: string[];
+  diggable: boolean;
+}
+
+export interface BiomeFact {
+  name: string;
+  displayName: string;
+  category: string;
+  dimension: string;
+  temperature: number;
+  hasPrecipitation: boolean;
+}
+
 export interface MobRefFact {
   name: string;
   displayName: string;

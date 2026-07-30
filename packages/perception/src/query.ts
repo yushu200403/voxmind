@@ -39,6 +39,7 @@ export function createQuery(deps: {
 
   return {
     self: () => model.self()?.value ?? null,
+    env: () => model.env()?.value ?? null,
 
     nearestBlock: (filter: BlockFilter, maxDist = DEFAULT_BLOCK_DIST) =>
       sortedBlocks(filter.names, maxDist, 8)[0] ?? null,

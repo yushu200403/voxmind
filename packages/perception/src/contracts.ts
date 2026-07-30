@@ -73,6 +73,7 @@ export interface EntityFilter {
 
 export interface IPerceptionQuery {
   self(): SelfState | null;
+  env(): EnvState | null;
   nearestBlock(filter: BlockFilter, maxDist?: number): BlockObs | null;
   blocksInRadius(filter: BlockFilter, r: number, limit?: number): BlockObs[];
   nearestEntity(filter: EntityFilter): EntityObs | null;

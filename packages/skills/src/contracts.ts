@@ -17,6 +17,7 @@ import type { RecipeFact, SmeltFact } from "@voxmind/game-data";
 // ── 技能可见的知识只读视图（结构化真值子集；由 knowledge 实现兼容形状）──
 export interface SkillKbView {
   exists(name: string): boolean;
+  getBlock(name: string): { name: string; diggable: boolean; harvestTools: string[] } | null;
   getRecipe(item: string): RecipeFact[] | null;
   getSmelting(item: string): SmeltFact | null;
   requirementsFor(item: string, count?: number): { needed: ItemReq[]; missing: ItemReq[] } | null;

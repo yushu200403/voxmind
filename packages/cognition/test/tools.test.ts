@@ -115,6 +115,15 @@ describe("只读工具行为", () => {
     expect(self).toContain('"health":20');
     const inv = await registry.invoke("main-brain", "perception.query", { what: "inventory" }, CTX);
     expect(inv).toContain("oak_log");
+    const env = await registry.invoke("main-brain", "perception.query", { what: "environment" }, CTX);
+    expect(env).toContain("plains");
+    const path = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "path_probe", target: { x: 3, y: 64, z: 0 }, budgetMs: 40 },
+      CTX,
+    );
+    expect(path).toContain("unknown");
   });
 
   it("perception.query 结果截断到 800 字符", async () => {
@@ -142,6 +151,21 @@ describe("只读工具行为", () => {
     const { registry } = setupTools();
     expect(await registry.invoke("main-brain", "kb.exists", { name: "iron_pickaxe" }, CTX)).toContain('"exists":true');
     expect(await registry.invoke("main-brain", "kb.exists", { name: "generator" }, CTX)).toContain('"exists":false');
+  });
+
+  it("kb.getItem / getBlock / getFood / getBiome 暴露结构化常识", async () => {
+    const { registry } = setupTools();
+    expect(await registry.invoke("main-brain", "kb.getItem", { name: "iron_pickaxe" }, CTX)).toContain("stackSize");
+    expect(await registry.invoke("main-brain", "kb.getBlock", { name: "iron_ore" }, CTX)).toContain("stone_pickaxe");
+    expect(await registry.invoke("main-brain", "kb.getFood", { name: "bread" }, CTX)).toContain("foodPoints");
+    expect(await registry.invoke("main-brain", "kb.getBiome", { name: "plains" }, CTX)).toContain("overworld");
+  });
+
+  it("perception.affordance 对主 Agent 可用，对研究子 Agent 不授权", async () => {
+    const { registry } = setupTools();
+    const result = await registry.invoke("main-brain", "perception.affordance", { action: "escape" }, CTX);
+    expect(result).toContain('"status":"allowed"');
+    await expect(registry.invoke("research", "perception.affordance", { action: "escape" }, CTX)).rejects.toThrow(/越权/);
   });
 
   it("kb.getRecipe / kb.getSmelting / kb.whatCanCraftFrom 返回结构化事实", async () => {
@@ -176,6 +200,8 @@ describe("只读工具行为", () => {
     const desc = await registry.invoke("main-brain", "skills.describe", {}, CTX);
     expect(desc).toContain("mine.block");
     expect(desc).toContain("craft.item");
+    expect(desc).toContain("survive.sleep");
+    expect(desc).toContain("equip.bestArmor");
     const missing = await registry.invoke("main-brain", "skills.precheck", { name: "no.such.skill", args: {} }, CTX);
     expect(missing).toContain("技能不存在");
     // survive.eat 前置：背包无食物 → 预检未通过

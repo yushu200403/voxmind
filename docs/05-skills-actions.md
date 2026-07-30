@@ -91,7 +91,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 | Mineflayer 生态能力 | 封装为我们的原语/技能 | 备注 |
 |---------------------|------------------------|------|
 | `mineflayer-pathfinder` | `nav.goto(pos/goal)`, `nav.follow(entity)`, `nav.flee(from)` | 核心候选；必须测事件循环阻塞、停止语义和 1.21.1 地形 |
-| `mineflayer-collectblock` | `mine.block`, `mine.vein`（矿脉） | 组合候选；其依赖 pathfinder/tool，失败面叠加 |
+| `mineflayer-collectblock` | `mine.block`, `mine.vein`（矿脉） | 后续高优先级组合候选；成功适配可减少寻路/挖掘/拾取试错，但其依赖 pathfinder/tool，仍须独立验证 |
 | `mineflayer-pvp` | `combat.attack`, `combat.retreat` | 仅基础战斗候选，不直接承诺末影龙战斗 |
 | `minecrafthawkeye`（第三方） | `combat.ranged(target)` | 远程瞄准无成熟 PrismarineJS 官方插件；自研弹道计算为首选实现路径，该库仅为候选（00/10），未进入支持矩阵 `verified` 前不得依赖 |
 | `mineflayer-tool` | `tool.equipBest(target)` | 候选；必须核验 1.21.1、附魔、耐久与不可采集方块 |
@@ -109,7 +109,8 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 
 > 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
 > [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
-> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`，已有 `combat.retreat`，尚无常驻
+> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`，已有 `survive.sleep`、
+> `equip.bestArmor` 与 `combat.retreat`，尚无常驻
 > `combat.defend` / `combat.attack` 决策循环。
 
 ### 生存与自保（reflex/reactive）
@@ -120,7 +121,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
 - `survive.shelter` `[核心]`：紧急筑墙/挖洞过夜。
-- `survive.sleep` / `survive.setSpawn` `[核心]`：睡床过夜并设置重生点；供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程（未设床时复活于世界出生点，回取可能不可行，决策须据此权衡）。
+- `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；成功睡眠后登记床地标并设置重生点。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
 
 ### 采集与资源
 - `mine.block` / `mine.vein` `[核心]`：定向采集/矿脉追挖。
@@ -132,6 +133,9 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `craft.item(item, count)` `[核心]`：**用 KB 真实配方**合成；`count` 是目标产物数量，技能按 `ceil(count / 单次产量)` 换算配方执行次数，实际产物允许超过目标；缺料自动回溯需求（见 5.8 接地）。
 - `smelt.item` `[核心]`：熔炼（管理燃料/熔炉）。
 - `craft.toolchain(target)` `[高阶]`：从现有资源推导「补齐工具链到目标装备」的步骤序列（确定性规划）。
+
+### 装备
+- `equip.bestArmor` `[核心][帮手]`：按原版材质优先级为四个盔甲槽选择背包中更高等级装备，逐槽执行并核验；当前观测不含附魔，故不臆测附魔优劣。
 
 ### 建造与营地
 - `place.block(item)` `[核心]`：把背包方块放在玩家附近地面；尝试多个支撑面，并核验背包消耗与世界方块出现。当前用于放置工作台等基础交互方块。
@@ -207,10 +211,11 @@ type FailureReason =
 技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
 
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
-- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
+- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验并装备可产生掉落的工具。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
+- 主决策可先调用 `perception.affordance` 组合环境、知识与背包事实，再用 `skills.precheck` 核对具体技能参数；两者均只读，不能绕过技能运行时的最终校验。
 
 ---
 

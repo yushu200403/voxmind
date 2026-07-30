@@ -23,11 +23,20 @@ describe("exists（canonicalize 先行）", () => {
   });
 });
 
-describe("getItem / getRecipe / getSmelting / getFood / getMob / getBiome", () => {
+describe("getItem / getBlock / getRecipe / getSmelting / getFood / getMob / getBiome", () => {
   it("getItem('铁镐') 返回 canonical 名与 stackSize", () => {
     const item = kb.facts.getItem("铁镐");
     expect(item?.name).toBe("iron_pickaxe");
     expect(item?.stackSize).toBe(1);
+    expect(item?.maxDurability).toBe(250);
+  });
+
+  it("getBlock('iron_ore') 返回正确采掘工具与掉落物", () => {
+    const block = kb.facts.getBlock("iron_ore");
+    expect(block?.harvestTools).toContain("stone_pickaxe");
+    expect(block?.harvestTools).not.toContain("wooden_pickaxe");
+    expect(block?.drops).toContain("raw_iron");
+    expect(block?.diggable).toBe(true);
   });
 
   it("getRecipe('iron_pickaxe')：铁锭×3 + 木棍×2，需要工作台", () => {
@@ -62,8 +71,15 @@ describe("getItem / getRecipe / getSmelting / getFood / getMob / getBiome", () =
     expect(m?.hp).toBe(20);
   });
 
-  it("getBiome 诚实返回 null（IGameData 无 biome 接口，不编造）", () => {
-    expect(kb.facts.getBiome("plains")).toBeNull();
+  it("getBiome('plains') 返回维度、类别与气候事实", () => {
+    expect(kb.facts.getBiome("plains")).toMatchObject({
+      name: "plains",
+      displayName: "Plains",
+      category: "plains",
+      dimension: "overworld",
+      hasPrecipitation: true,
+    });
+    expect(kb.facts.getBiome("不存在的生态域")).toBeNull();
   });
 });
 

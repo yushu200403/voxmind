@@ -152,6 +152,22 @@ describe("fuels / food", () => {
   });
 });
 
+describe("biome", () => {
+  it("biome('plains') 返回 1.21.1 生态域事实；显示名可查；未知返回 null", () => {
+    const plains = g.biome("plains");
+    expect(plains).toMatchObject({
+      name: "plains",
+      displayName: "Plains",
+      category: "plains",
+      dimension: "overworld",
+      hasPrecipitation: true,
+    });
+    expect(g.biome("Plains")).toEqual(plains);
+    expect(g.biome("minecraft:plains")).toEqual(plains);
+    expect(g.biome("不存在的生态域")).toBeNull();
+  });
+});
+
 describe("block / entity / item", () => {
   it("block('iron_ore')：需石镐及以上采集，掉落 raw_iron", () => {
     const b = g.block("iron_ore");

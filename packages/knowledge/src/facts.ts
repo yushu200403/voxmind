@@ -2,9 +2,6 @@
  * A 层：结构化事实（docs/07.3）——注入 IGameData 的真值包装，canonicalize 先行、
  * 解析失败一律 not-found，不做模糊补全（反幻觉数据底座）。
  *
- * 诚实处理：getBiome 恒返回 null——IGameData 契约无 biome 接口（minecraft-data 有
- * biome 数据但 game-data 包未暴露），在此不编造；缺口已在完成报告 notes 列明。
- *
  * whatCanCraftFrom：首查时构建「原料名 → 可产物集合」倒排缓存（懒构建，一次遍历全部
  * 物品配方），随后判定候选产物是否存在某条配方原料全部 ⊆ 给定材料集合。
  *
@@ -14,7 +11,7 @@
  */
 import type { IGameData } from "@voxmind/game-data";
 import type { ExistsVerdict, IStructuredKB, MaterialTreeNode } from "./contracts";
-import type { FoodFact, MobRefFact, RecipeFact, SmeltFact } from "./facts-types";
+import type { BiomeFact, BlockRefFact, FoodFact, MobRefFact, RecipeFact, SmeltFact } from "./facts-types";
 
 export function createStructuredKB(gameData: IGameData): IStructuredKB {
   /** 原料 canonical 名 → 以其为原料的产物集合（懒构建）。 */
@@ -47,7 +44,13 @@ export function createStructuredKB(gameData: IGameData): IStructuredKB {
 
   function getItem(
     name: string,
-  ): { name: string; displayName: string; zhName?: string; stackSize: number } | null {
+  ): {
+    name: string;
+    displayName: string;
+    zhName?: string;
+    stackSize: number;
+    maxDurability?: number;
+  } | null {
     const fact = gameData.item(name);
     if (fact === null) return null;
     const zh = gameData.zhName(fact.name);
@@ -56,6 +59,7 @@ export function createStructuredKB(gameData: IGameData): IStructuredKB {
       displayName: fact.displayName,
       ...(zh !== null ? { zhName: zh } : {}),
       stackSize: fact.stackSize,
+      ...(fact.maxDurability !== undefined ? { maxDurability: fact.maxDurability } : {}),
     };
   }
 
@@ -67,6 +71,34 @@ export function createStructuredKB(gameData: IGameData): IStructuredKB {
       ingredients: r.ingredients.map((i) => ({ ...i })),
       requiresTable: r.requiresTable,
     }));
+  }
+
+  function getBlock(name: string): BlockRefFact | null {
+    const fact = gameData.block(name);
+    if (fact === null) return null;
+    const zh = gameData.zhName(fact.name);
+    return {
+      name: fact.name,
+      displayName: fact.displayName,
+      ...(zh !== null ? { zhName: zh } : {}),
+      ...(fact.hardness !== undefined ? { hardness: fact.hardness } : {}),
+      harvestTools: [...(fact.harvestTools ?? [])],
+      drops: [...fact.drops],
+      diggable: fact.diggable,
+    };
+  }
+
+  function getBiome(name: string): BiomeFact | null {
+    const fact = gameData.biome(name);
+    if (fact === null) return null;
+    return {
+      name: fact.name,
+      displayName: fact.displayName,
+      category: fact.category,
+      dimension: fact.dimension,
+      temperature: fact.temperature,
+      hasPrecipitation: fact.hasPrecipitation,
+    };
   }
 
   function getSmelting(item: string): SmeltFact | null {
@@ -152,12 +184,13 @@ export function createStructuredKB(gameData: IGameData): IStructuredKB {
   return {
     exists,
     getItem,
+    getBlock,
     getRecipe,
     getSmelting,
     whatCanCraftFrom,
     requirementsFor,
     getMob,
-    getBiome: () => null, // IGameData 无 biome 接口；不编造（见文件头与完成报告）。
+    getBiome,
     getFood,
   };
 }

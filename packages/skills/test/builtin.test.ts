@@ -254,7 +254,7 @@ describe("mine.block", () => {
     const r = await rig.engine.invoke("mine.block", { block: "floating_rock", count: 1 });
     expect(r.status).toBe("failed");
     if (r.status === "failed" && r.reason.kind === "precondition") {
-      expect(r.reason.missing).toBe("unknown-item:floating_rock");
+      expect(r.reason.missing).toBe("unknown-block:floating_rock");
     } else {
       expect.fail("expected precondition failure");
     }
@@ -264,6 +264,7 @@ describe("mine.block", () => {
   it("定向挖掘并核验背包掉落物增量", async () => {
     const rig = createRig({
       world: {
+        inventory: [{ name: "wooden_pickaxe", count: 1 }],
         blocks: [
           { name: "stone", position: { x: 1, y: 63, z: 0 } },
           { name: "stone", position: { x: 2, y: 63, z: 0 } },
@@ -280,11 +281,15 @@ describe("mine.block", () => {
     expect(move?.args).toMatchObject({
       goal: { kind: "pos", range: 4 },
     });
+    expect(actionNames(rig).slice(0, 3)).toEqual(["equip", "moveTo", "dig"]);
   });
 
   it("目标方块挖完 → resource-depleted", async () => {
     const rig = createRig({
-      world: { blocks: [{ name: "iron_ore", position: { x: 1, y: 60, z: 0 } }] },
+      world: {
+        inventory: [{ name: "stone_pickaxe", count: 1 }],
+        blocks: [{ name: "iron_ore", position: { x: 1, y: 60, z: 0 } }],
+      },
     });
     const r = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 5 });
     expect(r.status).toBe("failed");
@@ -431,6 +436,23 @@ describe("survive.stabilize", () => {
       expect.fail("应返回前置条件失败");
     }
     expect(actionNames(rig)).toEqual([]);
+  });
+
+  it("缺少正确采集工具时在前置检查阶段阻止挖掘", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "wooden_pickaxe", count: 1 }],
+        blocks: [{ name: "iron_ore", position: { x: 1, y: 60, z: 0 } }],
+      },
+    });
+    const result = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 1 });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("harvest-tool:iron_ore");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
   });
 });
 
@@ -654,6 +676,93 @@ describe("survive.fleeDanger / combat.retreat", () => {
     const r = await rig.engine.invoke("combat.retreat", {});
     expect(r.status).toBe("success");
     if (r.status === "success") expect(r.value).toMatchObject({ retreated: true, distance: 16 });
+  });
+});
+
+describe("survive.sleep", () => {
+  it("夜晚前往附近床位睡眠，并登记出生床地标", async () => {
+    const bed = { x: 3, y: 64, z: 0 };
+    const rig = createRig({
+      world: {
+        env: { timeOfDay: 13_000, phase: "night", weather: "clear" },
+        blocks: [{ name: "red_bed", position: bed }],
+      },
+    });
+    const result = await rig.engine.invoke("survive.sleep", {});
+    expect(result.status).toBe("success");
+    if (result.status === "success") expect(result.value).toEqual({ bed, spawnSet: true });
+    expect(rig.handle.adapter.world.view().self()?.isSleeping).toBe(true);
+    expect(rig.registeredLandmarks).toHaveLength(1);
+    expect(rig.registeredLandmarks[0]).toMatchObject({ kind: "bed", position: bed, label: "出生床" });
+    expect(actionNames(rig)).toEqual(["moveTo", "sleep"]);
+  });
+
+  it("下界拒绝睡眠，不触发床动作", async () => {
+    const rig = createRig({
+      world: {
+        self: { dimension: "the_nether" },
+        env: { dimension: "the_nether", timeOfDay: 13_000, phase: "night" },
+        blocks: [{ name: "red_bed", position: { x: 2, y: 64, z: 0 } }],
+      },
+    });
+    const result = await rig.engine.invoke("survive.sleep", {});
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("unsafe-bed-dimension:the_nether");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("附近有敌对生物时拒绝睡眠", async () => {
+    const rig = createRig({
+      world: {
+        env: { timeOfDay: 13_000, phase: "night" },
+        blocks: [{ name: "white_bed", position: { x: 2, y: 64, z: 0 } }],
+        entities: [
+          { id: 91, kind: "zombie", category: "hostile", position: { x: 5, y: 64, z: 0 }, distance: 5 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("survive.sleep", {});
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("nearby-hostile");
+    }
+  });
+});
+
+describe("equip.bestArmor", () => {
+  it("按槽位装备背包中等级最高的盔甲并核验结果", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [
+          { name: "iron_helmet", count: 1 },
+          { name: "diamond_helmet", count: 1 },
+          { name: "iron_chestplate", count: 1 },
+          { name: "leather_boots", count: 1 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("equip.bestArmor", {});
+    expect(result.status).toBe("success");
+    const armor = rig.handle.adapter.world.view().inventory()?.armor;
+    expect(armor?.head?.name).toBe("diamond_helmet");
+    expect(armor?.chest?.name).toBe("iron_chestplate");
+    expect(armor?.feet?.name).toBe("leather_boots");
+    expect(actionNames(rig)).toEqual(["equip", "equip", "equip"]);
+  });
+
+  it("背包和装备槽都没有盔甲时明确失败", async () => {
+    const rig = createRig();
+    const result = await rig.engine.invoke("equip.bestArmor", {});
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("no-armor");
+    } else {
+      expect.fail("expected precondition failure");
+    }
   });
 });
 
