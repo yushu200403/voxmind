@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CancelledError,
   ManualClock,
   backoffDelay,
   createEventBus,
@@ -55,6 +56,31 @@ describe("Result & retry", () => {
       { policy: { maxAttempts: 5, baseDelayMs: 1, maxDelayMs: 10 }, sleeper: immediateSleeper },
     );
     expect(r).toEqual({ ok: true, value: 7 });
+  });
+
+  it("withRetryResult does not announce or start a retry after caller cancellation", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    let retries = 0;
+    await expect(
+      withRetryResult(
+        async () => {
+          calls++;
+          controller.abort();
+          return err(domainError("net", "boom", { retryable: true }));
+        },
+        {
+          policy: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10 },
+          sleeper: immediateSleeper,
+          signal: controller.signal,
+          onRetry: () => {
+            retries++;
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(CancelledError);
+    expect(calls).toBe(1);
+    expect(retries).toBe(0);
   });
 
   it("backoffDelay grows exponentially and caps at max", () => {

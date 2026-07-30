@@ -39,6 +39,7 @@ const SNAPSHOT_TOKEN_BUDGET = 2000;
 const MEMORY_RECALL_K = 5;
 const MEMORY_KEYWORDS_MAX = 5;
 const FAIL_STREAK_STUCK = 3;
+const FAILURE_RETRY_MAX_MS = 5 * 60_000;
 const GROUNDED_PREFIXES = ["craft.", "mine.", "place.", "build."] as const;
 
 type ActionPreflight =
@@ -185,6 +186,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let latestInvalidationReason = "";
   let currentRun: Promise<void> | null = null;
   let activeDecisionController: AbortController | null = null;
+  let failureRetryTimerId: number | null = null;
 
   const resetPolicyVetoStreak = (): void => {
     policyVetoStreak = 0;
@@ -218,6 +220,21 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   };
   const cancelTimer = (id: number): void => {
     timers.delete(id);
+  };
+  const clearFailureRetry = (): void => {
+    if (failureRetryTimerId === null) return;
+    cancelTimer(failureRetryTimerId);
+    failureRetryTimerId = null;
+  };
+  const scheduleFailureRetry = (streak: number): void => {
+    clearFailureRetry();
+    const baseMs = Math.max(1_000, deps.config().gatekeeper.bufferMaxSec * 1_000);
+    const delayMs = Math.min(FAILURE_RETRY_MAX_MS, baseMs * 2 ** Math.max(0, streak - 1));
+    failureRetryTimerId = scheduleTimer(deps.clock.now() + delayMs, () => {
+      failureRetryTimerId = null;
+      wake({ kind: "recovery", note: `decision-failed-retry:${String(streak)}` });
+    });
+    logger.info("decision.retry-scheduled", { failStreak: streak, delayMs });
   };
   const checkTimers = (): void => {
     const now = deps.clock.now();
@@ -274,6 +291,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   };
 
   const startLoop = (initial: WakeTrigger): void => {
+    clearFailureRetry();
     state = "deciding";
     // 本轮即将消化 digest：窗口挂起唤醒的目的已达成，清掉避免空转
     windowTrigger = null;
@@ -301,6 +319,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         periodicAnchorMs = windowAnchorMs;
         trigger = pendingTrigger;
         pendingTrigger = null;
+        if (trigger !== null) clearFailureRetry();
       }
     })().finally(() => {
       state = "idle";
@@ -535,6 +554,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       logger.warn("decision.failed", { correlationId, error: errorText ?? "unknown", failStreak });
       deps.workingMemory.appendExecution(`主Agent决策失败：${errorText ?? "unknown"}`, deps.clock.now(), { critical: true });
       deps.bus.publish("cognition", "agent.decision.failed", { error: errorText ?? "unknown" }, { correlationId });
+      scheduleFailureRetry(failStreak);
       if (failStreak >= FAIL_STREAK_STUCK) {
         deps.bus.publish(
           "cognition",
@@ -545,6 +565,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       }
     } else {
       failStreak = 0;
+      clearFailureRetry();
       try {
         if (wasPreempted || wasInvalidated) {
           resetPolicyVetoStreak();

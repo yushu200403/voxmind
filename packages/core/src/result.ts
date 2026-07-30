@@ -148,6 +148,7 @@ export async function withRetry<T>(
     } catch (e) {
       lastErr = e;
       if (attempt >= opts.policy.maxAttempts || !canRetry(e)) throw e;
+      if (opts.signal?.aborted) throw new CancelledError("retry aborted");
       const delay = backoffDelay(opts.policy, attempt, opts.rng);
       opts.onRetry?.(e, attempt, delay);
       await sleep(delay);
@@ -170,6 +171,7 @@ export async function withRetryResult<T, E>(
     last = await fn(attempt);
     if (last.ok) return last;
     if (attempt >= opts.policy.maxAttempts || !canRetry(last.error)) return last;
+    if (opts.signal?.aborted) throw new CancelledError("retry aborted");
     const delay = backoffDelay(opts.policy, attempt, opts.rng);
     opts.onRetry?.(last.error, attempt, delay);
     await sleep(delay);

@@ -118,6 +118,35 @@ describe("决策循环：工具循环与决策应用", () => {
     }
     expect(rig.healthStuck.length).toBe(0);
   });
+
+  it("无 digest 的恢复决策失败后按退避定时重试，不会永久停在 idle", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "invalid-json", raw: "bad" },
+        { kind: "invalid-json", raw: "still bad" },
+        { kind: "structured", value: decision() },
+      ],
+      gatekeeperCfg: { bufferMaxSec: 45 },
+    });
+    rig.cognition.start();
+    rig.cognition.wake({ kind: "recovery", note: "进程重启恢复" });
+    await flush();
+
+    expect(rig.traces).toHaveLength(1);
+    expect(rig.traces[0]?.detail.decision).toBeNull();
+
+    rig.clock.advance(44_999);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces).toHaveLength(1);
+
+    rig.clock.advance(1);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1 });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.traces[1]?.trigger).toBe("recovery");
+    expect(rig.traces[1]?.detail.decision).not.toBeNull();
+  });
 });
 
 describe("决策循环：唤醒治理", () => {
