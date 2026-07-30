@@ -210,6 +210,7 @@ export const en: UiMessages = {
   "detail.skillName.placeBlock": "Place blocks",
   "detail.skillName.craftItem": "Craft items",
   "detail.skillName.smeltItem": "Smelt items",
+  "detail.skillName.surviveStabilize": "稳定危急状态",
   "detail.skillName.surviveEat": "Eat to recover",
   "detail.skillName.surviveSurface": "Surface for air",
   "detail.skillName.surviveFleeDanger": "Flee danger",

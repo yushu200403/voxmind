@@ -353,6 +353,32 @@ describe("熔断与 fallback（8.6/8.8）", () => {
     expect(backup.calls).toHaveLength(3);
   });
 
+  it("同一端点的 Gatekeeper 熔断不会连带阻断主 Agent", async () => {
+    const shared = fake("shared", [
+      { kind: "server-error", status: 502 },
+      { kind: "server-error", status: 502 },
+      { kind: "text", text: "主 Agent 正常" },
+    ]);
+    const { gw } = setup({
+      routes: {
+        gatekeeper: route("shared"),
+        "main-brain": route("shared"),
+      },
+      providers: { shared },
+      governance: { breakerThreshold: 2, breakerCooldownMs: 30_000 },
+    });
+
+    unwrapErr(await gw.router.chat("gatekeeper", rq()));
+    unwrapErr(await gw.router.chat("gatekeeper", rq()));
+    expect(unwrapErr(await gw.router.chat("gatekeeper", rq()))).toEqual({
+      kind: "provider-unavailable",
+    });
+
+    const main = unwrapOk(await gw.router.chat("main-brain", rq()));
+    expect(main.response.text).toBe("主 Agent 正常");
+    expect(shared.calls).toHaveLength(3);
+  });
+
   it("熔断冷却后半开试探：成功则关闭断路器恢复主路由", async () => {
     const fp = fake("fp", [
       { kind: "server-error", status: 500 },
@@ -661,7 +687,7 @@ describe("计量（8.7）", () => {
 });
 
 describe("并发闸", () => {
-  it("maxConcurrentPerEndpoint=1 时同端点调用串行执行", async () => {
+  it("maxConcurrentPerEndpoint=1 时同端点的不同路由仍串行执行", async () => {
     let active = 0;
     let maxActive = 0;
     const provider: IModelProvider = {
@@ -681,14 +707,14 @@ describe("并发闸", () => {
       },
     };
     const { gw } = setup({
-      routes: { main: route("conc") },
+      routes: { gatekeeper: route("conc"), "main-brain": route("conc") },
       providers: { conc: provider },
       governance: { maxConcurrentPerEndpoint: 1 },
     });
     const [r1, r2, r3] = await Promise.all([
-      gw.router.chat("main", rq()),
-      gw.router.chat("main", rq()),
-      gw.router.chat("main", rq()),
+      gw.router.chat("gatekeeper", rq()),
+      gw.router.chat("main-brain", rq()),
+      gw.router.chat("gatekeeper", rq()),
     ]);
     expect(r1.ok && r2.ok && r3.ok).toBe(true);
     expect(maxActive).toBe(1);

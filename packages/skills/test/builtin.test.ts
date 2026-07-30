@@ -13,7 +13,7 @@ const actionNames = (rig: ReturnType<typeof createRig>): string[] =>
   rig.handle.ctl.actionLog().map((l) => l.action);
 
 describe("registerBuiltinSkills", () => {
-  it("注册全部 14 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
+  it("注册全部 15 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
     const registry = createSkillRegistry();
     registerBuiltinSkills(registry);
     const list = registry.list();
@@ -373,6 +373,64 @@ describe("survive.eat", () => {
     } else {
       expect.fail("expected precondition failure");
     }
+  });
+});
+
+describe("survive.stabilize", () => {
+  it("附近有敌对生物时优先撤退，不在威胁下进食", async () => {
+    const rig = createRig({
+      world: {
+        self: { health: 3, food: 12, position: { x: 2, y: 64, z: 0 } },
+        inventory: [{ name: "bread", count: 1 }],
+      },
+    });
+    rig.handle.ctl.spawnEntity({
+      id: 17,
+      kind: "zombie",
+      category: "hostile",
+      position: { x: 0, y: 64, z: 0 },
+      distance: 2,
+    });
+
+    const r = await rig.engine.invoke("survive.stabilize", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ action: "retreat", distance: 16 });
+    expect(actionNames(rig)).toEqual(["moveTo"]);
+  });
+
+  it("安全且饥饿未满时进食", async () => {
+    const rig = createRig({
+      world: { self: { health: 3, food: 14 }, inventory: [{ name: "bread", count: 1 }] },
+    });
+    const r = await rig.engine.invoke("survive.stabilize", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") {
+      expect(r.value).toMatchObject({ action: "eat", item: "bread", foodBefore: 14, foodAfter: 18 });
+    }
+    expect(actionNames(rig)).toEqual(["equip", "consume"]);
+  });
+
+  it("安全且达到自然恢复线时保持原地等待恢复", async () => {
+    const rig = createRig({
+      world: { self: { health: 3, food: 18 }, inventory: [{ name: "bread", count: 1 }] },
+    });
+    const r = await rig.engine.invoke("survive.stabilize", {}, { priority: "reflex" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toEqual({ action: "recover", health: 3, food: 18 });
+    expect(actionNames(rig)).toEqual([]);
+    expect(rig.handle.adapter.world.view().inventory()?.items).toEqual([{ name: "bread", count: 1 }]);
+  });
+
+  it("安全但缺少食物且无法自然恢复时明确失败", async () => {
+    const rig = createRig({ world: { self: { health: 3, food: 10 } } });
+    const r = await rig.engine.invoke("survive.stabilize", {}, { priority: "reflex" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed" && r.reason.kind === "precondition") {
+      expect(r.reason.missing).toBe("no-food");
+    } else {
+      expect.fail("应返回前置条件失败");
+    }
+    expect(actionNames(rig)).toEqual([]);
   });
 });
 

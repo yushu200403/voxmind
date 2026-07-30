@@ -16,7 +16,7 @@
  *  - 决策失败（模型层）：维持现状 + 退避重试，连环失败发 health.stuck(model-layer)；
  *  - 追踪：每决策一条 DecisionTrace → traceSink（player-runtime 经遥测上报控制面持久化）。
  */
-import type { Clock, IEventBus, ILogger, Rng, Unsub, VoxEvent } from "@voxmind/core";
+import type { Clock, IEventBus, ILogger, Rng, Unsub, Vec3, VoxEvent } from "@voxmind/core";
 import type { AppConfig } from "@voxmind/config";
 import type { IKnowledgeBase } from "@voxmind/knowledge";
 import type { ILongTermMemory, IWorkingMemory } from "@voxmind/memory";
@@ -305,8 +305,22 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
           count: 1,
         });
         mainBrain.notePreempt(); // 在途决策 goalOps 整体作废（3.10）
+        let args: Record<string, unknown> = {};
+        if (skillName === "survive.fleeDanger" && e.type === "perception.danger.lava") {
+          const position = (e.payload as { position?: unknown } | null)?.position;
+          if (position !== null && typeof position === "object") {
+            const candidate = position as Partial<Vec3>;
+            if (
+              typeof candidate.x === "number" && Number.isFinite(candidate.x) &&
+              typeof candidate.y === "number" && Number.isFinite(candidate.y) &&
+              typeof candidate.z === "number" && Number.isFinite(candidate.z)
+            ) {
+              args = { from: { x: candidate.x, y: candidate.y, z: candidate.z } };
+            }
+          }
+        }
         deps.skillEngine
-          .invoke(skillName, {}, {
+          .invoke(skillName, args, {
             priority: "reflex",
             ...(e.correlationId !== undefined ? { correlationId: e.correlationId } : {}),
           })

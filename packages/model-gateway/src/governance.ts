@@ -1,5 +1,5 @@
 /**
- * 治理管线（8.6）：按 endpoint 的并发闸（信号量）+ 熔断器（连续失败/半开）+
+ * 治理管线（8.6）：按 endpoint 的并发闸（信号量）+ 按调用域隔离的熔断器（连续失败/半开）+
  * withTimeout + withRetry（指数退避+抖动，仅可重试错误）。
  * 限流简化为并发闸（RPM/TPM 令牌桶推迟到有真实厂商配额数据后校准）。
  * @doc docs/08-model-layer.md#86-调用治理生产级必须
@@ -75,6 +75,9 @@ export type BreakerState = "closed" | "open" | "half-open";
 
 interface EndpointState {
   sem: Semaphore;
+}
+
+interface CircuitState {
   breaker: BreakerState;
   /** 连续可重试失败计数（成功清零）。 */
   failures: number;
@@ -86,6 +89,8 @@ export interface GovernedCallOpts {
   timeoutMs: number;
   /** 重试次数（总尝试 = retries + 1）。 */
   retries: number;
+  /** 熔断隔离域；省略时与 endpointId 相同，兼容端点级直接调用。 */
+  circuitKey?: string;
   signal?: AbortSignal;
 }
 
@@ -95,7 +100,7 @@ export interface IGovernance {
     call: (signal: AbortSignal) => Promise<Result<ChatResponse, ModelError>>,
     opts: GovernedCallOpts,
   ): Promise<Result<ChatResponse, ModelError>>;
-  breakerState(endpointId: string): BreakerState;
+  breakerState(circuitKey: string): BreakerState;
 }
 
 export function createGovernance(deps: {
@@ -110,30 +115,42 @@ export function createGovernance(deps: {
   const threshold = deps.opts?.breakerThreshold ?? 5;
   const cooldownMs = deps.opts?.breakerCooldownMs ?? 30_000;
   const sleeper = deps.sleeper ?? realSleeper;
-  const states = new Map<string, EndpointState>();
+  const endpointStates = new Map<string, EndpointState>();
+  const circuitStates = new Map<string, CircuitState>();
 
-  const stateFor = (endpointId: string): EndpointState => {
-    let st = states.get(endpointId);
+  const endpointStateFor = (endpointId: string): EndpointState => {
+    let st = endpointStates.get(endpointId);
     if (st === undefined) {
-      st = { sem: new Semaphore(maxConcurrent), breaker: "closed", failures: 0, openedAt: 0 };
-      states.set(endpointId, st);
+      st = { sem: new Semaphore(maxConcurrent) };
+      endpointStates.set(endpointId, st);
+    }
+    return st;
+  };
+
+  const circuitStateFor = (circuitKey: string): CircuitState => {
+    let st = circuitStates.get(circuitKey);
+    if (st === undefined) {
+      st = { breaker: "closed", failures: 0, openedAt: 0 };
+      circuitStates.set(circuitKey, st);
     }
     return st;
   };
 
   const attemptOnce = async (
     endpointId: string,
-    st: EndpointState,
+    circuitKey: string,
+    endpointState: EndpointState,
+    circuitState: CircuitState,
     call: (signal: AbortSignal) => Promise<Result<ChatResponse, ModelError>>,
     opts: GovernedCallOpts,
   ): Promise<Result<ChatResponse, ModelError>> => {
     // 熔断检查：打开且冷却未到 → 直接 provider-unavailable（不占并发、不计失败）
-    if (st.breaker === "open") {
-      if (deps.clock.monotonic() - st.openedAt < cooldownMs) {
+    if (circuitState.breaker === "open") {
+      if (deps.clock.monotonic() - circuitState.openedAt < cooldownMs) {
         return err({ kind: "provider-unavailable" });
       }
-      st.breaker = "half-open";
-      deps.logger.info("model.breaker.half-open", { endpointId });
+      circuitState.breaker = "half-open";
+      deps.logger.info("model.breaker.half-open", { endpointId, circuitKey });
     }
     let acquired = false;
     let result: Result<ChatResponse, ModelError>;
@@ -141,7 +158,7 @@ export function createGovernance(deps: {
       result = await withTimeout(
         async (sig) => {
           const combined = opts.signal === undefined ? sig : AbortSignal.any([sig, opts.signal]);
-          await st.sem.acquire(combined);
+          await endpointState.sem.acquire(combined);
           acquired = true;
           return await call(combined);
         },
@@ -155,21 +172,23 @@ export function createGovernance(deps: {
         throw e;
       }
     } finally {
-      if (acquired) st.sem.release();
+      if (acquired) endpointState.sem.release();
     }
     // 调用方主动取消不代表 Provider 故障；真实超时与可重试错误才参与熔断记账。
     if (!opts.signal?.aborted) {
       if (result.ok) {
-        st.failures = 0;
-        if (st.breaker !== "closed") deps.logger.info("model.breaker.closed", { endpointId });
-        st.breaker = "closed";
+        circuitState.failures = 0;
+        if (circuitState.breaker !== "closed") {
+          deps.logger.info("model.breaker.closed", { endpointId, circuitKey });
+        }
+        circuitState.breaker = "closed";
       } else if (isRetryableModelError(result.error)) {
-        st.failures += 1;
-        if (st.breaker === "half-open" || st.failures >= threshold) {
-          st.breaker = "open";
-          st.openedAt = deps.clock.monotonic();
-          st.failures = 0;
-          deps.logger.warn("model.breaker.open", { endpointId, error: result.error.kind });
+        circuitState.failures += 1;
+        if (circuitState.breaker === "half-open" || circuitState.failures >= threshold) {
+          circuitState.breaker = "open";
+          circuitState.openedAt = deps.clock.monotonic();
+          circuitState.failures = 0;
+          deps.logger.warn("model.breaker.open", { endpointId, circuitKey, error: result.error.kind });
         }
       }
     }
@@ -178,10 +197,12 @@ export function createGovernance(deps: {
 
   return {
     async execute(endpointId, call, opts) {
-      const st = stateFor(endpointId);
+      const circuitKey = opts.circuitKey ?? endpointId;
+      const endpointState = endpointStateFor(endpointId);
+      const circuitState = circuitStateFor(circuitKey);
       try {
         return await withRetryResult<ChatResponse, ModelError>(
-          () => attemptOnce(endpointId, st, call, opts),
+          () => attemptOnce(endpointId, circuitKey, endpointState, circuitState, call, opts),
           {
             policy: {
               maxAttempts: opts.retries + 1,
@@ -194,7 +215,7 @@ export function createGovernance(deps: {
             rng: deps.rng,
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
             onRetry: (e, attempt, delayMs) =>
-              deps.logger.warn("model.retry", { endpointId, attempt, delayMs, error: e.kind }),
+              deps.logger.warn("model.retry", { endpointId, circuitKey, attempt, delayMs, error: e.kind }),
           },
         );
       } catch (e) {
@@ -202,6 +223,6 @@ export function createGovernance(deps: {
         throw e;
       }
     },
-    breakerState: (endpointId) => stateFor(endpointId).breaker,
+    breakerState: (circuitKey) => circuitStateFor(circuitKey).breaker,
   };
 }

@@ -20,6 +20,7 @@ const SKILL_KEYS: Record<string, string> = {
   "place.block": "detail.skillName.placeBlock",
   "craft.item": "detail.skillName.craftItem",
   "smelt.item": "detail.skillName.smeltItem",
+  "survive.stabilize": "detail.skillName.surviveStabilize",
   "survive.eat": "detail.skillName.surviveEat",
   "survive.surface": "detail.skillName.surviveSurface",
   "survive.fleeDanger": "detail.skillName.surviveFleeDanger",

@@ -10,12 +10,14 @@ const templates: Record<string, string> = {
   "detail.trace.trigger.skillFinishedDetail": "技能执行结束：{{skill}}（{{result}}）· {{detail}}",
   "detail.trace.result.success": "成功",
   "detail.trace.result.failed": "失败",
+  "detail.trace.action.skill": "执行技能：{{name}}",
   "detail.trace.action.skillArgs": "执行技能：{{name}} · {{args}}",
   "detail.trace.action.waitTimed": "等待：{{reason}}（最长 {{seconds}} 秒）",
   "detail.trace.action.none": "无后续动作",
   "detail.trace.argSeparator": "，",
   "detail.skillName.gatherWood": "采集木材",
   "detail.skillName.navGoto": "前往目标",
+  "detail.skillName.surviveStabilize": "稳定危急状态",
   "detail.actionArg.target": "目标",
   "detail.actionArg.count": "数量",
   "detail.eventName.controlCommand": "控制指令",
@@ -77,6 +79,18 @@ describe("决策追踪前端文案", () => {
     });
 
     expect(formatTraceAction(item, t)).toBe("等待：等待掉落物生成（最长 12 秒）");
+  });
+
+  it("危急生命反射显示为中文技能名", () => {
+    const item = trace({
+      nextAction: "skill",
+      nextActionDetail: {
+        kind: "skill",
+        skill: { name: "survive.stabilize", args: {} },
+      },
+    });
+
+    expect(formatTraceAction(item, t)).toBe("执行技能：稳定危急状态");
   });
 
   it("历史摘要缺少触发信息时显示明确状态而不是横杠", () => {

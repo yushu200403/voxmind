@@ -19,6 +19,6 @@
 
 ## M1 技能集（registerBuiltinSkills）
 
-当前注册 14 项：nav.goto / nav.returnHome（home>bed>spawn 地标）/ gather.wood / mine.block / place.block（把背包方块放到附近地面并核验）/ craft.item（kb 真配方 + 缺料清单 + 工作台）/ smelt.item（产物或原料名均可 + 背包选燃料）/ survive.eat（熟食>面包>其他）/ survive.surface[reflex]（持续上浮到氧气恢复，不经过 pathfinder）/ survive.fleeDanger[reflex] / combat.retreat / collect.drops（简化：走近依赖自动拾取，背包核验）/ store.deposit / store.withdraw。全部：真实前置校验、响应 signal、执行后核验背包/世界状态。
+当前注册 15 项：nav.goto / nav.returnHome（home>bed>spawn 地标）/ gather.wood / mine.block / place.block（把背包方块放到附近地面并核验）/ craft.item（kb 真配方 + 缺料清单 + 工作台）/ smelt.item（产物或原料名均可 + 背包选燃料）/ survive.stabilize[reflex]（生命危急时按威胁、饥饿和食物状态选择撤退/进食/达到食物值 18 后等待恢复）/ survive.eat（熟食>面包>其他）/ survive.surface[reflex]（持续上浮到氧气恢复，不经过 pathfinder）/ survive.fleeDanger[reflex] / combat.retreat / collect.drops（简化：走近依赖自动拾取，背包核验）/ store.deposit / store.withdraw。全部：真实前置校验、响应 signal、执行后核验背包/世界状态。
 
 真实服务器的掉落物、合成结果和上浮后的氧气快照可能晚于动作回执到达；相关技能会在可中断的 2 秒窗口内等待状态同步。多产物配方按 `ceil(目标数量 / 单次产量)` 执行，允许实际产出超过目标数量。方块交互先接近到 4 格范围，再由 Adapter 的 `canDigBlock` 或放置原语做最终可执行性校验。

@@ -154,6 +154,7 @@ export function createRouter(deps: RouterDeps): IModelRouter {
 
   /** 执行单个候选（主路由或 fallback）：治理 + 计量。 */
   async function executeCandidate(
+    routeKey: RouteKey,
     cand: Candidate,
     route: RouteEntry,
     req: ChatRequest,
@@ -183,7 +184,12 @@ export function createRouter(deps: RouterDeps): IModelRouter {
         result = await deps.governance.execute(
           cand.endpointId,
           (sig) => provider.chat(providerReq, cand.model, sig),
-          { timeoutMs, retries, ...(signal !== undefined ? { signal } : {}) },
+          {
+            timeoutMs,
+            retries,
+            circuitKey: JSON.stringify([cand.endpointId, routeKey]),
+            ...(signal !== undefined ? { signal } : {}),
+          },
         );
       }
     }
@@ -327,14 +333,14 @@ export function createRouter(deps: RouterDeps): IModelRouter {
     }
     try {
       const main: Candidate = { adapter: route.adapter, endpointId: route.endpointId, model: route.model };
-      let last = await executeCandidate(main, route, effReq, false, opts?.signal);
+      let last = await executeCandidate(key, main, route, effReq, false, opts?.signal);
       if (last.ok) return last;
       if (opts?.signal?.aborted) return last;
       if (!shouldFallback(last.error)) return last;
 
       for (const fb of route.fallbacks ?? []) {
         if (opts?.signal?.aborted) return last;
-        const r = await executeCandidate(fb, route, effReq, true, opts?.signal);
+        const r = await executeCandidate(key, fb, route, effReq, true, opts?.signal);
         if (r.ok) return r;
         last = r;
         // fallback 自身遇到不可转移错误（auth/bad-request 等）就不再向后试

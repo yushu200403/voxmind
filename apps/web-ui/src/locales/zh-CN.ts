@@ -207,6 +207,7 @@ export const zhCN = {
   "detail.skillName.placeBlock": "放置方块",
   "detail.skillName.craftItem": "合成物品",
   "detail.skillName.smeltItem": "熔炼物品",
+  "detail.skillName.surviveStabilize": "稳定危急状态",
   "detail.skillName.surviveEat": "进食恢复",
   "detail.skillName.surviveSurface": "上浮换气",
   "detail.skillName.surviveFleeDanger": "逃离危险",

@@ -1065,23 +1065,38 @@ describe("sayToPlayer 与人设润色", () => {
 });
 
 describe("反射层集成（REFLEX）", () => {
-  it("criticalDrop → 引擎 reflex 优先级执行 survive.eat，完成后必触发一轮决策", async () => {
+  it("criticalDrop → 引擎 reflex 优先级执行 survive.stabilize，完成后必触发一轮决策", async () => {
     const rig = createRig();
     rig.cognition.start();
     rig.bus.publish("test", "perception.health.criticalDrop", { health: 3 });
     await flush();
     expect(rig.engine.invocations.length).toBe(1);
-    expect(rig.engine.invocations[0]?.name).toBe("survive.eat");
+    expect(rig.engine.invocations[0]?.name).toBe("survive.stabilize");
     expect(rig.engine.invocations[0]?.opts?.priority).toBe("reflex");
     // 反射结束触发新决策，digest 里有反射记录
     expect(rig.traces.length).toBe(1);
     expect(rig.traces[0]?.trigger).toBe("skill-finished");
     expect(rig.traces[0]?.triggerDetail).toMatchObject({
       kind: "skill-finished",
-      skill: "survive.eat",
+      skill: "survive.stabilize",
       ok: true,
     });
-    expect(userTextOf(rig.fpMain, 0)).toContain("反射触发 survive.eat");
+    expect(userTextOf(rig.fpMain, 0)).toContain("反射触发 survive.stabilize");
+  });
+
+  it("岩浆反射把危险位置作为 fleeDanger 的 from 参数提交", async () => {
+    const rig = createRig();
+    rig.cognition.start();
+    rig.bus.publish("test", "perception.danger.lava", {
+      position: { x: 12, y: 63, z: -4 },
+    });
+    await flush();
+
+    expect(rig.engine.invocations[0]).toMatchObject({
+      name: "survive.fleeDanger",
+      args: { from: { x: 12, y: 63, z: -4 } },
+      opts: { priority: "reflex" },
+    });
   });
 
   it("决策在途被反射抢占：本轮 goalOps 整体作废", async () => {
@@ -1110,7 +1125,7 @@ describe("反射层集成（REFLEX）", () => {
     expect(first?.summary.outcome).toBe("preempted");
     expect(first?.summary.goalChanged).toBe(false);
     // 引擎只收到反射技能，被抢占轮的 mine.block 未提交
-    expect(rig.engine.invocations.map((i) => i.name)).toEqual(["survive.eat"]);
+    expect(rig.engine.invocations.map((i) => i.name)).toEqual(["survive.stabilize"]);
     // 反射完成续跑了新一轮决策
     expect(rig.traces.length).toBeGreaterThanOrEqual(2);
   });
@@ -1131,7 +1146,7 @@ describe("反射层集成（REFLEX）", () => {
     rig.engine.runningName = null;
     rig.cognition.wake({ kind: "recovery", note: "反射终态后统一复核" });
     await flush();
-    expect(userTextOf(rig.fpMain, 0)).toContain("新的 survive.eat 保命证据已归并");
+    expect(userTextOf(rig.fpMain, 0)).toContain("新的 survive.stabilize 保命证据已归并");
   });
 });
 

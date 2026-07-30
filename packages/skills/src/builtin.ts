@@ -113,6 +113,7 @@ const FOOD_PRIORITY = [
 ];
 
 const FLEE_DISTANCE = 16;
+const NATURAL_REGEN_FOOD_LEVEL = 18;
 
 // ── 结果/前置构造助手 ────────────────────────────────────
 function success<R>(value: R, observations?: string): SkillResult<R> {
@@ -578,6 +579,58 @@ const surviveEat: ISkill<SurviveEatArgs, { item: string; foodBefore: number; foo
   },
 };
 
+// ── survive.stabilize ────────────────────────────────────
+const surviveStabilizeSchema = z.object({});
+type SurviveStabilizeArgs = z.infer<typeof surviveStabilizeSchema>;
+type SurviveStabilizeResult =
+  | { action: "retreat"; distance: number }
+  | { action: "eat"; item: string; foodBefore: number; foodAfter: number }
+  | { action: "recover"; health: number; food: number };
+
+const surviveStabilize: ISkill<SurviveStabilizeArgs, SurviveStabilizeResult> = {
+  name: "survive.stabilize",
+  description: "生命危急时按当前世界状态选择撤退、进食或等待自然恢复；全程使用确定性规则，不调用模型。",
+  argsSchema: surviveStabilizeSchema,
+  tags: ["reflex", "interruptible"],
+  preconditions(_args, ctx) {
+    return ctx.world.self() === null ? preFail("self-state") : ok(undefined);
+  },
+  async run(_args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const self = ctx.world.self();
+    if (self === null) return failed({ kind: "precondition", missing: "self-state" }, true);
+
+    const hostile = ctx.world.nearestEntity({ category: "hostile" });
+    if (hostile !== null) {
+      const retreated = await fleeFrom(ctx, hostile.position);
+      if (retreated.status !== "success") return retreated;
+      return success(
+        { action: "retreat", distance: retreated.value.distance },
+        retreated.observations ?? "生命危急，已撤离附近威胁",
+      );
+    }
+
+    if (self.food >= NATURAL_REGEN_FOOD_LEVEL) {
+      return success(
+        { action: "recover", health: self.health, food: self.food },
+        `当前无持续威胁且饥饿值已达到自然恢复线（${self.food}），保持安全并等待生命恢复`,
+      );
+    }
+
+    if (firstInInventory(ctx, FOOD_PRIORITY) !== null) {
+      const eaten = await surviveEat.run({}, ctx);
+      if (eaten.status !== "success") return eaten;
+      return success({ action: "eat", ...eaten.value }, eaten.observations);
+    }
+
+    return failed(
+      { kind: "precondition", missing: "no-food" },
+      true,
+      `生命危急且饥饿值为 ${self.food}，但背包中没有可用食物`,
+    );
+  },
+};
+
 // ── survive.surface ──────────────────────────────────────
 const surviveSurfaceSchema = z.object({});
 type SurviveSurfaceArgs = z.infer<typeof surviveSurfaceSchema>;
@@ -793,6 +846,7 @@ export const BUILTIN_SKILL_NAMES = [
   "place.block",
   "craft.item",
   "smelt.item",
+  "survive.stabilize",
   "survive.eat",
   "survive.surface",
   "survive.fleeDanger",
@@ -810,6 +864,7 @@ export function registerBuiltinSkills(registry: ISkillRegistry): void {
   registry.register(toRegistrable(placeBlock));
   registry.register(toRegistrable(craftItem));
   registry.register(toRegistrable(smeltItem));
+  registry.register(toRegistrable(surviveStabilize));
   registry.register(toRegistrable(surviveEat));
   registry.register(toRegistrable(surviveSurface));
   registry.register(toRegistrable(fleeDanger));

@@ -196,7 +196,7 @@ interface ToolCall { id: string; name: string; args: unknown; }   // args 经 sc
 
 ```
 resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
-   → circuitBreaker(perProvider) → rateLimit/concurrency(perProvider)
+   → circuitBreaker(endpoint+route) → rateLimit/concurrency(endpoint)
    → adapter.chat → normalize → meter(usage/cost) → validate(schema) → return
 ```
 
@@ -204,8 +204,8 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 |------|------|
 | **超时** | 每次尝试可按角色配置；并发闸排队与真实 Provider 请求共享同一个超时窗口，超时即中断（联动 09） |
 | **重试** | 对**可重试错误**（429/5xx/网络/超时）指数退避 + 抖动；不可重试（鉴权/参数/内容策略）直接失败 |
-| **熔断** | 按 Provider 熔断：连续失败达阈值 → 打开断路器，一段时间内直接走 fallback，避免拖垮 |
-| **限流/并发** | 当前按 Provider 执行并发闸；排队响应取消和超时。RPM/TPM 令牌桶待有真实配额数据后校准 |
+| **熔断** | 按“端点 + 路由键”隔离：连续失败达阈值 → 只打开该 Agent 路由的断路器，一段时间内直接走 fallback；同端点的 Gatekeeper 超时不会连带熔断主 Agent |
+| **限流/并发** | 当前按端点共享并发闸，不因路由隔离而放宽供应商总并发；排队响应取消和超时。RPM/TPM 令牌桶待有真实配额数据后校准 |
 | **预算护栏** | 单次、按 Agent/路由每小时、每玩家每小时的 Token 预算，以及有单价时的美元预算；当前超预算直接拒绝并告警 |
 | **重复请求控制** | 只对尚未得到响应、且尚未提交游戏副作用的同一请求做有限重试。模型调用可能重复计费，不宣称幂等；完成响应按 request id 去重消费 |
 | **随机性来源** | 退避抖动等需要的随机性由平台 `Rng`（注入种子）提供，禁止裸 `Math.random`（可复现/可测，见 16） |

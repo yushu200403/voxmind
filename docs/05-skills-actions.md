@@ -95,7 +95,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 | `mineflayer-pvp` | `combat.attack`, `combat.retreat` | 仅基础战斗候选，不直接承诺末影龙战斗 |
 | `minecrafthawkeye`（第三方） | `combat.ranged(target)` | 远程瞄准无成熟 PrismarineJS 官方插件；自研弹道计算为首选实现路径，该库仅为候选（00/10），未进入支持矩阵 `verified` 前不得依赖 |
 | `mineflayer-tool` | `tool.equipBest(target)` | 候选；必须核验 1.21.1、附魔、耐久与不可采集方块 |
-| `mineflayer-auto-eat` | `survive.eat`（含反射版） | 第三方候选；不可用时回退到 Mineflayer 原生装备/使用物品 |
+| `mineflayer-auto-eat` | `survive.eat`（由 `survive.stabilize` 按需调用） | 第三方候选；不可用时回退到 Mineflayer 原生装备/使用物品 |
 | `mineflayer-armor-manager` | `equip.bestArmor` | 第三方候选；不可用时由确定性装备评分替代 |
 | 原生 API（dig/placeBlock/craft/openContainer/…） | 对应原语 | 由 Adapter 收敛版本差异 |
 
@@ -109,13 +109,14 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 
 > 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
 > [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
-> `survive.fleeDanger`，溺水使用 `survive.surface`，已有 `combat.retreat`，尚无常驻
+> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`，已有 `combat.retreat`，尚无常驻
 > `combat.defend` / `combat.attack` 决策循环。
 
 ### 生存与自保（reflex/reactive）
-- `survive.eat` `[核心]`：饥饿/回血进食（含反射版，不经 LLM）。
+- `survive.stabilize` `[核心][reflex]`：生命危急的确定性入口；附近有敌对生物时先撤退，安全且低于 Java 版自然恢复线、有食物时进食，饥饿值达到 `18` 时保持安全等待恢复；不经 LLM。
+- `survive.eat` `[核心]`：从背包按优先级选择食物并进食、核验饥饿值恢复。
 - `survive.surface` `[核心][reflex]`：溺水时持续按住跳跃上浮，观测到氧气开始恢复即成功；不经过 pathfinder，结束、中断和超时路径都必须释放控制键。
-- `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻。
+- `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻；岩浆反射使用事件中的实际位置作为危险源。
 - `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
 - `survive.shelter` `[核心]`：紧急筑墙/挖洞过夜。
@@ -195,7 +196,7 @@ type FailureReason =
 - **物理/规则可行性**：拒绝执行不可能动作（如合成不存在的物品、挖基岩、无梯无水从高处硬走）。校验优先于尝试。
 - **危险操作确认**：`dangerous` 标签技能（挖脚下方块、临岩浆作业、丢弃贵重物、跳伞）需满足额外安全条件或经更高确认。
 - **服务器策略可配置**：默认不增加 Mineflayer 之外的固定行为限制；部署者可按目标服务器规则配置攻击、聊天和交互频率。被踢或拒绝时记录原因并暂停自动重连风暴，不臆测一定是反作弊。
-- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占进入相应保命技能。敌对/岩浆等撤离使用 `survive.fleeDanger`，进食使用 `survive.eat`，溺水只使用 `survive.surface`。
+- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占 `survive.stabilize`，由当前威胁、饥饿和食物状态决定撤退、进食或在达到自然恢复线后等待恢复。敌对/岩浆等撤离使用 `survive.fleeDanger`，溺水只使用 `survive.surface`。
 - **越权拒绝**：技能只能用 `SkillContext` 暴露的能力；无法触达配置/网络/文件系统（最小权限）。
 - **资源保护**：高价值物品操作前做快照和意图记录，操作后复核。Minecraft 容器没有跨客户端事务与可靠回滚，失败时只能重新观测、补偿或报告人工处理。
 

@@ -72,7 +72,7 @@ export function createGatekeeper(deps: {
   const tier0 = (e: VoxEvent): GatekeeperVerdict | null => {
     switch (e.type) {
       case "perception.health.criticalDrop":
-        return reflex("survive.eat", "生命危急，反射进食");
+        return reflex("survive.stabilize", "生命危急，立即执行确定性稳定策略");
       case "perception.danger.lava":
         return reflex("survive.fleeDanger", "身处岩浆，反射逃离");
       case "perception.danger.drowning":

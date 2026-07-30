@@ -5,13 +5,14 @@ import { describe, expect, it } from "vitest";
 import { createRig, evt } from "./helpers";
 
 describe("Gatekeeper Tier0 反射（纯代码）", () => {
-  it("生命危急 → REFLEX survive.eat（tier 0）", async () => {
+  it("生命危急 → REFLEX survive.stabilize（tier 0）", async () => {
     const rig = createRig();
     const v = await rig.cognition.gatekeeper.judge(evt("perception.health.criticalDrop", { health: 3 }));
     expect(v.disposition).toBe("REFLEX");
-    expect(v.reflexSkill).toBe("survive.eat");
+    expect(v.reflexSkill).toBe("survive.stabilize");
     expect(v.priority).toBe("reflex");
     expect(v.tier).toBe(0);
+    expect(rig.fpGate.calls).toHaveLength(0);
   });
 
   it("岩浆 → REFLEX survive.fleeDanger", async () => {
