@@ -52,6 +52,7 @@ describe("决策循环：工具循环与决策应用", () => {
     expect(rig.traces.length).toBe(1);
     const t = rig.traces[0];
     expect(t?.trigger).toBe("player-command");
+    expect(t?.triggerDetail).toEqual({ kind: "player-command", text: "去做一把铁镐" });
     expect(t?.summary.nextAction).toBe("skill");
     expect(t?.summary.goalChanged).toBe(true);
     expect(t?.detail.toolCalls.length).toBe(1);
@@ -934,6 +935,11 @@ describe("反射层集成（REFLEX）", () => {
     // 反射结束触发新决策，digest 里有反射记录
     expect(rig.traces.length).toBe(1);
     expect(rig.traces[0]?.trigger).toBe("skill-finished");
+    expect(rig.traces[0]?.triggerDetail).toMatchObject({
+      kind: "skill-finished",
+      skill: "survive.eat",
+      ok: true,
+    });
     expect(userTextOf(rig.fpMain, 0)).toContain("反射触发 survive.eat");
   });
 

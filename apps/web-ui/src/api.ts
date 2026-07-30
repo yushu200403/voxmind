@@ -155,6 +155,12 @@ export interface PlayerTokenUsage {
   total: TokenUsageBreakdown;
 }
 
+export interface WebAuthSession {
+  role: "admin" | "guest";
+  csrfToken?: string;
+  expiresAt?: number;
+}
+
 /** 决策追踪条目（protocol.TraceItem 对齐）。 */
 export interface TraceItem {
   id: string;
@@ -609,10 +615,23 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+let apiCsrfToken: string | undefined;
+let apiAccessDeniedHandler: (() => void) | undefined;
+
+/** CSRF 只保存在当前页面内存，不写入 localStorage/sessionStorage。 */
+export function setApiCsrfToken(token: string | undefined): void {
+  apiCsrfToken = token;
+}
+
+export function setApiAccessDeniedHandler(handler: (() => void) | undefined): void {
+  apiAccessDeniedHandler = handler;
 }
 
 function extractErrorMessage(body: unknown): string | undefined {
@@ -628,16 +647,56 @@ function extractErrorMessage(body: unknown): string | undefined {
   );
 }
 
+function extractErrorCode(body: unknown): string | undefined {
+  const rec = asRecord(body);
+  const errRec = rec === null ? null : asRecord(rec["error"]);
+  return errRec === null ? undefined : str(errRec["code"]);
+}
+
+function normalizeWebAuthSession(raw: unknown): WebAuthSession | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const role = oneOf(rec["role"], ["admin", "guest"] as const);
+  if (role === undefined) return null;
+  if (role === "guest") return { role };
+  const csrfToken = str(rec["csrfToken"]);
+  const expiresAt = timestamp(rec["expiresAt"]);
+  if (csrfToken === undefined || expiresAt === undefined) return null;
+  return { role, csrfToken, expiresAt };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const headers = new Headers(init?.headers);
+  if (
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS" &&
+    apiCsrfToken !== undefined
+  ) {
+    headers.set("x-voxmind-csrf", apiCsrfToken);
+  }
   try {
-    res = await fetch(API_BASE + path, init);
+    res = await fetch(API_BASE + path, {
+      ...init,
+      credentials: "same-origin",
+      headers,
+    });
   } catch (e) {
     throw new ApiError(0, e instanceof Error ? e.message : "network error");
   }
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => undefined);
-    throw new ApiError(res.status, extractErrorMessage(body) ?? `HTTP ${String(res.status)}`);
+    const code = extractErrorCode(body);
+    if (code === "auth.read-only" || code === "auth.csrf") {
+      apiAccessDeniedHandler?.();
+    }
+    throw new ApiError(
+      res.status,
+      extractErrorMessage(body) ?? `HTTP ${String(res.status)}`,
+      code,
+    );
   }
   if (res.status === 204) return undefined as T;
   const json: unknown = await res.json().catch(() => undefined);
@@ -656,6 +715,24 @@ function post<T>(path: string, body: unknown = {}): Promise<T> {
 const pid = (id: string): string => encodeURIComponent(id);
 
 export const api = {
+  async getAuthSession(): Promise<WebAuthSession> {
+    const raw = await request<unknown>("/auth/session");
+    const session = normalizeWebAuthSession(raw);
+    if (session === null) throw new ApiError(0, "管理员会话响应格式无效");
+    return session;
+  },
+
+  async login(password: string): Promise<WebAuthSession> {
+    const raw = await post<unknown>("/auth/login", { password });
+    const session = normalizeWebAuthSession(raw);
+    if (session === null || session.role !== "admin") {
+      throw new ApiError(0, "管理员登录响应格式无效");
+    }
+    return session;
+  },
+
+  logout: (): Promise<void> => post<void>("/auth/logout"),
+
   async listPlayers(): Promise<PlayerSummary[]> {
     const raw = await request<unknown>("/players");
     return toArray(raw)

@@ -18,7 +18,7 @@
 | Windows 本地源码运行 | 已实现、M1 试运行 | 由 `start-voxmind.example.bat` 复制出的本机脚本，或 Node + tsx 启动控制面 |
 | 便携一键整合包 | 未交付 | 尚未自带 Node 运行时、首启向导或升级/回滚器 |
 | Docker / PostgreSQL | 未验收 | 当前仓库不能据设计章节宣称 Compose 已可用 |
-| 远程 Web 部署 | 未验收 | 登录、HTTPS、备份与恢复仍待实现和实测 |
+| 远程 Web 部署 | 部分实现 | 单管理员登录与游客只读已实现并自动化验证；HTTPS 反代、备份恢复和公网长稳仍待交付验收 |
 
 **统一原则 `[必须]`：**
 - **同一制品、不同拼装**：核心包不因部署形态分叉；差异只在「打包 + 启动 + 配置」。
@@ -30,9 +30,10 @@
 
 1. 复制 `config/global.example.json` 为被 Git 忽略的 `config/local.json`；也可设置
    `VOXMIND_CONFIG` 指向另一份 JSON。
-2. 复制 `.env.example` 为 `.env`，只在其中写 `apiKeyEnv` 对应的真实模型密钥。不得把密钥
-   写入 JSON、日志或仓库。`.env.example` 同时列出模型小时 Token、主 Agent 往返/工具轮/
-   整轮超时、输入预算和研究 Agent 上限；默认值偏保守，可按实测延迟与成本调整。
+2. 复制 `.env.example` 为 `.env`，设置 12–256 位 `VOXMIND_WEB_PASSWORD`，并写入
+   `apiKeyEnv` 对应的真实模型密钥。不得把密码或密钥写入 JSON、日志或仓库。`.env.example`
+   同时列出管理员会话时长、反代信任、模型小时 Token、主 Agent 往返/工具轮/整轮超时、
+   输入预算和研究 Agent 上限；默认值偏保守，可按实测延迟与成本调整。
 3. Windows 可将根 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击；命令行入口是：
 
    ```powershell
@@ -47,6 +48,8 @@
 
 模型 API Key 只由控制面 Model Gateway 读取，不下发 Player Runtime。`offline` 登录无令牌；
 Microsoft 登录凭据缓存在每玩家隔离的 `mc-profiles` 目录，必须与普通运行数据同等保护。
+Web 管理员密码由 `.env` 持久化；控制面启动后只持有 scrypt 摘要。管理员会话只存在控制面
+内存，默认 12 小时且控制面重启后失效，部署迁移无需也不应复制会话。
 
 ---
 
@@ -56,7 +59,8 @@ Microsoft 登录凭据缓存在每玩家隔离的 `mc-profiles` 目录，必须�
 
 - **打包基线**：便携 Node.js 运行时 + 已构建应用 + 启动器。首期不押注已停止维护的单文件工具；Node SEA 只有在 SQLite 原生依赖、动态资源和跨平台签名全部通过测试后才可作为后续优化。
 - **内容**：可执行/启动脚本、内置 KB 产物（`data/kb`，07.9）、默认配置、i18n 资源、示例。
-- **启动**：一条命令/双击 → 起控制面 → 本地回环开 Web UI（默认 `127.0.0.1:PORT`，单用户免登但绑定本地）→ 进入首启向导（见下）。
+- **启动**：一条命令/双击 → 起控制面 → 本地回环开 Web UI（默认
+  `127.0.0.1:PORT`）→ 输入管理员密码或以游客只读进入 → 进入首启向导（见下）。
 - **首启向导 `[必须]`**：引导填「服务器地址 + 至少一个模型 Provider 的 Key（或指向本地模型）」，并逐项执行预检，全部通过后才允许创建玩家：
   - **Node 版本**：校验运行时版本满足 `engines` 要求（13.7）；
   - **MC 服务器可达性与版本**：ping + 版本探测，非 1.21.1 时给出明确的不兼容提示（00.4）；
@@ -111,7 +115,11 @@ volumes: { postgres-data: {} }
 
 在 Docker 基础上强化：
 - **接入层**：反向代理（Caddy/Traefik/nginx）做 **TLS（HTTPS/WSS）** 终止、路由、限流。
-- **认证/授权**：默认单管理员登录；多租户/RBAC 不在首期范围（11.6）。
+- **认证/授权**：必须设置 `.env` 管理员密码；游客只有安全方法和只读 WS，所有写 API 由
+  控制面校验会话与 CSRF。登录失败按来源 IP 限速；多租户/RBAC 不在首期范围（11.6）。
+- **代理信任**：只有反向代理来源受网络策略限制、控制面无法被客户端直接访问时，才设置
+  `VOXMIND_WEB_TRUST_PROXY=true`，以便根据 `X-Forwarded-Proto: https` 添加 Secure Cookie。
+  直接暴露控制面时信任任意转发头会破坏来源 IP 限速与协议判断，禁止开启。
 - **密钥**：模型密钥只注入 control-plane 内的 Model Gateway；Runtime 不接收模型密钥（12.5）。
 - **可观测**：指标导出（Prometheus 友好）、集中日志、告警（13.6）。
 - **数据库**：沿用 Compose 中必需的 PostgreSQL；上线前必须完成迁移、备份与恢复演练。

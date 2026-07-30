@@ -18,6 +18,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { CreatePlayerModal } from "./CreatePlayerModal";
 import { useToast } from "./Toast";
 import { StatBar, StatusBadge } from "./widgets";
+import { useAuth } from "../auth";
 
 interface Props {
   ws: WsClient;
@@ -31,9 +32,16 @@ type PendingAction =
 export function PlayerList({ ws, onOpenPlayer }: Props) {
   const { t } = useTranslation();
   const toast = useToast();
+  const { isAdmin } = useAuth();
   const [players, setPlayers] = useState<PlayerSummary[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+
+  useEffect(() => {
+    if (isAdmin) return;
+    setShowCreate(false);
+    setPendingAction(null);
+  }, [isAdmin]);
 
   const refresh = useCallback(() => {
     api
@@ -100,6 +108,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
 
   const doAction = useCallback(
     (action: () => Promise<unknown>, okKey: string) => {
+      if (!isAdmin) return;
       action()
         .then(() => {
           toast(t(okKey));
@@ -110,7 +119,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
           toast(t("toast.fetchError", { message }), "error");
         });
     },
-    [refresh, t, toast],
+    [isAdmin, refresh, t, toast],
   );
 
   const counts = useMemo(() => {
@@ -126,6 +135,10 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
   }, [players]);
 
   const confirmPending = () => {
+    if (!isAdmin) {
+      setPendingAction(null);
+      return;
+    }
     const pending = pendingAction;
     setPendingAction(null);
     if (pending === null) return;
@@ -146,6 +159,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
         <button
           type="button"
           className="btn btn-inverse"
+          disabled={!isAdmin}
           onClick={() => {
             setShowCreate(true);
           }}
@@ -185,6 +199,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
                   <PlayerRow
                     key={player.id}
                     player={player}
+                    canWrite={isAdmin}
                     onOpen={() => {
                       onOpenPlayer(player);
                     }}
@@ -208,7 +223,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
         )}
       </section>
 
-      {showCreate ? (
+      {showCreate && isAdmin ? (
         <CreatePlayerModal
           onClose={() => {
             setShowCreate(false);
@@ -221,7 +236,7 @@ export function PlayerList({ ws, onOpenPlayer }: Props) {
       ) : null}
 
       <ConfirmDialog
-        open={pendingAction !== null}
+        open={isAdmin && pendingAction !== null}
         title={
           pendingAction?.kind === "delete"
             ? t("players.confirmDeleteTitle")
@@ -258,6 +273,7 @@ function SummaryCell({ label, value }: { label: string; value: number }) {
 
 interface RowProps {
   player: PlayerSummary;
+  canWrite: boolean;
   onOpen: () => void;
   onStart: () => void;
   onStop: () => void;
@@ -265,7 +281,15 @@ interface RowProps {
   onDelete: () => void;
 }
 
-function PlayerRow({ player, onOpen, onStart, onStop, onRestart, onDelete }: RowProps) {
+function PlayerRow({
+  player,
+  canWrite,
+  onOpen,
+  onStart,
+  onStop,
+  onRestart,
+  onDelete,
+}: RowProps) {
   const { t } = useTranslation();
   const heartbeat =
     player.lastHeartbeatTs === undefined
@@ -319,16 +343,36 @@ function PlayerRow({ player, onOpen, onStart, onStop, onRestart, onDelete }: Row
       </td>
       <td data-label={t("players.column.actions")}>
         <div className="row-actions">
-          <button type="button" className="btn btn-compact" disabled={!canStart} onClick={onStart}>
+          <button
+            type="button"
+            className="btn btn-compact"
+            disabled={!canWrite || !canStart}
+            onClick={onStart}
+          >
             {t("players.action.start")}
           </button>
-          <button type="button" className="btn btn-compact" disabled={!canStop} onClick={onStop}>
+          <button
+            type="button"
+            className="btn btn-compact"
+            disabled={!canWrite || !canStop}
+            onClick={onStop}
+          >
             {t("players.action.stop")}
           </button>
-          <button type="button" className="btn btn-compact" disabled={!canStop} onClick={onRestart}>
+          <button
+            type="button"
+            className="btn btn-compact"
+            disabled={!canWrite || !canStop}
+            onClick={onRestart}
+          >
             {t("players.action.restart")}
           </button>
-          <button type="button" className="btn btn-compact" onClick={onDelete}>
+          <button
+            type="button"
+            className="btn btn-compact"
+            disabled={!canWrite}
+            onClick={onDelete}
+          >
             {t("players.action.delete")}
           </button>
         </div>

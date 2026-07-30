@@ -22,6 +22,7 @@ import { createCostMeterSink } from "./orchestrator";
 import { resolveControlPlanePaths } from "./paths";
 import { reconcileOrphanedPlayers } from "./reconcile";
 import type { HostLink } from "./shared";
+import { loadWebAuthConfig } from "./web-auth";
 
 async function main(): Promise<void> {
   const paths = resolveControlPlanePaths(import.meta.url, process.env["VOXMIND_CONFIG"]);
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
   }
   const config = cfgResult.value;
   const cfg = config.current();
+  const webAuth = loadWebAuthConfig(process.env);
 
   const clock = systemClock;
   const rng = systemRng();
@@ -105,6 +107,7 @@ async function main(): Promise<void> {
     clock,
     idGen,
     logger,
+    webAuth,
     ...(hasWebUi ? { staticRoot } : {}),
   });
 

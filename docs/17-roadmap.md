@@ -66,7 +66,9 @@
 
 ### M8 · 部署与发布加固（Release Hardening）
 **目标**：把已验证能力做成可升级、可恢复的产品，不增加内部组队范围。
-- 交付：便携 Node 一键包；`web-ui + control-plane + runtime-host + PostgreSQL` Compose；HTTPS/单管理员登录；备份恢复与回滚手册；告警；四模型协议金丝雀；提示词评测固化。
+- 交付：便携 Node 一键包；`web-ui + control-plane + runtime-host + PostgreSQL` Compose；
+  HTTPS 与现有单管理员登录的上线验收；备份恢复与回滚手册；告警；四模型协议金丝雀；
+  提示词评测固化。
 - 验收：本地 SQLite 与 Docker PostgreSQL 两种形态均完成安装、升级、备份、清空、恢复、回滚；发布门禁与 72 小时长稳通过。多个 AI 仍独立运行，仅通过游戏聊天交流。
 
 ---

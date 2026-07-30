@@ -151,10 +151,27 @@ export interface AgentDef {
 }
 
 // ── 决策追踪（3.13）───────────────────────────────────
+export type DecisionTriggerDetail =
+  | { kind: "event"; eventType: string }
+  | { kind: "skill-finished"; skill: string; ok: boolean; detail?: string }
+  | {
+      kind: "situation";
+      key: string;
+      revision: number;
+      lane: SituationLane;
+      summary: string;
+    }
+  | { kind: "buffer-threshold" }
+  | { kind: "periodic" }
+  | { kind: "player-command"; text: string }
+  | { kind: "recovery"; note: string };
+
 export interface DecisionTrace {
   id: string;
   ts: number;
   trigger: string;
+  /** 供追踪界面解释本轮为何被唤醒；旧记录可能没有该字段。 */
+  triggerDetail?: DecisionTriggerDetail;
   correlationId: string;
   summary: {
     reasoningDigest: string;

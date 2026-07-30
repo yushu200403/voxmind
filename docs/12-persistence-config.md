@@ -145,6 +145,9 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
   `VOXMIND_AGENT_MAX_INPUT_TOKENS`、`VOXMIND_AGENT_OUTPUT_RESERVE_TOKENS`、
   `VOXMIND_RESEARCH_MAX_TOOL_STEPS`、`VOXMIND_RESEARCH_MAX_MODEL_ROUNDS`。
 - 认知权限与记忆：`VOXMIND_ALLOW_SERVER_COMMANDS`、`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT`。
+- Web 控制台安全：`VOXMIND_WEB_PASSWORD`、`VOXMIND_WEB_SESSION_HOURS`、
+  `VOXMIND_WEB_TRUST_PROXY` 由 control-plane 进程入口一次性读取，故意不进入可由
+  `/config` 返回或热更的 `AppConfig`；修改后必须重启控制面。
 
 Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预算为正整数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`、`schedulerTickMs ≤ p1MaxWaitMs`，以及主/研究工具轮数必须小于各自模型往返数、输出预留必须小于输入预算；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
 
@@ -156,9 +159,12 @@ Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预
 
 ## 12.5 密钥管理 `[必须]`
 
-- **来源**：LLM API Key、MC 正版账号凭据、Web 部署的会话密钥——**只经环境变量/密钥文件/密钥管理服务**注入，**绝不入库明文、绝不进 UI、绝不进日志**（08/11 呼应）。
+- **来源**：LLM API Key、MC 正版账号凭据、Web 管理员密码——**只经环境变量/密钥文件/密钥管理服务**注入，**绝不入库明文、绝不进 UI、绝不进日志**（08/11 呼应）。
 - **模型密钥边界**：LLM Key 仅由控制面的 Model Gateway 读取，绝不下发 Player Runtime。Runtime 只使用内部模型协议。
 - **Minecraft 凭据边界**：默认 offline 无令牌；Microsoft 模式由对应 Runtime 使用每玩家隔离的 `profilesFolder` 缓存。缓存目录必须限制文件权限、支持删除/重新授权，并且不经 UI 返回令牌内容。
+- **Web 凭据边界**：管理员密码保存在被 Git 忽略的 `.env`；控制面只保留随机盐 scrypt
+  摘要。随机会话 Token 通过 HttpOnly Cookie 下发，服务端只存 Token 哈希；CSRF 只保存在
+  页面内存。会话不入库，控制面重启或密码轮换后需要重新登录。
 - **脱敏**：日志/审计/遥测对密钥与敏感字段自动脱敏（16 日志规范）。
 - **轮换**：支持密钥轮换（改配置/重启相关组件）；正版 token 自动刷新（10.8）。
 - **多端点凭据**：按 `endpointId` 分别配置并绑定四类 adapter（08）。

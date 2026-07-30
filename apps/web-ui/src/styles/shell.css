@@ -37,8 +37,8 @@
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border: 1px solid var(--line);
   display: block;
 }
@@ -49,6 +49,7 @@
 }
 
 .connection-indicator,
+.topbar-auth,
 .topbar-field {
   min-width: 0;
   border-left: 1px solid var(--line);
@@ -58,13 +59,52 @@
 
 .connection-indicator {
   gap: 8px;
+  border-left: 0;
   padding: 0 12px;
   white-space: nowrap;
   background: var(--surface-subtle);
 }
 
-.topbar-right > :first-child {
-  border-left: 0;
+.topbar-auth {
+  gap: 7px;
+  padding-left: 9px;
+  white-space: nowrap;
+  background: var(--surface-subtle);
+}
+
+.topbar-auth > span:not(.auth-mark) {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.topbar-auth .btn {
+  align-self: stretch;
+  min-height: 0;
+  border-width: 0 0 0 1px;
+}
+
+.auth-mark {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line);
+  background: var(--status-neutral-bg);
+}
+
+.topbar-auth-admin {
+  color: var(--status-success-ink);
+}
+
+.topbar-auth-admin .auth-mark {
+  background: var(--status-success-bg);
+}
+
+.topbar-auth-guest {
+  color: var(--status-warning-ink);
+}
+
+.topbar-auth-guest .auth-mark {
+  background: var(--status-warning-bg);
 }
 
 .connection-mark {
@@ -378,9 +418,12 @@
 .panel-titlebar {
   flex: 0 0 auto;
   height: 48px;
+  min-height: 48px;
   border-bottom: 1px solid var(--line);
   padding: 8px 10px;
   background: var(--surface-muted);
+  line-height: 1;
+  overflow: hidden;
 }
 
 .panel-heading {

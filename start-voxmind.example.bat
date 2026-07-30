@@ -12,7 +12,7 @@ if errorlevel 1 (
 )
 
 if not exist ".env" (
-  echo [VoxMind] 缺少 .env 文件（模型密钥）。请复制 .env.example 后填写 OpenAI API 密钥。
+  echo [VoxMind] 缺少 .env 文件。请复制 .env.example 后填写 Web 管理员密码和模型密钥。
   pause
   exit /b 1
 )

@@ -32,12 +32,11 @@
   }
 
   .topbar-right {
-    min-height: 44px;
+    min-height: 42px;
   }
 
   .connection-indicator {
     flex: 1;
-    border-left: 0;
   }
 
   .summary-strip {
@@ -163,6 +162,17 @@
     border-bottom: 1px solid var(--line);
   }
 
+  .topbar-auth {
+    grid-column: 1 / -1;
+    min-height: 42px;
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .topbar-auth .btn {
+    margin-left: auto;
+  }
+
   .topbar-field {
     border-left: 0;
   }
@@ -233,6 +243,18 @@
 
   .form-row {
     grid-template-columns: 108px minmax(0, 1fr);
+  }
+
+  .auth-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .auth-actions .btn {
+    border-width: 0 0 1px;
+  }
+
+  .auth-actions .btn:last-child {
+    border-bottom: 0;
   }
 
   .dialog {

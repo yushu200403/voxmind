@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-772%20通过-2EA44F" alt="772 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-796%20通过-2EA44F" alt="796 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -24,20 +24,30 @@
 - 一台已启动的 **Minecraft Java 1.21.1** 服务器；项目只连接该服务器，不下载、启动或管理服务器本身。
 - 已加入 PATH 的 Node.js 24 与 pnpm 11。
 - OpenAI API 密钥；公开示例使用官方 OpenAI Chat Completions 端点。
+- 一个仅供部署者使用的 Web 管理员密码（12–256 位）。
 - Windows 本地运行环境；Docker、便携整合包和远程部署属于后续发布工作。
 
 ### 首次配置
 
 1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。公开示例使用官方 OpenAI Chat Completions 端点，所有路由默认使用 `gpt-4.1-mini`。
-2. 复制 [`.env.example`](./.env.example) 为 `.env`，写入配置中 `apiKeyEnv` 对应的密钥。例如：
+2. 复制 [`.env.example`](./.env.example) 为 `.env`，设置 Web 管理员密码，并写入配置中
+   `apiKeyEnv` 对应的模型密钥。例如：
 
    ```dotenv
+   VOXMIND_WEB_PASSWORD=替换为你自己的至少12位强密码
    OPENAI_API_KEY=你的 OpenAI API 密钥
    ```
 
 3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
 
-> `.env` 与 `config/local.json` 已被 Git 忽略，请勿提交真实密钥。
+> `.env` 与 `config/local.json` 已被 Git 忽略，请勿提交真实密码或密钥。缺少
+> `VOXMIND_WEB_PASSWORD`、密码短于 12 位或包含首尾空白时，控制面会在启动 Runtime Host
+> 前安全退出。
+
+管理员会话默认固定有效 12 小时，只保存在控制面内存中；控制面重启后需要重新登录，`.env`
+中的密码不会丢失。游客可以进入网页并读取状态、态势、追踪与 Token 用量，但所有创建、控制、
+指令、聊天和配置写入都会被后端拒绝。公网访问必须放在 HTTPS 反向代理后；只有代理来源可信且
+控制面不接受绕过代理的连接时，才设置 `VOXMIND_WEB_TRUST_PROXY=true`。
 
 默认危险参数偏保守：32 格开始观测敌对生物，20 格进入危险态势，12 格进入紧急态势；3 只敌对生物进入危险，
 6 只进入紧急。可在 `.env` 中使用
@@ -64,7 +74,8 @@ Chat Completions 的 `reasoning_effort`。
 
 先将 [`start-voxmind.example.bat`](./start-voxmind.example.bat) 复制为 `start-voxmind.bat`，再双击该本机文件。它会启动控制面，并在几秒后打开：<http://127.0.0.1:7860>
 
-随后在网页中完成：**创建玩家 → 启动 → 观察状态与决策追踪**。
+浏览器打开后可输入管理员密码，或选择游客只读模式。管理员随后可完成：
+**创建玩家 → 启动 → 观察状态与决策追踪**。
 
 关闭启动窗口会停止当前整套系统；AI 的检查点、记忆和统计会保存到 `data/`，下次启动可继续恢复。
 
@@ -82,16 +93,17 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 
 | 现象 | 优先检查 |
 |---|---|
-| 启动脚本提示缺少 `.env` | 在根目录创建 `.env`，并填入模型密钥环境变量 |
-| 控制面无法启动 | 确认 Node.js 24 路径存在，且已安装依赖 |
+| 启动脚本提示缺少 `.env` | 在根目录创建 `.env`，并填入 Web 管理员密码和模型密钥 |
+| 控制面提示缺少或拒绝 Web 密码 | 设置 12–256 位且无首尾空白的 `VOXMIND_WEB_PASSWORD` |
+| 控制面无法启动 | 确认 Node.js 24 路径存在、依赖已安装，并查看安全配置错误 |
 | AI 无法进入世界 | 检查 Minecraft 服务器是否已启动、地址端口、版本与登录模式是否匹配 |
 | 模型调用失败 | 检查 `.env` 是否为无 BOM UTF-8，环境变量名与 `apiKeyEnv` 是否一致 |
 | 网页无法访问 | 检查 `7860` 端口占用，以及控制面控制台的错误日志 |
 
 ## 你可以做什么
 
-- 通过 Web UI 创建、启停、暂停、恢复、断开或重连独立 AI 玩家。
-- 使用以黑白灰线框为主、低饱和状态色与实体色为辅的紧凑表格式界面管理玩家，并在亮色、
+- 管理员可通过 Web UI 创建、启停、暂停、恢复、断开或重连独立 AI 玩家；游客保持只读。
+- 使用以黑白灰线框为主、适中状态色与实体色为辅的紧凑表格式界面管理玩家，并在亮色、
   暗色、跟随系统三种主题间切换。
 - 实时查看生命、饥饿、坐标、维度、当前目标、当前技能和连接状态。
 - 在玩家详情查看真实局部态势：坐标与朝向、本页会话轨迹、48 格内最多 32 个附近实体、环境、昼夜阶段和天气。
@@ -105,14 +117,14 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 |---|---|
 | Minecraft Java 1.21.1 连接、基础动作、寻路与进程监督 | 72 小时长稳与无人值守验收 |
 | 感知 → 模型决策 → 知识接地 → 技能执行的真机闭环 | 从木石阶段稳定发展到铁器阶段 |
-| 多个独立 AI 的控制面与实时 Web 管理 | 下界、末地与末影龙通关能力 |
+| 多个独立 AI 的控制面、管理员登录、游客只读与实时 Web 管理 | 下界、末地与末影龙通关能力 |
 | 检查点、重启恢复、结构化日志、成本记录 | Docker、远程部署、备份恢复和正式发行包 |
 
 普通态势、周期检查和恢复建议不会取消正在执行的主技能；新动作会等当前技能进入终态后再提交。
 只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
 任一项非法时，目标变更与动作均不落地。
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、772 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、796 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 

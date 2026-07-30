@@ -17,6 +17,7 @@ import { registerPlayerRoutes } from "./routes/players";
 import { registerKbRoutes } from "./routes/kb";
 import { registerConfigRoutes } from "./routes/config";
 import { registerSystemRoutes } from "./routes/system";
+import { createWebAuth } from "./web-auth";
 
 export interface ControlPlaneHandle {
   fastify: FastifyInstance;
@@ -96,11 +97,16 @@ export function createControlPlane(deps: ControlPlaneDeps): ControlPlaneHandle {
     },
   };
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: deps.webAuth.trustProxy });
   void app.register(fastifyWebsocket);
 
   void app.register(
     async (api) => {
+      const webAuth = createWebAuth(deps.webAuth, deps.clock);
+      api.addHook("onRequest", (request, reply, done) => {
+        if (!webAuth.authorizeMutation(request, reply)) done();
+      });
+      webAuth.registerRoutes(api);
       registerSystemRoutes(api, ctx);
       registerPlayerRoutes(api, ctx);
       registerKbRoutes(api, ctx);

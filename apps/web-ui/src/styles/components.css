@@ -178,6 +178,43 @@
   border-bottom: 1px solid var(--line);
 }
 
+.auth-dialog {
+  width: min(100%, 560px);
+}
+
+.auth-description {
+  padding: 16px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+  line-height: 1.55;
+}
+
+.auth-password-row > span {
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.auth-error {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
+.auth-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.auth-actions .btn {
+  min-height: 44px;
+  border-width: 0 1px 0 0;
+}
+
+.auth-actions .btn:last-child {
+  border-right: 0;
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

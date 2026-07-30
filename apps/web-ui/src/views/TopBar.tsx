@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { WsStatus } from "../api";
 import { SUPPORTED_LOCALES } from "../i18n";
 import { useTheme, type ThemePreference } from "../theme";
+import { useAuth } from "../auth";
 
 const LOCALE_LABELS: Record<string, string> = {
   "zh-CN": "简体中文",
@@ -21,6 +22,7 @@ const STATUS_KEY: Record<WsStatus, string> = {
 export function TopBar({ wsStatus }: { wsStatus: WsStatus }) {
   const { t, i18n } = useTranslation();
   const { preference, setPreference } = useTheme();
+  const { status, isAdmin, busy, openLogin, logout } = useAuth();
   return (
     <header className="topbar">
       <div className="brand" aria-label="VoxMind">
@@ -31,6 +33,30 @@ export function TopBar({ wsStatus }: { wsStatus: WsStatus }) {
         <div className={`connection-indicator connection-${wsStatus}`}>
           <span className="connection-mark" aria-hidden="true" />
           <span>{t(STATUS_KEY[wsStatus])}</span>
+        </div>
+        <div className={`topbar-auth topbar-auth-${status}`}>
+          <span className="auth-mark" aria-hidden="true" />
+          <span>
+            {status === "loading"
+              ? t("auth.checking")
+              : isAdmin
+                ? t("auth.role.admin")
+                : t("auth.role.guest")}
+          </span>
+          <button
+            type="button"
+            className="btn btn-compact"
+            disabled={busy || status === "loading"}
+            onClick={() => {
+              if (isAdmin) {
+                void logout();
+              } else {
+                openLogin();
+              }
+            }}
+          >
+            {isAdmin ? t("auth.logout") : t("auth.openLogin")}
+          </button>
         </div>
         <label className="topbar-field">
           <span>{t("app.theme")}</span>

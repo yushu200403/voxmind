@@ -5,7 +5,7 @@
 .panel-titlebar > div {
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 9px;
 }
 
@@ -27,6 +27,7 @@
   color: var(--status-neutral-ink);
   opacity: 1 !important;
   font-weight: 800;
+  line-height: 1;
 }
 
 .observation-state.is-live {

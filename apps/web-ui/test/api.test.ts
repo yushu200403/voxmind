@@ -1,5 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { normalizePlayer, normalizePlayerTokenUsage } from "../src/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  api,
+  ApiError,
+  normalizePlayer,
+  normalizePlayerTokenUsage,
+  setApiAccessDeniedHandler,
+  setApiCsrfToken,
+} from "../src/api";
+
+afterEach(() => {
+  setApiCsrfToken(undefined);
+  setApiAccessDeniedHandler(undefined);
+  vi.unstubAllGlobals();
+});
 
 function entity(id: number, distance = id + 1) {
   return {
@@ -187,5 +200,90 @@ describe("Web UI · Token 用量归一化", () => {
         },
       }),
     ).toBeNull();
+  });
+});
+
+describe("Web UI · 管理员会话请求", () => {
+  it("归一化管理员与游客会话", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            role: "admin",
+            csrfToken: "csrf-token",
+            expiresAt: 1_700_003_600_000,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ role: "guest" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.getAuthSession()).resolves.toEqual({
+      role: "admin",
+      csrfToken: "csrf-token",
+      expiresAt: 1_700_003_600_000,
+    });
+    await expect(api.getAuthSession()).resolves.toEqual({ role: "guest" });
+  });
+
+  it("写请求统一附带同源凭据与内存 CSRF", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    setApiCsrfToken("csrf-secret");
+
+    await api.startPlayer("player-1");
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.credentials).toBe("same-origin");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("x-voxmind-csrf")).toBe("csrf-secret");
+  });
+
+  it("后端拒绝写请求时保留错误码并触发全局降权", async () => {
+    const denied = vi.fn();
+    setApiAccessDeniedHandler(denied);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: { code: "auth.read-only", message: "游客只读" },
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const error = await api.startPlayer("player-1").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 403, code: "auth.read-only", message: "游客只读" });
+    expect(denied).toHaveBeenCalledOnce();
+  });
+
+  it("拒绝缺少 CSRF 的伪管理员会话响应", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ role: "admin", expiresAt: 1_700_003_600_000 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    await expect(api.getAuthSession()).rejects.toMatchObject({
+      status: 0,
+      message: "管理员会话响应格式无效",
+    });
   });
 });

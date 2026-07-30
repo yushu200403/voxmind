@@ -28,6 +28,8 @@ import { useToast } from "./Toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StatBar, StatusBadge } from "./widgets";
 import { PlayerScene3DCard } from "../three/lazy";
+import { useAuth } from "../auth";
+import { formatTraceAction, formatTraceTrigger } from "../trace-format";
 
 const MAX_TRACES = 200;
 const TOP_ITEMS = 10;
@@ -43,6 +45,7 @@ interface Props {
 export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
   const { t } = useTranslation();
   const toast = useToast();
+  const { isAdmin } = useAuth();
   const [player, setPlayer] = useState<PlayerSummary | null>(initial);
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [stats, setStats] = useState<PlayerStats | null>(null);
@@ -146,6 +149,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
 
   const doAction = useCallback(
     (action: () => Promise<unknown>, okKey: string) => {
+      if (!isAdmin) return;
       action()
         .then(() => {
           toast(t(okKey));
@@ -153,7 +157,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         })
         .catch(reportError);
     },
-    [refreshPlayer, reportError, t, toast],
+    [isAdmin, refreshPlayer, reportError, t, toast],
   );
 
   return (
@@ -169,6 +173,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         <ControlBar
           status={player?.status}
           playerName={player?.name ?? playerId}
+          canWrite={isAdmin}
           onAction={(fn, okKey) => {
             doAction(() => fn(playerId), okKey);
           }}
@@ -216,6 +221,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
           )}
 
           <CommandBox
+            canWrite={isAdmin}
             placeholderKey="detail.commandPlaceholder"
             buttonKey="detail.commandSend"
             okKey="toast.commandSent"
@@ -223,6 +229,7 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
             onError={reportError}
           />
           <CommandBox
+            canWrite={isAdmin}
             placeholderKey="detail.chatPlaceholder"
             buttonKey="detail.chatSend"
             okKey="toast.chatSent"
@@ -265,12 +272,16 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
 interface ControlBarProps {
   status: PlayerStatus | undefined;
   playerName: string;
+  canWrite: boolean;
   onAction: (fn: (id: string) => Promise<unknown>, okKey: string) => void;
 }
 
-function ControlBar({ status, playerName, onAction }: ControlBarProps) {
+function ControlBar({ status, playerName, canWrite, onAction }: ControlBarProps) {
   const { t } = useTranslation();
   const [confirmStop, setConfirmStop] = useState(false);
+  useEffect(() => {
+    if (!canWrite) setConfirmStop(false);
+  }, [canWrite]);
   // 可用性跟随状态：进程不在跑才能启动；在跑（含瞬态）才能停止/重启；
   // 只有 running 才允许 AI 暂停/恢复与世界断开/重连（Runtime 在线才有人受理）。
   const canStart = status === "stopped" || status === "crashed" || status === "quarantined";
@@ -280,91 +291,91 @@ function ControlBar({ status, playerName, onAction }: ControlBarProps) {
     <>
       <section className="detail-controls" aria-label={t("detail.controlsTitle")}>
         <div className="control-group">
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!canStart}
-          onClick={() => {
-            onAction(api.startPlayer, "toast.started");
-          }}
-        >
-          {t("players.action.start")}
-        </button>
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!canStop}
-          onClick={() => {
-            setConfirmStop(true);
-          }}
-        >
-          {t("players.action.stop")}
-        </button>
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!canStop}
-          onClick={() => {
-            onAction(api.restartPlayer, "toast.restarted");
-          }}
-        >
-          {t("players.action.restart")}
-        </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !canStart}
+            onClick={() => {
+              onAction(api.startPlayer, "toast.started");
+            }}
+          >
+            {t("players.action.start")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !canStop}
+            onClick={() => {
+              setConfirmStop(true);
+            }}
+          >
+            {t("players.action.stop")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !canStop}
+            onClick={() => {
+              onAction(api.restartPlayer, "toast.restarted");
+            }}
+          >
+            {t("players.action.restart")}
+          </button>
         </div>
         <div className="control-group">
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!isRunning}
-          onClick={() => {
-            onAction(api.pausePlayer, "toast.paused");
-          }}
-        >
-          {t("players.action.pause")}
-        </button>
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!isRunning}
-          onClick={() => {
-            onAction(api.resumePlayer, "toast.resumed");
-          }}
-        >
-          {t("players.action.resume")}
-        </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !isRunning}
+            onClick={() => {
+              onAction(api.pausePlayer, "toast.paused");
+            }}
+          >
+            {t("players.action.pause")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !isRunning}
+            onClick={() => {
+              onAction(api.resumePlayer, "toast.resumed");
+            }}
+          >
+            {t("players.action.resume")}
+          </button>
         </div>
         <div className="control-group">
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!isRunning}
-          onClick={() => {
-            onAction(api.worldDisconnect, "toast.worldDisconnected");
-          }}
-        >
-          {t("players.action.worldDisconnect")}
-        </button>
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={!isRunning}
-          onClick={() => {
-            onAction(api.worldConnect, "toast.worldConnected");
-          }}
-        >
-          {t("players.action.worldConnect")}
-        </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !isRunning}
+            onClick={() => {
+              onAction(api.worldDisconnect, "toast.worldDisconnected");
+            }}
+          >
+            {t("players.action.worldDisconnect")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={!canWrite || !isRunning}
+            onClick={() => {
+              onAction(api.worldConnect, "toast.worldConnected");
+            }}
+          >
+            {t("players.action.worldConnect")}
+          </button>
         </div>
       </section>
       <ConfirmDialog
-        open={confirmStop}
+        open={canWrite && confirmStop}
         title={t("players.confirmStopTitle")}
         message={t("players.confirmStop", { name: playerName })}
         confirmLabel={t("players.action.stop")}
         destructive
         onConfirm={() => {
           setConfirmStop(false);
-          onAction(api.stopPlayer, "toast.stopped");
+          if (canWrite) onAction(api.stopPlayer, "toast.stopped");
         }}
         onCancel={() => {
           setConfirmStop(false);
@@ -408,75 +419,75 @@ function StatsPanel({
           <p className="muted">{t("detail.stats.empty")}</p>
         ) : (
           <>
-          <div className="stats-grid">
-            <StatTile
-              label={t("detail.stats.deaths")}
-              value={String(stats.deaths)}
-              sub={
-                stats.lastDeath !== undefined
-                  ? `${t("detail.stats.lastDeath")}: ${fmtTime(stats.lastDeath.ts)}${
-                      stats.lastDeath.position !== undefined
-                        ? ` @ ${fmtVec3(stats.lastDeath.position)}`
-                        : ""
-                    }`
-                  : undefined
-              }
-            />
-            <StatTile
-              label={t("detail.stats.playTime")}
-              value={t("detail.stats.duration", durationParts(stats.playTimeMs))}
-            />
-            <StatTile
-              label={t("detail.stats.distance")}
-              value={t("detail.stats.distanceValue", {
-                n: String(Math.round(stats.distanceTraveled)),
-              })}
-            />
-            <StatTile label={t("detail.stats.decisions")} value={String(stats.decisions)} />
-            <StatTile
-              label={t("detail.stats.skills")}
-              value={t("detail.stats.skillsValue", {
-                ok: String(stats.skillsSucceeded),
-                fail: String(stats.skillsFailed),
-              })}
-            />
-          </div>
+            <div className="stats-grid">
+              <StatTile
+                label={t("detail.stats.deaths")}
+                value={String(stats.deaths)}
+                sub={
+                  stats.lastDeath !== undefined
+                    ? `${t("detail.stats.lastDeath")}: ${fmtTime(stats.lastDeath.ts)}${
+                        stats.lastDeath.position !== undefined
+                          ? ` @ ${fmtVec3(stats.lastDeath.position)}`
+                          : ""
+                      }`
+                    : undefined
+                }
+              />
+              <StatTile
+                label={t("detail.stats.playTime")}
+                value={t("detail.stats.duration", durationParts(stats.playTimeMs))}
+              />
+              <StatTile
+                label={t("detail.stats.distance")}
+                value={t("detail.stats.distanceValue", {
+                  n: String(Math.round(stats.distanceTraveled)),
+                })}
+              />
+              <StatTile label={t("detail.stats.decisions")} value={String(stats.decisions)} />
+              <StatTile
+                label={t("detail.stats.skills")}
+                value={t("detail.stats.skillsValue", {
+                  ok: String(stats.skillsSucceeded),
+                  fail: String(stats.skillsFailed),
+                })}
+              />
+            </div>
 
-          <h3 className="stats-subhead">{t("detail.stats.advancements")}</h3>
-          {stats.advancements.length === 0 ? (
-            <p className="muted">{t("detail.stats.advancementsEmpty")}</p>
-          ) : (
-            <ol className="adv-list">
-              {stats.advancements.map((a) => (
-                <li key={a.id} className="adv-row">
-                  <span className="adv-title">{a.title}</span>
-                  <span className="adv-time">{fmtTime(a.achievedAt)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-
-          <h3 className="stats-subhead">{t("detail.stats.items")}</h3>
-          {topItems.length === 0 ? (
-            <p className="muted">{t("detail.stats.itemsEmpty")}</p>
-          ) : (
-            <table className="items-table">
-              <thead>
-                <tr>
-                  <th>{t("detail.stats.itemName")}</th>
-                  <th className="items-count">{t("detail.stats.itemCount")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {topItems.map(([id, count]) => (
-                  <tr key={id}>
-                    <td>{id}</td>
-                    <td className="items-count">{count}</td>
-                  </tr>
+            <h3 className="stats-subhead">{t("detail.stats.advancements")}</h3>
+            {stats.advancements.length === 0 ? (
+              <p className="muted">{t("detail.stats.advancementsEmpty")}</p>
+            ) : (
+              <ol className="adv-list">
+                {stats.advancements.map((a) => (
+                  <li key={a.id} className="adv-row">
+                    <span className="adv-title">{a.title}</span>
+                    <span className="adv-time">{fmtTime(a.achievedAt)}</span>
+                  </li>
                 ))}
-              </tbody>
-            </table>
-          )}
+              </ol>
+            )}
+
+            <h3 className="stats-subhead">{t("detail.stats.items")}</h3>
+            {topItems.length === 0 ? (
+              <p className="muted">{t("detail.stats.itemsEmpty")}</p>
+            ) : (
+              <table className="items-table">
+                <thead>
+                  <tr>
+                    <th>{t("detail.stats.itemName")}</th>
+                    <th className="items-count">{t("detail.stats.itemCount")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topItems.map(([id, count]) => (
+                    <tr key={id}>
+                      <td>{id}</td>
+                      <td className="items-count">{count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </>
         )}
       </div>
@@ -570,111 +581,6 @@ function summaryText(summary: Record<string, unknown>, keys: string[]): string {
   return "—";
 }
 
-type Translator = ReturnType<typeof useTranslation>["t"];
-
-const TRIGGER_KEYS: Record<string, string> = {
-  event: "detail.trace.triggerType.event",
-  "skill-finished": "detail.trace.triggerType.skillFinished",
-  situation: "detail.trace.triggerType.situation",
-  "buffer-threshold": "detail.trace.triggerType.bufferThreshold",
-  periodic: "detail.trace.triggerType.periodic",
-  "player-command": "detail.trace.triggerType.playerCommand",
-  recovery: "detail.trace.triggerType.recovery",
-};
-
-const SKILL_KEYS: Record<string, string> = {
-  "nav.goto": "detail.skillName.navGoto",
-  "nav.returnHome": "detail.skillName.navReturnHome",
-  "gather.wood": "detail.skillName.gatherWood",
-  "mine.block": "detail.skillName.mineBlock",
-  "place.block": "detail.skillName.placeBlock",
-  "craft.item": "detail.skillName.craftItem",
-  "smelt.item": "detail.skillName.smeltItem",
-  "survive.eat": "detail.skillName.surviveEat",
-  "survive.surface": "detail.skillName.surviveSurface",
-  "survive.fleeDanger": "detail.skillName.surviveFleeDanger",
-  "combat.retreat": "detail.skillName.combatRetreat",
-  "collect.drops": "detail.skillName.collectDrops",
-  "store.deposit": "detail.skillName.storeDeposit",
-  "store.withdraw": "detail.skillName.storeWithdraw",
-};
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
-function compactArgs(value: unknown): string {
-  const args = recordValue(value);
-  if (args === null) return "";
-  return Object.entries(args)
-    .slice(0, 3)
-    .map(([key, item]) => {
-      const rendered =
-        typeof item === "string" || typeof item === "number" || typeof item === "boolean"
-          ? String(item)
-          : JSON.stringify(item);
-      return `${key}=${rendered}`;
-    })
-    .join(", ");
-}
-
-function formatTraceTrigger(trace: TraceItem, t: Translator): string {
-  const trigger = stringValue(trace.summary["trigger"]);
-  if (trigger === undefined) return t("detail.trace.triggerType.unknown");
-  const key = TRIGGER_KEYS[trigger];
-  return key === undefined ? trigger : t(key);
-}
-
-function formatTraceAction(trace: TraceItem, t: Translator): string {
-  const action = recordValue(trace.summary["nextActionDetail"]);
-  const kind = stringValue(action?.["kind"]) ?? stringValue(trace.summary["nextAction"]);
-  if (kind === undefined || kind === "none") return t("detail.trace.action.none");
-
-  if (kind === "skill") {
-    const skill = recordValue(action?.["skill"]);
-    const name = stringValue(skill?.["name"]);
-    if (name === undefined) return t("detail.trace.action.skillGeneric");
-    const skillKey = SKILL_KEYS[name];
-    const displayName = skillKey === undefined ? name : t(skillKey);
-    const args = compactArgs(skill?.["args"]);
-    return args === ""
-      ? t("detail.trace.action.skill", { name: displayName })
-      : t("detail.trace.action.skillArgs", { name: displayName, args });
-  }
-
-  if (kind === "wait") {
-    const wait = recordValue(action?.["wait"]);
-    const reason = stringValue(wait?.["reason"]);
-    return reason === undefined
-      ? t("detail.trace.action.wait")
-      : t("detail.trace.action.waitReason", { reason });
-  }
-
-  if (kind === "delegate") {
-    const delegate = recordValue(action?.["delegate"]);
-    const brief = stringValue(delegate?.["brief"]);
-    return brief === undefined
-      ? t("detail.trace.action.delegate")
-      : t("detail.trace.action.delegateBrief", { brief });
-  }
-
-  if (kind === "server_command") {
-    const command = recordValue(action?.["serverCommand"]);
-    const text = stringValue(command?.["text"]);
-    return text === undefined
-      ? t("detail.trace.action.serverCommand")
-      : t("detail.trace.action.serverCommandText", { text });
-  }
-
-  return kind;
-}
-
 function TraceRow({ trace }: { trace: TraceItem }) {
   const { t } = useTranslation();
   const time = trace.ts > 0 ? new Date(trace.ts).toLocaleTimeString() : "—";
@@ -695,7 +601,12 @@ function TraceRow({ trace }: { trace: TraceItem }) {
           <em>{t("detail.trace.detail")}</em>
           <pre>
             {JSON.stringify(
-              { seq: trace.seq, correlationId: trace.correlationId, summary: trace.summary, detail: trace.detail },
+              {
+                seq: trace.seq,
+                correlationId: trace.correlationId,
+                summary: trace.summary,
+                detail: trace.detail,
+              },
               null,
               2,
             )}
@@ -707,6 +618,7 @@ function TraceRow({ trace }: { trace: TraceItem }) {
 }
 
 interface CommandBoxProps {
+  canWrite: boolean;
   placeholderKey: string;
   buttonKey: string;
   okKey: string;
@@ -714,16 +626,27 @@ interface CommandBoxProps {
   onError: (err: unknown) => void;
 }
 
-function CommandBox({ placeholderKey, buttonKey, okKey, send, onError }: CommandBoxProps) {
+function CommandBox({
+  canWrite,
+  placeholderKey,
+  buttonKey,
+  okKey,
+  send,
+  onError,
+}: CommandBoxProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (!canWrite) setText("");
+  }, [canWrite]);
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (trimmed === "" || busy) return;
+    if (trimmed === "" || busy || !canWrite) return;
     setBusy(true);
     send(trimmed)
       .then(() => {
@@ -741,11 +664,16 @@ function CommandBox({ placeholderKey, buttonKey, okKey, send, onError }: Command
       <input
         value={text}
         placeholder={t(placeholderKey)}
+        disabled={!canWrite}
         onChange={(e) => {
           setText(e.target.value);
         }}
       />
-      <button type="submit" className="btn btn-primary btn-small" disabled={busy}>
+      <button
+        type="submit"
+        className="btn btn-primary btn-small"
+        disabled={busy || !canWrite}
+      >
         {t(buttonKey)}
       </button>
     </form>

@@ -455,6 +455,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
             summary: {
               ...t.summary,
               trigger: t.trigger,
+              ...(t.triggerDetail !== undefined ? { triggerDetail: t.triggerDetail } : {}),
               ...(nextAction !== undefined ? { nextActionDetail: nextAction } : {}),
             } as unknown as Record<string, unknown>,
             detail: t.detail as unknown as Record<string, unknown>,

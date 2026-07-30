@@ -134,6 +134,35 @@ function triggerInputText(trigger: WakeTrigger): string {
   }
 }
 
+function traceTriggerDetail(trigger: WakeTrigger): NonNullable<DecisionTrace["triggerDetail"]> {
+  switch (trigger.kind) {
+    case "event":
+      return { kind: trigger.kind, eventType: trigger.event.type };
+    case "skill-finished":
+      return {
+        kind: trigger.kind,
+        skill: trigger.skill,
+        ok: trigger.ok,
+        ...(trigger.detail !== undefined ? { detail: preview(trigger.detail, 180) } : {}),
+      };
+    case "situation":
+      return {
+        kind: trigger.kind,
+        key: trigger.key,
+        revision: trigger.revision,
+        lane: trigger.lane,
+        summary: preview(trigger.summary, 180),
+      };
+    case "buffer-threshold":
+    case "periodic":
+      return { kind: trigger.kind };
+    case "player-command":
+      return { kind: trigger.kind, text: preview(trigger.text, 180) };
+    case "recovery":
+      return { kind: trigger.kind, note: preview(trigger.note, 180) };
+  }
+}
+
 export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   const logger = deps.logger.child({ module: "main-brain" });
   const { digest } = deps;
@@ -656,6 +685,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       id: traceId,
       ts: startedTs,
       trigger: trigger.kind,
+      triggerDetail: traceTriggerDetail(trigger),
       correlationId,
       summary: {
         reasoningDigest: decision?.reasoningDigest ?? "",

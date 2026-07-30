@@ -11,6 +11,16 @@ import type { ModelGatewayHandle } from "@voxmind/model-gateway";
 import type { IKnowledgeBase } from "@voxmind/knowledge";
 import type { Envelope } from "@voxmind/protocol";
 
+/** Web 控制台鉴权摘要；不包含明文密码。 */
+export interface WebAuthConfig {
+  passwordSalt: string;
+  passwordHash: string;
+  /** scrypt CPU/内存工作因子；生产加载器固定为 16384。 */
+  scryptN: number;
+  sessionTtlMs: number;
+  trustProxy: boolean;
+}
+
 /**
  * 控制面 ↔ runtime-host 的消息链路抽象。
  * 生产：fork runtime-host 后包装 Node IPC（child.send / child.on('message')），在 main.ts 组装；
@@ -38,6 +48,8 @@ export interface ControlPlaneDeps {
   clock: Clock;
   idGen: IdGenerator;
   logger: ILogger;
+  /** 必填的 Web 管理员鉴权摘要；明文密码不得进入本依赖。 */
+  webAuth: WebAuthConfig;
   /** 缺省用 node:fs 实现。 */
   fs?: ControlFs;
   /** web-ui 构建产物目录（main.ts existsSync 后才传；测试不传）。 */

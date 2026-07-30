@@ -8,6 +8,7 @@ import { TopBar } from "./views/TopBar";
 import { ToastProvider } from "./views/Toast";
 import { PlayerList } from "./views/PlayerList";
 import { PlayerDetail } from "./views/PlayerDetail";
+import { AuthProvider } from "./auth";
 
 type Route = { view: "list" } | { view: "detail"; playerId: string; initial: PlayerSummary | null };
 
@@ -30,28 +31,30 @@ export function App() {
 
   return (
     <ToastProvider>
-      <div className="app-shell">
-        <TopBar wsStatus={wsStatus} />
-        <div className="app-workspace">
-          {route.view === "list" ? (
-            <PlayerList
-              ws={ws}
-              onOpenPlayer={(p) => {
-                setRoute({ view: "detail", playerId: p.id, initial: p });
-              }}
-            />
-          ) : (
-            <PlayerDetail
-              ws={ws}
-              playerId={route.playerId}
-              initial={route.initial}
-              onBack={() => {
-                setRoute({ view: "list" });
-              }}
-            />
-          )}
+      <AuthProvider>
+        <div className="app-shell">
+          <TopBar wsStatus={wsStatus} />
+          <div className="app-workspace">
+            {route.view === "list" ? (
+              <PlayerList
+                ws={ws}
+                onOpenPlayer={(p) => {
+                  setRoute({ view: "detail", playerId: p.id, initial: p });
+                }}
+              />
+            ) : (
+              <PlayerDetail
+                ws={ws}
+                playerId={route.playerId}
+                initial={route.initial}
+                onBack={() => {
+                  setRoute({ view: "list" });
+                }}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      </AuthProvider>
     </ToastProvider>
   );
 }

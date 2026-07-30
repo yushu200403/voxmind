@@ -12,4 +12,12 @@ export {
 } from "./orchestrator";
 export { createWsHub, type WsHub, type WsSocketLike } from "./ws";
 export { sanitizeConfig } from "./routes/config";
-export type { ControlFs, ControlPlaneDeps, HostLink } from "./shared";
+export {
+  createWebAuth,
+  createWebAuthConfig,
+  loadWebAuthConfig,
+  WebAuthConfigError,
+  type WebAuthHandle,
+  type WebAuthSessionView,
+} from "./web-auth";
+export type { ControlFs, ControlPlaneDeps, HostLink, WebAuthConfig } from "./shared";

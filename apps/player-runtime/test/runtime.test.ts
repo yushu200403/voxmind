@@ -53,6 +53,7 @@ describe("player-runtime · 启动", () => {
     expect(traces.length).toBeGreaterThan(0);
     expect(traces[0]?.item.summary).toMatchObject({
       trigger: "recovery",
+      triggerDetail: { kind: "recovery", note: "新玩家首次启动" },
       nextAction: "skill",
       nextActionDetail: {
         kind: "skill",

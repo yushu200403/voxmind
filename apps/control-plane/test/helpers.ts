@@ -29,9 +29,11 @@ import type { PlayerRow } from "@voxmind/persistence";
 import {
   createControlPlane,
   createCostMeterSink,
+  createWebAuthConfig,
   type ControlFs,
   type ControlPlaneHandle,
   type HostLink,
+  type WebAuthConfig,
 } from "../src/index";
 
 export function unwrapOk<T, E>(r: Result<T, E>): T {
@@ -42,6 +44,9 @@ export function unwrapOk<T, E>(r: Result<T, E>): T {
 export const TEST_DATA_DIR = "data-test";
 export const FAKE_ENDPOINT = "fake-ep";
 export const FAKE_ROUTE = "cognition.decision";
+export const TEST_WEB_PASSWORD = "VoxMind-Test-Password-2026";
+
+type InjectFn = ControlPlaneHandle["fastify"]["inject"];
 
 export interface TestEnv {
   cp: ControlPlaneHandle;
@@ -53,6 +58,11 @@ export interface TestEnv {
   gateway: ModelGatewayHandle;
   knowledge: IKnowledgeBase;
   fake: FakeProviderHandle;
+  webAuth: WebAuthConfig;
+  /** 未自动附加管理员凭据的原始注入函数，供鉴权边界测试使用。 */
+  rawInject: InjectFn;
+  adminCookie: string;
+  csrfToken: string;
   /** 控制面发往 host 的全部 envelope（按序）。 */
   sentToHost: Envelope[];
   sentEmitter: EventEmitter;
@@ -66,6 +76,7 @@ export interface TestEnv {
 export async function makeTestEnv(opts?: {
   script?: FakeProviderScript;
   configOverrides?: unknown[];
+  webAuth?: WebAuthConfig;
 }): Promise<TestEnv> {
   const clock = new ManualClock(1_700_000_000_000);
   const idGen = createIdGenerator(clock, seededRng(11), "t-");
@@ -129,6 +140,10 @@ export async function makeTestEnv(opts?: {
     exists: (p) => dirs.has(p),
   };
 
+  // 业务测试仍走真实 scrypt/会话/CSRF 链路，但降低工作因子，避免并行 worker 抢占线程池。
+  // 专门的 auth.test.ts 会断言生产加载器固定使用 N=16384。
+  const webAuth =
+    opts?.webAuth ?? createWebAuthConfig(TEST_WEB_PASSWORD, { scryptN: 1024 });
   const cp = createControlPlane({
     config,
     stores,
@@ -138,9 +153,47 @@ export async function makeTestEnv(opts?: {
     clock,
     idGen,
     logger: noopLogger,
+    webAuth,
     fs: cfs,
   });
   await cp.fastify.ready();
+  const rawInject = cp.fastify.inject.bind(cp.fastify) as InjectFn;
+  const login = await rawInject({
+    method: "POST",
+    url: "/api/v1/auth/login",
+    payload: { password: TEST_WEB_PASSWORD },
+  });
+  if (login.statusCode !== 200) {
+    throw new Error(`测试管理员登录失败：${login.statusCode} ${login.body}`);
+  }
+  const setCookie = login.headers["set-cookie"];
+  const cookieLine = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  const adminCookie = cookieLine?.split(";", 1)[0];
+  const loginBody = login.json<{ csrfToken?: unknown }>();
+  const csrfToken =
+    typeof loginBody.csrfToken === "string" && loginBody.csrfToken !== ""
+      ? loginBody.csrfToken
+      : undefined;
+  if (adminCookie === undefined || csrfToken === undefined) {
+    throw new Error("测试管理员登录未返回 Cookie 和 CSRF Token");
+  }
+  type InjectRequest = {
+    method?: string;
+    headers?: Record<string, string | string[] | undefined>;
+    [key: string]: unknown;
+  };
+  const authenticatedInject = ((options: InjectRequest) => {
+    const headers = options.headers ?? {};
+    return rawInject({
+      ...options,
+      headers: {
+        ...headers,
+        cookie: headers["cookie"] ?? adminCookie,
+        "x-voxmind-csrf": headers["x-voxmind-csrf"] ?? csrfToken,
+      },
+    } as never);
+  }) as unknown as InjectFn;
+  cp.fastify.inject = authenticatedInject;
 
   return {
     cp,
@@ -152,6 +205,10 @@ export async function makeTestEnv(opts?: {
     gateway,
     knowledge,
     fake,
+    webAuth,
+    rawInject,
+    adminCookie,
+    csrfToken,
     sentToHost,
     sentEmitter,
     emitFromHost: (raw) => {
