@@ -15,6 +15,7 @@ import type {
   DayPhase,
   EventPayloads,
   EventType,
+  GameMode,
   IEventBus,
   ILogger,
   ItemStack,
@@ -143,6 +144,7 @@ export function createAggregator(deps: {
   // ── 沿触发/去抖状态 ──────────────────────────────
   let lastHealth: number | undefined;
   let lastPhase: DayPhase | undefined;
+  let lastGameMode: GameMode | undefined;
   let criticalArmed = true;
   let hungerArmed = true;
   let drowningArmed = true;
@@ -249,6 +251,14 @@ export function createAggregator(deps: {
           publish("perception.health.drop", { from: lastHealth, to: s.health }, "生命骤降");
         }
         lastHealth = s.health;
+        if (lastGameMode !== undefined && s.gameMode !== lastGameMode) {
+          publish(
+            "perception.self.gameMode.changed",
+            { from: lastGameMode, to: s.gameMode },
+            "游戏模式变化",
+          );
+        }
+        lastGameMode = s.gameMode;
         // 沿触发：危急生命（低于阈值只发一次，回升后重新武装）
         if (s.health <= tun.criticalHealth) {
           if (criticalArmed) {

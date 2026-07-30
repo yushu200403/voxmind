@@ -164,6 +164,60 @@ describe("结构化输出（8.5）", () => {
     expect(Object.keys(props)).toEqual(["action", "count"]);
   });
 
+  it("JSON 主路由失败后，工具型 fallback 按自身能力接收 emit 请求", async () => {
+    const primary = fake("primary", [{ kind: "network-error" }]);
+    const fallback = fake("fallback", [{ kind: "structured", value: { action: "craft", count: 2 } }]);
+    fallback.capabilities.jsonMode = false;
+    const { gw } = setup({
+      routes: {
+        main: route("primary", {
+          fallbacks: [
+            {
+              adapter: "openai-chat-completions",
+              endpointId: "fallback",
+              model: "m-test",
+            },
+          ],
+        }),
+      },
+      providers: { primary, fallback },
+    });
+
+    const out = unwrapOk(await gw.router.chatStructured("main", rq(), StructSchema));
+    expect(out.value).toEqual({ action: "craft", count: 2 });
+    expect(primary.calls[0]?.req.responseSchema).toBeDefined();
+    expect(fallback.calls[0]?.req.responseSchema).toBeUndefined();
+    expect(fallback.calls[0]?.req.toolChoice).toEqual({ name: "emit" });
+    expect(fallback.calls[0]?.req.tools?.filter((tool) => tool.name === "emit")).toHaveLength(1);
+  });
+
+  it("工具型主路由失败后，JSON fallback 恢复原生 responseSchema", async () => {
+    const primary = fake("primary", [{ kind: "network-error" }]);
+    primary.capabilities.jsonMode = false;
+    const fallback = fake("fallback", [{ kind: "structured", value: { action: "mine", count: 3 } }]);
+    const { gw } = setup({
+      routes: {
+        main: route("primary", {
+          fallbacks: [
+            {
+              adapter: "openai-chat-completions",
+              endpointId: "fallback",
+              model: "m-test",
+            },
+          ],
+        }),
+      },
+      providers: { primary, fallback },
+    });
+
+    const out = unwrapOk(await gw.router.chatStructured("main", rq(), StructSchema));
+    expect(out.value).toEqual({ action: "mine", count: 3 });
+    expect(primary.calls[0]?.req.responseSchema).toBeUndefined();
+    expect(primary.calls[0]?.req.toolChoice).toEqual({ name: "emit" });
+    expect(fallback.calls[0]?.req.responseSchema).toBeDefined();
+    expect(fallback.calls[0]?.req.toolChoice).toBeUndefined();
+  });
+
   it("非法 JSON 后带错误重试成功：错误文本回灌为新 user 消息", async () => {
     const fp = fake("fp", [
       { kind: "invalid-json", raw: "oops not json" },

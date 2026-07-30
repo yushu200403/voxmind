@@ -154,6 +154,10 @@ interface IModelRouter {
 兼容端点的能力必须显式覆盖：`endpoint.capabilities.jsonMode=false` 会让结构化输出改走强制
 `emit` 工具；只有 `endpoint.capabilities.reasoningEffort=true` 时，Chat Completions 适配器才会把
 `params.thinkingLevel` 映射为 `reasoning_effort`。未声明的兼容参数不会发送，避免一次普通聊天成功就误判全部能力可用。
+结构化能力协商在**每个候选 Provider 执行前**进行，而不是只检查主路由：路由内部以 `responseSchema`
+保存结构化意图，支持 JSON 模式的候选接收原生 schema，不支持 JSON 但支持工具的候选接收强制
+`emit`；因此主端点与 fallback 能力不同也不会把不兼容参数透传给备用端点。两种能力都不具备的候选
+视为不可用并继续合规 fallback；整条链都不支持时明确返回失败。
 
 ### 8.3.1 集中 Model Gateway
 
@@ -180,6 +184,7 @@ interface ToolCall { id: string; name: string; args: unknown; }   // args 经 sc
 03（判定/决策 schema）、06（记忆抽取）、07（检索判断）大量依赖**可机读结构化输出**。策略：
 - **优先已验证能力**：Provider 配置确认支持 JSON 模式/`responseSchema` 时才使用；兼容端点可显式关闭。
 - **回退方案**：不支持则用「强制调用一个 `emit` 工具（参数即目标 schema）」实现结构化。
+- **逐候选转换**：主路由与每个 fallback 都按自身能力转换请求，不能复用主端点的能力判断。
 - **校验—重试环**：输出用 schema 校验；失败则带**校验错误**重试（上限 `N` 次，指数退避）；仍失败 → 抛 `ModelError(structured)`，交上层降级（如 Gatekeeper 结构化失败 → 保守按 `BUFFER` 处理）。
 - **参数能力协商**：低随机性只作为目标，不能假定每个模型接受 `temperature=0`。适配器仅发送能力表允许的参数，不支持时必须显式报错或使用已评测默认值。
 

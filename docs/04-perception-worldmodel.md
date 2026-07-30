@@ -82,6 +82,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
   · inWater + air         ──阈值沿────▶ 'danger.drowning'
   · entity spawn/move     ──距离分级──▶ 'mob.hostileNear'(进入/跨级) / 'mob.leftArea'
   · time tick             ──跨阈值──▶ 'time.nightFalling' / 'time.dawn'
+  · self.gameMode         ──变化沿────▶ 'self.gameMode.changed'
   · inventory change      ──节流──▶ 'inventory.full' / 'inventory.itemGained'(合并)
   · chat packet           ──直通(低频)──▶ 'chat.message'
 ```
@@ -90,7 +91,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 - **距离分级与滞回**：默认 32 格开始观测、20 格危险、12 格紧急、超过 40 格解除，跨级使用 3 格滞回；同一实体在同一距离等级内移动不重复发语义事件。
 - **溺水沿**：仅在水中氧气从安全区进入默认 `<180/300` 时发一次 `perception.danger.drowning`；氧气恢复到阈值后重新武装。阈值可配为 `1–299`，持续低氧不逐批刷事件。
 - **阈值化（threshold）**：连续量（生命/饥饿/光照）跨越阈值才发事件，而非每次微变。
-- **状态跃迁（edge-triggered）**：只在状态**变化沿**发事件（白天→夜晚），不在持续态反复发。
+- **状态跃迁（edge-triggered）**：只在状态**变化沿**发事件（白天→夜晚、survival→adventure），首次观测只建立基线，不在持续态反复发。
 - **空间进出（enter/leave）**：实体进入观测范围、跨越危险等级或离开解除半径时发事件。
 - **背压保护**：聚合器有速率上限；超限时合并为「摘要事件」（如「周围出现 5 个敌对生物」）。
 

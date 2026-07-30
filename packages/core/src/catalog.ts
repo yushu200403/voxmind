@@ -3,7 +3,7 @@
  * @doc docs/03-agents-orchestration.md#331-事件目录event-catalog节选
  */
 import type { EntityObs, FailureReason, NormalizedMcEvent } from "./mc-types";
-import type { ItemStack, Vec3 } from "./types";
+import type { GameMode, ItemStack, Vec3 } from "./types";
 
 export type EventPriority = "reflex" | "high" | "normal" | "low";
 
@@ -25,6 +25,7 @@ export interface EventPayloads {
   "perception.arrived": { position: Vec3 };
   "perception.connection.lost": { reason?: string };
   "perception.connection.restored": Record<string, never>;
+  "perception.self.gameMode.changed": { from: GameMode; to: GameMode };
   "perception.danger.lava": { position: Vec3 };
   "perception.danger.drowning": { air: number };
   /** 从服务器广播解析出的本玩家成就/进度达成。 */
@@ -86,6 +87,7 @@ export const DEFAULT_EVENT_PRIORITY: Partial<Record<EventType, EventPriority>> =
   "perception.mob.hostileNear": "high",
   "perception.player.died": "high",
   "perception.connection.lost": "high",
+  "perception.self.gameMode.changed": "normal",
   "control.command": "high",
   "skill.completed": "normal",
   "skill.failed": "normal",

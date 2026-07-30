@@ -120,6 +120,9 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
   "cognition": { "maxToolSteps": 3, "maxModelRounds": 4, "decisionTimeoutSec": 40,
                  "maxDecisionTokens": 24000, "decisionOutputReserveTokens": 1536,
                  "researchMaxToolSteps": 2, "researchMaxModelRounds": 3,
+                 "unconditionalWaitBackoffStartCount": 2,
+                 "unconditionalWaitBackoffMultiplier": 2,
+                 "unconditionalWaitBackoffMaxSec": 120,
                  "allowServerCommands": false },
   "memory": { "reflectEverySec": 600, "maxLongTermMB": 512, "persistPlayerChat": false,
               "recentHistoryLimit": 32 },
@@ -130,7 +133,7 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 ```
 - `decisionTraceLimitPerPlayer` 在当前产品要求中固定为 200，配置 schema 拒绝其他值，避免不同部署产生不可预测行为。
 - `serverPolicy` 的频率限制默认关闭；部署者可按目标服务器规则显式填写。
-- **热更范围**：路由、预算、语言、人设、Tier2 开关、调度 tick、态势时间窗/容量/额度和 `allowServerCommands` 按当前配置动态读取；敌对数量阈值在下一次威胁事件时重新参与分级。
+- **热更范围**：路由、预算、语言、人设、Tier2 开关、调度 tick、态势时间窗/容量/额度、连续等待退避和 `allowServerCommands` 按当前配置动态读取；敌对数量阈值在下一次威胁事件时重新参与分级。
 - **重启范围**：溺水空气阈值、敌对距离/滞回、`player.owners` 与 `memory.recentHistoryLimit` 在组件创建时注入，连接、存储配置同样在装配期读取；这些字段修改后需重启对应 Runtime。
 - **每玩家覆盖**：Schema 中的配置可在玩家级覆盖全局，但是否立即生效仍遵守上述动态读取/静态装配边界。
 
@@ -143,17 +146,20 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 - 模型与认知成本：`VOXMIND_MODEL_TOKENS_PER_HOUR`、`VOXMIND_AGENT_MAX_TOOL_STEPS`、
   `VOXMIND_AGENT_MAX_MODEL_ROUNDS`、`VOXMIND_AGENT_DECISION_TIMEOUT_SEC`、
   `VOXMIND_AGENT_MAX_INPUT_TOKENS`、`VOXMIND_AGENT_OUTPUT_RESERVE_TOKENS`、
-  `VOXMIND_RESEARCH_MAX_TOOL_STEPS`、`VOXMIND_RESEARCH_MAX_MODEL_ROUNDS`。
+  `VOXMIND_RESEARCH_MAX_TOOL_STEPS`、`VOXMIND_RESEARCH_MAX_MODEL_ROUNDS`、
+  `VOXMIND_AGENT_WAIT_BACKOFF_START_COUNT`、`VOXMIND_AGENT_WAIT_BACKOFF_MULTIPLIER`、
+  `VOXMIND_AGENT_WAIT_BACKOFF_MAX_SEC`。
 - 认知权限与记忆：`VOXMIND_ALLOW_SERVER_COMMANDS`、`VOXMIND_MEMORY_RECENT_HISTORY_LIMIT`。
 - Web 控制台安全：`VOXMIND_WEB_PASSWORD`、`VOXMIND_WEB_SESSION_HOURS`、
   `VOXMIND_WEB_TRUST_PROXY` 由 control-plane 进程入口一次性读取，故意不进入可由
   `/config` 返回或热更的 `AppConfig`；修改后必须重启控制面。
 
-Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预算为正整数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`、`schedulerTickMs ≤ p1MaxWaitMs`，以及主/研究工具轮数必须小于各自模型往返数、输出预留必须小于输入预算；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
+Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预算为正整数，连续等待退避倍率为 `1–4`、起始次数为正整数、退避上限秒数为正数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`、`schedulerTickMs ≤ p1MaxWaitMs`，以及主/研究工具轮数必须小于各自模型往返数、输出预留必须小于输入预算；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
 
 模型兼容能力按端点配置：`capabilities.jsonMode` 覆盖结构化输出路径，
 `capabilities.reasoningEffort` 决定是否允许发送 `params.thinkingLevel`。这些字段只记录协议能力，
-不包含供应商名称、地址或密钥。
+不包含供应商名称、地址或密钥。主路由与每个 fallback 在执行前分别读取自身能力，不能把主端点的
+结构化请求形状直接复用到能力不同的备用端点。
 
 ---
 

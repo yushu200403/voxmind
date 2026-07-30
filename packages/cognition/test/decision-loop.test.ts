@@ -853,6 +853,118 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.traces[1]?.trigger).toBe("periodic");
   });
 
+  it("连续无事件条件等待按 30→60→120 秒退避，并把停滞反馈给下一轮", async () => {
+    const wait30 = {
+      kind: "structured" as const,
+      value: decision({ nextAction: { kind: "wait", wait: { reason: "等待环境变化", timeoutSec: 30 } } }),
+    };
+    const rig = createRig({ main: [wait30, wait30, wait30, wait30, wait30] });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "观察环境", origin: "ui" });
+    await flush();
+    expect(rig.traces).toHaveLength(1);
+
+    rig.clock.advance(30_000);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+
+    rig.clock.advance(59_999);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+    rig.clock.advance(1);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1 });
+    await flush();
+    expect(rig.traces).toHaveLength(3);
+    expect(userTextOf(rig.fpMain, 2)).toContain("连续第 2 次无事件条件等待");
+    expect(userTextOf(rig.fpMain, 2)).toContain("不得继续假设环境会自行推进");
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      rig.clock.advance(119_999);
+      rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+      await flush();
+      expect(rig.traces).toHaveLength(3 + cycle);
+      rig.clock.advance(1);
+      rig.bus.publish("test", "system.timer.tick", { tickMs: 1 });
+      await flush();
+      expect(rig.traces).toHaveLength(4 + cycle);
+    }
+  });
+
+  it("真实输入触发的新等待从基础时长重新计数", async () => {
+    const wait30 = {
+      kind: "structured" as const,
+      value: decision({ nextAction: { kind: "wait", wait: { reason: "继续观察", timeoutSec: 30 } } }),
+    };
+    const rig = createRig({
+      main: [wait30, wait30, { kind: "structured", value: decision() }],
+      gatekeeperCfg: { minDecisionIntervalMs: 0 },
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "先观察", origin: "ui" });
+    await flush();
+
+    rig.clock.advance(5_000);
+    rig.bus.publish("test", "control.command", { text: "有新情况，继续观察", origin: "ui" });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+
+    rig.clock.advance(29_999);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+    rig.clock.advance(1);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1 });
+    await flush();
+    expect(rig.traces).toHaveLength(3);
+  });
+
+  it("新决策取消旧等待定时器，非等待动作会重置退避计数", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "wait", wait: { reason: "先观察", timeoutSec: 30 } } }),
+        },
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        {
+          kind: "structured",
+          value: decision({ nextAction: { kind: "wait", wait: { reason: "执行后观察", timeoutSec: 30 } } }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+      gatekeeperCfg: { minDecisionIntervalMs: 0 },
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "先看看", origin: "ui" });
+    await flush();
+
+    rig.clock.advance(5_000);
+    rig.bus.publish("test", "control.command", { text: "先挖一块木头", origin: "ui" });
+    await flush();
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.engine.invocations).toHaveLength(1);
+
+    rig.bus.publish("test", "control.command", { text: "继续观察", origin: "ui" });
+    await flush();
+    expect(rig.traces).toHaveLength(3);
+
+    rig.clock.advance(24_999);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1000 });
+    await flush();
+    expect(rig.traces).toHaveLength(3);
+    rig.clock.advance(5_001);
+    rig.bus.publish("test", "system.timer.tick", { tickMs: 1 });
+    await flush();
+    expect(rig.traces).toHaveLength(4);
+  });
+
   it("delegate：受限研究循环（仅 kb.*+memory.recall），结论入 digest 并续跑下一轮", async () => {
     const rig = createRig({
       main: [

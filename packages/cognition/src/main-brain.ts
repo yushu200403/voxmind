@@ -187,6 +187,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let currentRun: Promise<void> | null = null;
   let activeDecisionController: AbortController | null = null;
   let failureRetryTimerId: number | null = null;
+  let unconditionalWaitStreak = 0;
 
   const resetPolicyVetoStreak = (): void => {
     policyVetoStreak = 0;
@@ -197,6 +198,17 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   let timerSeq = 0;
   const timers = new Map<number, { due: number; fn: () => void }>();
   const waitUnsubs = new Set<() => void>();
+  let activeWaitCancel: (() => void) | null = null;
+
+  const clearActiveWait = (): void => {
+    const cancel = activeWaitCancel;
+    activeWaitCancel = null;
+    try {
+      cancel?.();
+    } catch (e) {
+      logger.warn("wait-cancel-error", { error: errMsg(e) });
+    }
+  };
 
   const mergePendingTrigger = (current: WakeTrigger | null, incoming: WakeTrigger): WakeTrigger => {
     if (current === null) return incoming;
@@ -302,6 +314,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     currentRun = (async () => {
       let trigger: WakeTrigger | null = initial;
       while (trigger !== null && !stopped) {
+        // 任意新决策都替代上一轮等待，避免旧定时器稍后产生过期唤醒。
+        clearActiveWait();
         preempted = false;
         const controller = new AbortController();
         activeDecisionController = controller;
@@ -811,6 +825,9 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     signal: AbortSignal,
   ): Promise<string> => {
     const action = decision.nextAction;
+    const hasWaitEvent =
+      action.kind === "wait" && action.wait.untilEvent !== undefined && action.wait.untilEvent !== "";
+    if (action.kind !== "wait" || hasWaitEvent || trigger.kind !== "periodic") unconditionalWaitStreak = 0;
     if (preflight.status === "read-tool") {
       try {
         const observation = await deps.toolRegistry.invoke(
@@ -954,12 +971,41 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       }
       case "wait": {
         const w = action.wait;
+        let effectiveTimeoutSec = w.timeoutSec;
+        if (!hasWaitEvent) {
+          unconditionalWaitStreak += 1;
+          const waitCfg = deps.config().cognition;
+          if (unconditionalWaitStreak >= waitCfg.unconditionalWaitBackoffStartCount) {
+            const exponent = unconditionalWaitStreak - waitCfg.unconditionalWaitBackoffStartCount + 1;
+            const backedOff = w.timeoutSec * waitCfg.unconditionalWaitBackoffMultiplier ** exponent;
+            effectiveTimeoutSec = Math.max(
+              w.timeoutSec,
+              Math.min(waitCfg.unconditionalWaitBackoffMaxSec, backedOff),
+            );
+            const summary =
+              `连续第 ${String(unconditionalWaitStreak)} 次无事件条件等待，环境没有可确认进展；` +
+              `原请求 ${String(w.timeoutSec)} 秒，本次等待 ${String(effectiveTimeoutSec)} 秒。` +
+              "下轮必须重新检查时间、位置、游戏模式和阻塞条件，不得继续假设环境会自行推进。";
+            digest.add({
+              eventType: "decision.wait.backoff",
+              signature: "decision.wait.backoff",
+              summary,
+              importance: 0.85,
+              ts: deps.clock.now(),
+              count: 1,
+            });
+            deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+            logger.info("decision.wait-backoff", {
+              streak: unconditionalWaitStreak,
+              requestedTimeoutSec: w.timeoutSec,
+              effectiveTimeoutSec,
+            });
+          }
+        }
         let fired = false;
         let unsub: (() => void) | null = null;
         let timerId: number | null = null;
-        const fire = (t: WakeTrigger): void => {
-          if (fired) return;
-          fired = true;
+        const cleanup = (): void => {
           if (unsub !== null) {
             waitUnsubs.delete(unsub);
             unsub();
@@ -969,11 +1015,22 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             cancelTimer(timerId);
             timerId = null;
           }
+        };
+        const cancel = (): void => {
+          if (fired) return;
+          fired = true;
+          cleanup();
+        };
+        const fire = (t: WakeTrigger): void => {
+          if (fired) return;
+          fired = true;
+          cleanup();
+          if (activeWaitCancel === cancel) activeWaitCancel = null;
           wake(t);
         };
-        if (w.untilEvent !== undefined && w.untilEvent !== "") {
+        if (hasWaitEvent) {
           // 支持 'skill.completed:smelt.item' 形式：前缀订阅 + payload.skill 过滤
-          const [typePart = "", filter] = w.untilEvent.split(":");
+          const [typePart = "", filter] = w.untilEvent?.split(":") ?? [];
           const u = deps.bus.subscribePrefix(typePart, (e) => {
             if (filter !== undefined && filter !== "") {
               const skillName = (e.payload as { skill?: unknown } | null)?.skill;
@@ -984,7 +1041,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           unsub = u;
           waitUnsubs.add(u);
         }
-        timerId = scheduleTimer(deps.clock.now() + w.timeoutSec * 1000, () => fire({ kind: "periodic" }));
+        timerId = scheduleTimer(deps.clock.now() + effectiveTimeoutSec * 1000, () => fire({ kind: "periodic" }));
+        activeWaitCancel = cancel;
         return "waiting";
       }
     }
@@ -1037,6 +1095,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     deciding: () => state === "deciding",
     start() {
       stopped = false;
+      unconditionalWaitStreak = 0;
       // 重置防饿死锚点：暂停期间积压的 digest 不立即触发 periodic 唤醒
       periodicAnchorMs = deps.clock.now();
     },
@@ -1044,6 +1103,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     onTick() {
       checkTimers();
       if (stopped || state === "deciding") return;
+      // 显式等待已经承担防饿死职责；仅 digest 积压不能绕过其退避时长。
+      if (activeWaitCancel !== null) return;
       const cfg = deps.config();
       if (digest.size() > 0 && deps.clock.now() - periodicAnchorMs > cfg.gatekeeper.bufferMaxSec * 1000) {
         wake({ kind: "periodic" }); // 防饿死：digest 非空且距上次决策超时
@@ -1063,6 +1124,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     async stop() {
       stopped = true;
       activeDecisionController?.abort("stopped");
+      clearActiveWait();
       for (const u of waitUnsubs) {
         try {
           u();

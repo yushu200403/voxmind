@@ -52,6 +52,18 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" | 
   },
   RESEARCH_MAX_TOOL_STEPS: { path: ["cognition", "researchMaxToolSteps"], kind: "number" },
   RESEARCH_MAX_MODEL_ROUNDS: { path: ["cognition", "researchMaxModelRounds"], kind: "number" },
+  AGENT_WAIT_BACKOFF_START_COUNT: {
+    path: ["cognition", "unconditionalWaitBackoffStartCount"],
+    kind: "number",
+  },
+  AGENT_WAIT_BACKOFF_MULTIPLIER: {
+    path: ["cognition", "unconditionalWaitBackoffMultiplier"],
+    kind: "number",
+  },
+  AGENT_WAIT_BACKOFF_MAX_SEC: {
+    path: ["cognition", "unconditionalWaitBackoffMaxSec"],
+    kind: "number",
+  },
   ALLOW_SERVER_COMMANDS: { path: ["cognition", "allowServerCommands"], kind: "boolean" },
   MEMORY_RECENT_HISTORY_LIMIT: { path: ["memory", "recentHistoryLimit"], kind: "number" },
 };

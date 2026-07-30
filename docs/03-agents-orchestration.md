@@ -59,6 +59,7 @@ Agent 以**声明式**定义并注册（见 3.9）。核心 Agent 及其**最小
 | `skill.completed` / `skill.failed`（任务收尾） | normal | 唤醒：推进下一步 / 触发恢复 |
 | `skill.aborted`（调度/生命周期取消） | low/normal | `timeout` 进入 P2 短恢复窗；`cancelled/preempted` 只缓冲并搭载到后续决策 |
 | `perception.time.nightFalling`（入夜） | low/normal | 缓冲：并入下次决策（安置/点火把/回营） |
+| `perception.self.gameMode.changed`（游戏模式变化） | normal | 结束对应条件等待，按新模式重新评估可执行动作 |
 | `perception.inventory.full`（背包满） | normal | 缓冲：整理/存储 |
 | `perception.path.blocked`（卡路） | normal | 交恢复流：重规划路径 |
 | `perception.connection.lost`（掉线） | high | 交稳定性：重连（见 09），不入决策 |
@@ -211,6 +212,8 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 
 `sayToPlayer` 是**唯一**的发言意图字段：非空时由编排器转交 Chat/Persona Agent 做人设/语言润色与频率节流，再经其独占的 `chat.say`（05）发出；该通路不得产生任务承诺。
 Chat/Persona 属可降级润色：默认使用小输出上限、零重试和最低思考档；调用失败时直接发送主决策原文，不阻塞动作。
+
+`wait` 由编排器治理：带 `untilEvent` 时在目标事件或超时中取先发生者，不参与连续等待退避；没有事件条件时，默认从第 2 次连续等待起按 `30→60→120→120` 秒这类倍增序列延长（实际基数采用模型本轮 `timeoutSec`）。退避只限制额外延长量，不会缩短模型主动请求的更长等待；任何真实事件、玩家指令或新决策仍可立即唤醒，并会取消已被替代的旧等待定时器。只有周期超时续跑会累加连续次数，非周期输入触发的新等待从基础时长重新计数。连续等待触发退避后，编排器把“环境未出现可确认进展，必须重新检查时间、位置、游戏模式与阻塞条件”写入 digest 和执行历史，避免模型继续依赖未经验证的假设。
 
 `nextAction` 还允许 `server_command`：编排器调用 Adapter 的命令发送能力，是否成功以服务器反馈和后续状态核验为准。VoxMind 不额外限制命令集合，但必须记录命令文本、发起 Agent、服务器反馈和关联追踪。
 

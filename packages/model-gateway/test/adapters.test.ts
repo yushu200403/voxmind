@@ -355,10 +355,12 @@ describe("anthropic-messages 协议形状", () => {
     const uBlocks = arr(lastUser["content"]);
     expect(o(uBlocks[0])).toEqual({ type: "tool_result", tool_use_id: "call_abc", content: '{"done":true}' });
     expect(o(uBlocks[1])).toEqual({ type: "text", text: "continue" });
-    const toolDef = o(arr(body["tools"])[0]);
+    const toolDefs = arr(body["tools"]).map(o);
+    const toolDef = toolDefs.find((tool) => tool["name"] === "dig") ?? {};
     expect(toolDef["name"]).toBe("dig");
     expect(o(toolDef["input_schema"])["type"]).toBe("object"); // input_schema 而非 parameters
-    expect(body["tool_choice"]).toEqual({ type: "tool", name: "dig" });
+    expect(toolDefs.some((tool) => tool["name"] === "emit")).toBe(true);
+    expect(body["tool_choice"]).toEqual({ type: "tool", name: "emit" });
 
     expect(out.response.text).toBe("ok");
     expect(out.response.toolCalls).toEqual([{ id: "tu_1", name: "dig", args: { depth: 3 } }]);

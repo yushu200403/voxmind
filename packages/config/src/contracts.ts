@@ -237,6 +237,11 @@ export const AppConfigSchema = z.object({
       decisionOutputReserveTokens: z.number().int().positive().default(1536),
       researchMaxToolSteps: z.number().int().positive().default(2),
       researchMaxModelRounds: z.number().int().min(2).default(3),
+      /** 连续无事件条件等待从第几次开始延长。 */
+      unconditionalWaitBackoffStartCount: z.number().int().positive().default(2),
+      unconditionalWaitBackoffMultiplier: z.number().min(1).max(4).default(2),
+      /** 仅限制退避产生的增量，不会缩短模型原本请求的等待。 */
+      unconditionalWaitBackoffMaxSec: z.number().positive().default(120),
       allowServerCommands: z.boolean().default(false),
     })
     .superRefine((cfg, ctx) => {

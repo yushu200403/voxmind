@@ -58,6 +58,9 @@ describe("默认层", () => {
     expect(cfg.cognition.decisionOutputReserveTokens).toBe(1536);
     expect(cfg.cognition.researchMaxToolSteps).toBe(2);
     expect(cfg.cognition.researchMaxModelRounds).toBe(3);
+    expect(cfg.cognition.unconditionalWaitBackoffStartCount).toBe(2);
+    expect(cfg.cognition.unconditionalWaitBackoffMultiplier).toBe(2);
+    expect(cfg.cognition.unconditionalWaitBackoffMaxSec).toBe(120);
     expect(cfg.cognition.allowServerCommands).toBe(false);
     expect(cfg.memory.recentHistoryLimit).toBe(32);
     expect(cfg.player.owners).toEqual([]);
@@ -137,6 +140,9 @@ describe("环境变量层", () => {
         VOXMIND_AGENT_OUTPUT_RESERVE_TOKENS: "1200",
         VOXMIND_RESEARCH_MAX_TOOL_STEPS: "1",
         VOXMIND_RESEARCH_MAX_MODEL_ROUNDS: "2",
+        VOXMIND_AGENT_WAIT_BACKOFF_START_COUNT: "3",
+        VOXMIND_AGENT_WAIT_BACKOFF_MULTIPLIER: "1.5",
+        VOXMIND_AGENT_WAIT_BACKOFF_MAX_SEC: "180",
       },
     }).current();
     expect(cfg.model.budgets.perPlayerPerHourTokens).toBe(3_000_000);
@@ -147,6 +153,9 @@ describe("环境变量层", () => {
     expect(cfg.cognition.decisionOutputReserveTokens).toBe(1200);
     expect(cfg.cognition.researchMaxToolSteps).toBe(1);
     expect(cfg.cognition.researchMaxModelRounds).toBe(2);
+    expect(cfg.cognition.unconditionalWaitBackoffStartCount).toBe(3);
+    expect(cfg.cognition.unconditionalWaitBackoffMultiplier).toBe(1.5);
+    expect(cfg.cognition.unconditionalWaitBackoffMaxSec).toBe(180);
   });
 
   it("必须给主 Agent 与研究 Agent 保留最终收束轮", () => {
@@ -172,6 +181,13 @@ describe("环境变量层", () => {
     expect(loadConfig({ env: { VOXMIND_ALLOW_SERVER_COMMANDS: "yes" } }).ok).toBe(false);
     expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "24" } }).ok).toBe(false);
     expect(loadConfig({ env: { VOXMIND_MEMORY_RECENT_HISTORY_LIMIT: "51" } }).ok).toBe(false);
+  });
+
+  it("拒绝会缩短连续等待或导致过激增长的退避配置", () => {
+    expect(loadConfig({ env: { VOXMIND_AGENT_WAIT_BACKOFF_MULTIPLIER: "0.9" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_AGENT_WAIT_BACKOFF_MULTIPLIER: "4.1" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_AGENT_WAIT_BACKOFF_START_COUNT: "0" } }).ok).toBe(false);
+    expect(loadConfig({ env: { VOXMIND_AGENT_WAIT_BACKOFF_MAX_SEC: "0" } }).ok).toBe(false);
   });
 
   it("拒绝小数形式的路由 Token 预算", () => {

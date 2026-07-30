@@ -122,6 +122,24 @@ function assistantEcho(resp: ChatResponse): Msg {
   };
 }
 
+/** 按实际 Provider 能力把结构化意图转换为原生 JSON 或强制工具调用。 */
+function adaptStructuredRequest(req: ChatRequest, provider: IModelProvider): ChatRequest | null {
+  const schema = req.responseSchema;
+  if (schema === undefined || provider.capabilities.jsonMode) return req;
+  if (!provider.capabilities.tools) return null;
+
+  const emitTool: ToolDef = {
+    name: "emit",
+    description: "只调用一次，并在参数中返回最终结构化结果。",
+    parameters: schema,
+  };
+  const adapted = { ...req };
+  delete adapted.responseSchema;
+  adapted.tools = [...(req.tools ?? []).filter((tool) => tool.name !== "emit"), emitTool];
+  adapted.toolChoice = { name: "emit" };
+  return adapted;
+}
+
 export function createRouter(deps: RouterDeps): IModelRouter {
   let routeTable: Record<string, RouteEntry> = { ...deps.config.current().model.routes };
   const tokenReservations = new Map<string, number>();
@@ -152,11 +170,22 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       result = providerR;
     } else {
       const provider = providerR.value;
-      result = await deps.governance.execute(
-        cand.endpointId,
-        (sig) => provider.chat(req, cand.model, sig),
-        { timeoutMs, retries, ...(signal !== undefined ? { signal } : {}) },
-      );
+      const providerReq = adaptStructuredRequest(req, provider);
+      if (providerReq === null) {
+        deps.logger.warn("model.structured-capability-unavailable", {
+          endpointId: cand.endpointId,
+          model: cand.model,
+          isFallback,
+          correlationId: req.metadata?.correlationId,
+        });
+        result = err({ kind: "provider-unavailable" });
+      } else {
+        result = await deps.governance.execute(
+          cand.endpointId,
+          (sig) => provider.chat(providerReq, cand.model, sig),
+          { timeoutMs, retries, ...(signal !== undefined ? { signal } : {}) },
+        );
+      }
     }
     const latencyMs = deps.clock.monotonic() - started;
     if (!result.ok && signal?.aborted) return result;
@@ -339,23 +368,12 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       return err({ kind: "bad-request", detail: `schema not convertible to JSON Schema: ${detail}` });
     }
 
-    // 能力协商（8.5）：主路由 Provider 支持 jsonMode → 原生；否则强制工具 emit
-    const providerR = deps.getProvider(route.adapter, route.endpointId);
-    const useJsonMode = providerR.ok ? providerR.value.capabilities.jsonMode : true;
-    const emitTool: ToolDef = {
-      name: "emit",
-      description: "Return the final structured result. Call exactly once with the result object.",
-      parameters: jsonSchema,
-    };
-
     const maxRetries = opts?.maxValidateRetries ?? 2;
     let messages: Msg[] = [...req.messages];
     let attempts = 0;
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       attempts = attempt;
-      const attemptReq: ChatRequest = useJsonMode
-        ? { ...req, messages, responseSchema: jsonSchema }
-        : { ...req, messages, tools: [...(req.tools ?? []), emitTool], toolChoice: { name: "emit" } };
+      const attemptReq: ChatRequest = { ...req, messages, responseSchema: jsonSchema };
       const r = await chat(key, attemptReq, opts?.signal !== undefined ? { signal: opts.signal } : undefined);
       if (!r.ok) return r; // 传输层错误原样上抛（重试/熔断/fallback 已在 chat 内做完）
 

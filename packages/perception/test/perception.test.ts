@@ -389,6 +389,29 @@ describe("聚合器：阈值与状态沿", () => {
     expect(ofType("perception.danger.lava")).toHaveLength(2);
   });
 
+  it("游戏模式只在真实变化时发布带前后值的语义事件", () => {
+    const { ctl, step, ofType } = setup();
+    step();
+    expect(ofType("perception.self.gameMode.changed")).toHaveLength(0);
+
+    ctl.setSelf({ gameMode: "adventure" });
+    step();
+    step();
+    expect(ofType("perception.self.gameMode.changed")).toHaveLength(1);
+    expect(ofType("perception.self.gameMode.changed")[0]?.payload).toEqual({
+      from: "survival",
+      to: "adventure",
+    });
+
+    ctl.setSelf({ gameMode: "spectator" });
+    step();
+    expect(ofType("perception.self.gameMode.changed")).toHaveLength(2);
+    expect(ofType("perception.self.gameMode.changed")[1]?.payload).toEqual({
+      from: "adventure",
+      to: "spectator",
+    });
+  });
+
   it("入夜沿触发一次（持续夜晚不重复）；黎明发 dawn；再次入夜可再发", () => {
     const { ctl, step, ofType } = setup();
     step(); // 基线 day

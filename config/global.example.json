@@ -87,6 +87,9 @@
     "decisionOutputReserveTokens": 1536,
     "researchMaxToolSteps": 2,
     "researchMaxModelRounds": 3,
+    "unconditionalWaitBackoffStartCount": 2,
+    "unconditionalWaitBackoffMultiplier": 2,
+    "unconditionalWaitBackoffMaxSec": 120,
     "allowServerCommands": false
   },
   "memory": {
