@@ -27,7 +27,7 @@ Agent 以**声明式**定义并注册（见 3.9）。核心 Agent 及其**最小
 | Agent | 角色 | 触发方式 | 允许的工具（最小权限） | 建议模型档位 |
 |-------|------|----------|------------------------|--------------|
 | **Gatekeeper（判定）** | 判定事件是否值得唤醒主决策，做事件分类与优先级 | 每个事件（经反射/规则预筛后的模糊项） | `classifyEvent`（只读世界快照摘要）；**无**任何执行/写工具 | 小模型（cheap/fast） |
-| **Main Brain（主决策）** | 设定/推进目标，拆解任务，选择技能并经决策输出 `nextAction` 提交执行，必要时委派 | 被 Gatekeeper 唤醒 / 任务完成 / 缓冲达阈值 / 定时 | `perception.query/affordance`、`kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层）、`memory.recall`、`skills.describe/precheck`（只读；技能执行不在工具循环内，经决策输出 `nextAction` 由编排器提交，见 3.5.2）、`goal.view`、`server.commandPreview`；委派同样通过最终 `nextAction.delegate` 提交；**不含** `config.write`、**不含**危险系统操作 | 强模型（reasoning） |
+| **Main Brain（主决策）** | 设定/推进目标，拆解任务，选择技能并经决策输出 `nextAction` 提交执行，必要时委派 | 被 Gatekeeper 唤醒 / 任务完成 / 缓冲达阈值 / 定时 | `perception.query`、`kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层）、`memory.recall`、`skills.describe/precheck`（只读；技能执行不在工具循环内，经决策输出 `nextAction` 由编排器提交，见 3.5.2）、`goal.view`、`server.commandPreview`；委派同样通过最终 `nextAction.delegate` 提交；**不含** `config.write`、**不含**危险系统操作 | 强模型（reasoning） |
 | **Research/Knowledge（研究）** | 多步检索求证，回答「X 是否存在/怎么做/最优路径」 | 被主决策委派 | `kb.search/read/suggestKeywords`（B 层）、`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）、`kb.techPathTo/nextAchievable/validateGoal`（C 层，均只读，见 07.10）、`memory.recall`；**只读**，产出结论 | 中/强模型 |
 | **Config（配置）** | 安全地读/改玩家或项目配置（行为参数、节流、模型路由…） | 仅被主决策委派（恢复路径调参不经委派，由确定性恢复阶梯应用白名单化配置预案，见 09.5） | `config.read`、`config.proposeChange`（经校验+审计）、`config.apply`（受限白名单） | 中模型 |
 | **Recovery/Error（错误诊断）** | 在确定性恢复无效后分析连环失败并给出建议 | 由恢复阶梯 L1 末端触发（见 09） | `perception.query`、`memory.recall`、`diagnostics.read`、`goal.suggest`；默认无重启、检查点恢复或配置写权限 | 中/强模型 |
@@ -170,6 +170,7 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 ```
 
 - **工具优先于臆断**：系统提示强制——「涉及是否存在/如何合成/最优路径的判断，先调用 `kb.*` 或委派研究 Agent，不得凭记忆断言」。这是**反幻觉**的第一道闸（见 07）。
+- **按需查询**：新鲜快照已覆盖的世界状态不重复查询；固定动作前置由技能 `preconditions` 作为单一事实源，仅在参数不明确、观测缺失或最近执行失败时调用 `skills.precheck` / `perception.query` 复核。
 - **迭代上限与预算**：默认最多 4 次模型往返，其中最多 3 次工具轮，并强制为最终决策保留一轮；整轮默认 40 秒。Token 与上述阈值均可配置，达到上限后停止继续调用并记 warning（防止无限循环烧钱，见 09/12）。
 - **失败后的自主续跑**：模型、结构化输出或整轮时限导致决策失败时，即使当轮没有可放回的
   digest 事件，也会安排恢复触发。重试间隔以 `gatekeeper.bufferMaxSec` 为基准指数退避，默认
@@ -182,7 +183,6 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 | 工具 | 说明 | 读/写 |
 |------|------|-------|
 | `perception.query(q)` | 查询世界模型细节（附近方块/实体/自身状态/背包…） | 只读 |
-| `perception.affordance(action, ...)` | 确定性评估睡眠、采掘、放置、合成、战斗、逃生和可达性的条件、风险与替代建议；不执行动作 | 只读 |
 | `kb.search(keywords)` / `kb.read(docId, section?)` / `kb.suggestKeywords(topic)`（B 层）；`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）；`kb.techPathTo(goal)` / `kb.nextAchievable()` / `kb.validateGoal(goal)`（C 层） | 知识库主动检索、全文阅读、换词重查与结构化事实/科技树（工具名单一事实源见 07.10） | 只读 |
 | `memory.recall(query, scope?)` | 召回相关长期记忆 | 只读 |
 | `goal.view()` | 查看当前目标/任务栈 | 只读 |

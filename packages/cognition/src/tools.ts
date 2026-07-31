@@ -8,7 +8,6 @@ import type { IKnowledgeBase } from "@voxmind/knowledge";
 import type { ILongTermMemory } from "@voxmind/memory";
 import type { IPerceptionQuery, LandmarkKind } from "@voxmind/perception";
 import type { ISkillRegistry, SkillContext } from "@voxmind/skills";
-import { assessAffordance } from "@voxmind/perception";
 import type { CognitionToolDef, IGoalStack, IToolRegistry } from "./contracts";
 import { errMsg, preview, safeJsonStringify } from "./util";
 
@@ -54,7 +53,6 @@ export const RESEARCH_TOOL_NAMES: readonly string[] = [
 
 export const MAIN_BRAIN_TOOL_NAMES: readonly string[] = [
   "perception.query",
-  "perception.affordance",
   ...RESEARCH_TOOL_NAMES,
   "goal.view",
   "skills.describe",
@@ -207,26 +205,6 @@ export function registerCognitionTools(deps: ToolDeps): void {
         }
         return preview(safeJsonStringify(result), PERCEPTION_RESULT_MAX);
       },
-    ),
-
-    tool(
-      "perception.affordance",
-      "确定性评估动作当前是否可执行、风险、缺失条件与替代建议。action=sleep|mine|place|craft|fight|escape|reach；mine/place/craft/fight 可传 name，craft 可传 count，已知坐标可传 target。",
-      z.object({
-        action: z.enum(["sleep", "mine", "place", "craft", "fight", "escape", "reach"]),
-        name: z.string().optional(),
-        count: z.number().int().positive().optional(),
-        target: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
-      }),
-      async (a) =>
-        safeJsonStringify(
-          await assessAffordance(q, kb.facts, {
-            action: a.action,
-            ...(a.name !== undefined ? { name: a.name } : {}),
-            ...(a.count !== undefined ? { count: a.count } : {}),
-            ...(a.target !== undefined ? { target: a.target } : {}),
-          }),
-        ),
     ),
 
     // ── A 层结构化事实 ──

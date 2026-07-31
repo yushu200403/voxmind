@@ -121,7 +121,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
 - `survive.shelter` `[核心]`：紧急筑墙/挖洞过夜。
-- `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；成功睡眠后登记床地标并设置重生点。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
+- `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；到达目标后再次确认该坐标存在床，再调用睡眠动作。成功睡眠后登记床地标并设置重生点。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
 
 ### 采集与资源
 - `mine.block` / `mine.vein` `[核心]`：定向采集/矿脉追挖。
@@ -211,11 +211,11 @@ type FailureReason =
 技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
 
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
-- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验并装备可产生掉落的工具。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
+- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验，当前手持工具合格时继续使用，否则优先装备成本较低且能产生掉落的工具。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
-- 主决策可先调用 `perception.affordance` 组合环境、知识与背包事实，再用 `skills.precheck` 核对具体技能参数；两者均只读，不能绕过技能运行时的最终校验。
+- 固定动作前置以技能 `preconditions` 为单一事实源；主决策仅在参数或前置状态不明确时调用只读 `skills.precheck`，不能绕过技能运行时的最终校验。
 
 ---
 

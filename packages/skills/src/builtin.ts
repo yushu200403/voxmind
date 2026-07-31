@@ -234,13 +234,14 @@ function armorAt(ctx: SkillContext, slot: ArmorSlot): string | null {
   return ctx.world.inventory()?.armor[slot]?.name ?? null;
 }
 
-function toolPriority(name: string): number {
-  if (name.startsWith("netherite_")) return 0;
-  if (name.startsWith("diamond_")) return 1;
+/** 优先使用廉价且耐用性尚可的合格工具，避免为普通采集消耗高价值装备。 */
+function resourceConservingToolPriority(name: string): number {
+  if (name.startsWith("stone_")) return 0;
+  if (name.startsWith("wooden_")) return 1;
   if (name.startsWith("iron_")) return 2;
-  if (name.startsWith("stone_")) return 3;
-  if (name.startsWith("golden_")) return 4;
-  if (name.startsWith("wooden_")) return 5;
+  if (name.startsWith("golden_")) return 3;
+  if (name.startsWith("diamond_")) return 4;
+  if (name.startsWith("netherite_")) return 5;
   return 6;
 }
 
@@ -257,7 +258,10 @@ function requiredHarvestTool(ctx: SkillContext, blockName: string): string | nul
   const available = inv.items
     .map((item) => item.name)
     .filter((name) => block.harvestTools.includes(name))
-    .sort((a, b) => toolPriority(a) - toolPriority(b) || a.localeCompare(b));
+    .sort(
+      (a, b) =>
+        resourceConservingToolPriority(a) - resourceConservingToolPriority(b) || a.localeCompare(b),
+    );
   return available[0];
 }
 
@@ -688,6 +692,17 @@ function sleepBed(args: SurviveSleepArgs, ctx: SkillContext): Vec3 | null {
   );
 }
 
+function hasObservedBedAt(ctx: SkillContext, target: Vec3, radius: number): boolean {
+  return ctx.world
+    .blocksInRadius({ names: [...BED_NAMES] }, radius, 128)
+    .some(
+      (block) =>
+        block.position.x === target.x &&
+        block.position.y === target.y &&
+        block.position.z === target.z,
+    );
+}
+
 function sleepPreconditions(args: SurviveSleepArgs, ctx: SkillContext): Precheck {
   const self = ctx.world.self();
   if (self === null) return preFail("self-state");
@@ -698,6 +713,9 @@ function sleepPreconditions(args: SurviveSleepArgs, ctx: SkillContext): Precheck
   if (env === null) return preFail("environment-state");
   if (env.phase !== "night" && env.weather !== "thunder") return preFail("sleep-time");
   if (ctx.world.hostilesNear(SLEEP_HOSTILE_RADIUS).length > 0) return preFail("nearby-hostile");
+  if (args.bed !== undefined && dist(self.position, args.bed) <= 8 && !hasObservedBedAt(ctx, args.bed, 8)) {
+    return preFail("bed-at-target");
+  }
   return sleepBed(args, ctx) === null ? preFail("bed") : ok(undefined);
 }
 
@@ -720,6 +738,9 @@ const surviveSleep: ISkill<SurviveSleepArgs, { bed: Vec3; spawnSet: boolean }> =
 
     const moved = await ctx.act.moveTo({ kind: "pos", pos: bed, range: 2 }, { signal: ctx.signal });
     if (!moved.ok) return fromAct(ctx, moved.error);
+    if (!hasObservedBedAt(ctx, bed, 8)) {
+      return failed({ kind: "precondition", missing: "bed-at-target" }, true, `目标 ${fmtVec(bed)} 未观察到床`);
+    }
     const slept = await ctx.act.sleep(bed, { signal: ctx.signal });
     if (!slept.ok) return fromAct(ctx, slept.error);
 

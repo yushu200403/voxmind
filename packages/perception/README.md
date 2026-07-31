@@ -9,8 +9,7 @@
 
 - **世界模型**（`world-model.ts`）：self/inventory/env 存为 `Belief`（staleAfterMs 默认 self 2s / inventory 5s / env 10s）；实体每批全量替换；每批 version++ 并触发 `onWorldChanged`。地标同 kind 且相距 ≤4 格合并更新，`landmark(kind)` 取最近登记。POI 走 `view.findBlocks`（内置兴趣名单：矿石/原木/工作台/熔炉/箱子/床/岩浆/水），LRU 容量 128，**每 8 版**懒惰重查一次，读取时对已加载区块用 `blockAt` 复核剔除失效项。死亡/换维度（env.dimension 变化）重置实体与 POI（地标保留）；disconnected/kicked → `connectionStale=true`，connected → false。
 - **聚合器**（`aggregator.ts`，docs/04 · 4.3 [必须]）：health 降幅阈值（默认 2）/ criticalDrop·hunger·lava·drowning·inventory.full 沿触发 / phase 跃迁（→night/→dawn）/ 敌对按实体 id 与距离等级聚合（默认 32 格观测、20 格危险、12 格紧急、40 格解除，跨级使用 3 格滞回）/ itemPickup 500ms 窗口合并为一条 itemGained / **背压**：每秒语义事件超 `maxEventsPerSec`（默认 10）的超出部分按类型合并为一条 `perception.summary`，在下一秒窗口开头发出。
-- **快照投影**（`projector.ts`）：六档 profile 按 docs/4.4.3 侧重；生存快照包含饱和度、状态效果、游戏模式、盔甲、生态域和亮度，并按确定性规则给出必要的即时行动提示；紧凑中文 + canonical id + 取整坐标；过期信念标注「(可能已过期)」；确定性（同状态同输出）；Token 估算 `ceil(ascii/4 + cjk/1.6)`，超预算按优先级裁剪。
-- **动作可供性**（`affordance.ts`）：统一评估睡眠、采掘、放置、合成、战斗、逃生与可达性，返回可执行状态、风险、缺失条件和替代建议；全程只读，不执行技能。
+- **快照投影**（`projector.ts`）：六档 profile 按 docs/4.4.3 侧重；生存快照包含饱和度、状态效果、游戏模式、盔甲、生态域和亮度等真实观测；紧凑中文 + canonical id + 取整坐标；过期信念标注「(可能已过期)」；确定性（同状态同输出）；Token 估算 `ceil(ascii/4 + cjk/1.6)`，超预算按优先级裁剪。
 
 ## 约定与边界（下游注意）
 

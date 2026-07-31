@@ -1,7 +1,7 @@
 /**
  * 快照投影器（docs/04 · 4.4）：把世界模型裁剪成 Token 友好的紧凑中文快照。
  * - 六档 profile 按 4.4.3 侧重；确定性（同状态同配置同输出，排序稳定）；
- * - tokenBudget 超预算按优先级丢段：威胁 > 自身 > 行动提示 > 目标资源 > 地标 > 环境 > 细节；
+ * - tokenBudget 超预算按优先级丢段：威胁 > 自身 > 目标资源 > 背包 > 地标 > 环境 > 细节；
  * - 过期信念标注「(可能已过期)」；掉线附加连接提示段（不参与裁剪）。
  */
 import type { BlockObs, Clock, EntityObs } from "@voxmind/core";
@@ -15,7 +15,6 @@ import type {
 } from "./contracts";
 import type { WorldModelStore } from "./world-model";
 import { resolveTuning } from "./aggregator";
-import { summarizeImmediateAffordances } from "./affordance";
 
 /** Token 估算：ceil(ascii/4 + cjk/1.6)。CJK 判定按码点 ≥ 0x2E80（含标点全角区）。 */
 export function estimateTokens(text: string): number {
@@ -33,7 +32,6 @@ export function estimateTokens(text: string): number {
 const P_CONNECTION = 0;
 const P_THREATS = 10;
 const P_SELF = 20;
-const P_AFFORDANCE = 25;
 const P_RESOURCES = 30;
 const P_INVENTORY = 35;
 const P_LANDMARKS = 40;
@@ -209,16 +207,6 @@ export function createProjector(deps: {
     const connSection: Section[] = connStale
       ? [{ id: "connection", priority: P_CONNECTION, text: "连接: 已断开(以下为断线前信念)" }]
       : [];
-    const affordanceHint =
-      connStale || selfB === null || isStale(selfB)
-        ? null
-        : summarizeImmediateAffordances({
-            self: selfB.value,
-            env: envB !== null && !isStale(envB) ? envB.value : null,
-            inventory: invB !== null && !isStale(invB) ? invB.value : null,
-            hostiles: threats,
-            bed: model.landmark("bed"),
-          });
 
     // ── 档位组装（显示顺序即数组顺序；裁剪按 priority）──
     let sections: Section[];
@@ -230,9 +218,6 @@ export function createProjector(deps: {
           { id: "self", priority: P_SELF, text: selfLine() },
           { id: "time", priority: P_ENV, text: envLine() },
           { id: "threats", priority: P_THREATS, text: threatLine(false) },
-          ...(affordanceHint !== null
-            ? [{ id: "affordance", priority: P_AFFORDANCE, text: affordanceHint }]
-            : []),
           { id: "resources", priority: P_RESOURCES, text: resourceLine() },
           { id: "inventory", priority: P_INVENTORY, text: invLine(false) },
           { id: "landmarks", priority: P_LANDMARKS, text: landmarkLine() },
@@ -354,7 +339,6 @@ export function createProjector(deps: {
             }
           : null,
       landmarks: lms,
-      affordanceHint,
       droppedSections: dropped,
     };
 

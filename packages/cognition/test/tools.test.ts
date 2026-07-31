@@ -161,13 +161,6 @@ describe("只读工具行为", () => {
     expect(await registry.invoke("main-brain", "kb.getBiome", { name: "plains" }, CTX)).toContain("overworld");
   });
 
-  it("perception.affordance 对主 Agent 可用，对研究子 Agent 不授权", async () => {
-    const { registry } = setupTools();
-    const result = await registry.invoke("main-brain", "perception.affordance", { action: "escape" }, CTX);
-    expect(result).toContain('"status":"allowed"');
-    await expect(registry.invoke("research", "perception.affordance", { action: "escape" }, CTX)).rejects.toThrow(/越权/);
-  });
-
   it("kb.getRecipe / kb.getSmelting / kb.whatCanCraftFrom 返回结构化事实", async () => {
     const { registry } = setupTools();
     expect(await registry.invoke("main-brain", "kb.getRecipe", { item: "iron_pickaxe" }, CTX)).toContain("iron_ingot");

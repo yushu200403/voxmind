@@ -284,6 +284,22 @@ describe("mine.block", () => {
     expect(actionNames(rig).slice(0, 3)).toEqual(["equip", "moveTo", "dig"]);
   });
 
+  it("多把合格工具共存时优先装备低成本工具", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [
+          { name: "diamond_pickaxe", count: 1 },
+          { name: "stone_pickaxe", count: 1 },
+        ],
+        blocks: [{ name: "iron_ore", position: { x: 1, y: 60, z: 0 } }],
+      },
+    });
+    const result = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 1 });
+    expect(result.status).toBe("success");
+    const equip = rig.handle.ctl.actionLog().find((entry) => entry.action === "equip");
+    expect(equip?.args).toMatchObject({ itemName: "stone_pickaxe", dest: "hand" });
+  });
+
   it("目标方块挖完 → resource-depleted", async () => {
     const rig = createRig({
       world: {
@@ -730,6 +746,20 @@ describe("survive.sleep", () => {
     if (result.status === "failed" && result.reason.kind === "precondition") {
       expect(result.reason.missing).toBe("nearby-hostile");
     }
+  });
+
+  it("远距离显式坐标不是床时在睡眠动作前失败", async () => {
+    const rig = createRig({
+      world: { env: { timeOfDay: 13_000, phase: "night", weather: "clear" } },
+    });
+    const result = await rig.engine.invoke("survive.sleep", { bed: { x: 32, y: 64, z: 0 } });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("bed-at-target");
+    } else {
+      expect.fail("expected precondition failure");
+    }
+    expect(actionNames(rig)).toEqual(["moveTo"]);
   });
 });
 
