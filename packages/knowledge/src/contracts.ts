@@ -78,6 +78,7 @@ export type TechNodeKind = "item" | "capability" | "milestone";
 export interface TechNode {
   id: string;
   kind: TechNodeKind;
+  /** 这条常见进度参考路线中的前置节点；不是目标在开放世界中的完备必要条件。 */
   requires: string[];
   needsItems?: ItemReq[];
   gatedBy?: string[];
@@ -87,10 +88,11 @@ export interface TechNode {
 }
 
 export interface ITechTree {
-  /** 到目标的拓扑有序前置链；目标不存在返回 null。 */
+  /** 到目标的一条常见拓扑参考链；不覆盖探索、战利品、交易等所有替代路径。 */
   pathTo(goal: string): TechNode[] | null;
-  /** 当前可推进的下一步（inventory: 物品名→数量；capabilities: 已达成能力节点 id 集）。 */
+  /** 参考图中当前满足前置的候选节点；不是 Agent 必须选择的下一步。 */
   nextAchievable(inventory: Record<string, number>, capabilities: Set<string>): TechNode[];
+  /** 仅确认目标为已知科技节点或真实原版对象，不证明当前世界状态下可达。 */
   validateGoal(goal: string): { valid: boolean; reason?: string };
   node(id: string): TechNode | null;
 }
@@ -101,7 +103,7 @@ export interface GroundingVerdict {
   /** 否决原因（面向模型的可读反馈，如"X 在原版 1.21.1 不存在"）。 */
   reason?: string;
   canonical?: string;
-  /** 否决时给出的正确替代建议。 */
+  /** 否决时可选的可信近似词；没有可靠建议时省略。 */
   suggestions?: string[];
 }
 

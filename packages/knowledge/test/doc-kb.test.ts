@@ -37,6 +37,16 @@ describe("检索黄金集（中文整句）", () => {
     const hits = kb.docs.search("下界 传送门");
     expect(hits[0]?.docId).toBe("nether-portal.zh");
   });
+
+  it("「实体触及距离」命中通用交互知识", () => {
+    const hits = kb.docs.search("实体触及距离");
+    expect(hits[0]?.docId).toBe("interaction-basics.zh");
+  });
+
+  it("「泥土 临时庇护」命中基础建造材料知识", () => {
+    const hits = kb.docs.search("泥土 临时庇护");
+    expect(hits[0]?.docId).toBe("building-materials.zh");
+  });
 });
 
 describe("search 选项", () => {
@@ -78,9 +88,9 @@ describe("read（全文/单节）", () => {
   });
 
   it("read(docId, section) 只返回该小节", () => {
-    const doc = kb.docs.read("bed-respawn.zh", "床的合成");
+    const doc = kb.docs.read("bed-respawn.zh", "床与羊毛的来源");
     expect(doc?.sections).toHaveLength(1);
-    expect(doc?.sections[0]?.heading).toBe("床的合成");
+    expect(doc?.sections[0]?.heading).toBe("床与羊毛的来源");
   });
 
   it("未知 docId / 未知小节 → null（诚实，不退化为全文）", () => {
@@ -101,7 +111,7 @@ describe("suggestKeywords（确定性，不走模型）", () => {
     expect(kb.docs.suggestKeywords("nether")).toEqual(kb.docs.suggestKeywords("nether"));
   });
 
-  it("语料双语覆盖：12 个主题 × 中英 = 24 篇", () => {
-    expect(kb.status().docCount).toBe(24);
+  it("语料双语覆盖：14 个主题 × 中英 = 28 篇", () => {
+    expect(kb.status().docCount).toBe(28);
   });
 });

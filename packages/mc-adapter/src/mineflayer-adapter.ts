@@ -844,8 +844,26 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     attack: (entityId, o) =>
       runAct("attack", o, defaultActTimeoutMs, (b) => {
         const ent = b.entities[entityId];
-        if (ent == null) throw new ActError(precondition(`entity:${entityId}`));
+        if (ent == null) {
+          throw new ActError({
+            reason: { kind: "target-missing", target: `entity:${entityId}` },
+            recoverable: true,
+          });
+        }
         b.attack(ent);
+        return Promise.resolve();
+      }),
+
+    activateEntity: (entityId, o) =>
+      runAct("activateEntity", o, defaultActTimeoutMs, (b) => {
+        const ent = b.entities[entityId];
+        if (ent == null) {
+          throw new ActError({
+            reason: { kind: "target-missing", target: `entity:${entityId}` },
+            recoverable: true,
+          });
+        }
+        b.activateEntity(ent);
         return Promise.resolve();
       }),
 

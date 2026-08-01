@@ -153,9 +153,10 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 interface IPerceptionQuery {
   self(): SelfState | null;
   env(): EnvState | null;
+  blockAt(pos: Vec3): BlockRef | null;
   nearestBlock(filter: BlockFilter, maxDist?: number): BlockRef | null;
   blocksInRadius(filter: BlockFilter, r: number, limit?: number): BlockRef[];
-  nearestEntity(filter: EntityFilter): EntityRef | null;
+  nearestEntity(filter: EntityFilter & { ids?: number[] }): EntityRef | null;
   hostilesNear(r: number): EntityRef[];
   pathProbe(to: Vec3, budgetMs: number): Promise<'reachable'|'unreachable'|'unknown'>;
   inventory(): InventoryState | null;
@@ -164,7 +165,7 @@ interface IPerceptionQuery {
   snapshot(profile: ProjectionProfile, tokenBudget?: number): Snapshot;
 }
 ```
-- 查询本身无游戏副作用；路径探测必须异步、带严格计算预算，并允许返回 `unknown`。禁止为了填一个快照而计算完整长距离路径。计算预算机制（pathfinder 分帧参数与阻塞控制，超预算立即返回 `unknown`）见 10.3.1。
+- 查询本身无游戏副作用；`blockAt` 与实体 `ids` 过滤只用于精确确认新鲜目标，不生成行动建议。路径探测必须异步、带严格计算预算，并允许返回 `unknown`。禁止为了填一个快照而计算完整长距离路径。计算预算机制（pathfinder 分帧参数与阻塞控制，超预算立即返回 `unknown`）见 10.3.1。
 - `hasItems` / `pathProbe` 是常用接地工具；`pathProbe` 可返回 `unknown`，决策不得把预算耗尽误判为不可达。
 
 ### 4.5.1 查询与执行预检边界

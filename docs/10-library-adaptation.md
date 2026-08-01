@@ -52,12 +52,14 @@ interface IActuator {
   dig(pos: Vec3, opts?): Promise<ActResult>;
   placeBlock(ref: PlaceRef): Promise<ActResult>;
   attack(entityId: number): Promise<ActResult>;
+  activateEntity(entityId: number): Promise<ActResult>;
   useItem(opts?): Promise<ActResult>;
   equip(item: ItemSel, dest: EquipDest): Promise<ActResult>;
   craft(itemName: string, crafts: number, opts?: { craftingTable?: Vec3 }): Promise<ActResult>;
   smelt(...): Promise<ActResult>;
   openContainer(pos: Vec3): Promise<ContainerHandle>;
   dropItem(item: ItemSel, count?): Promise<ActResult>;
+  activateBlock(pos: Vec3): Promise<ActResult>;
   stopAll(): Promise<void>;                                // 中断/急停（抢占用，05/03）
   // …覆盖技能所需的全部原语
 }
@@ -83,6 +85,7 @@ interface ICapabilities { has(feature: McFeature): boolean; mcVersion(): string;
 - **合成次数语义**：`IActuator.craft` 的 `crafts` 是配方执行次数，单次产量由真实配方决定；面向 Agent 的 `craft.item(item, count)` 在技能层把目标产物数换算为 `ceil(count / 单次产量)`。
 - **急停 `stopAll`**：支撑 03 的抢占与 05 的中断，必须可靠。
 - **专用上浮 `surface`**：持续设置 `jump` 控制状态，观测到氧气恢复后成功返回；超时、取消、断线或异常退出时必须在 `finally` 路径释放控制键。该动作不调用 pathfinder，避免把溺水错误映射为水平撤离。
+- **原子交互**：`activateBlock` / `activateEntity` 直接封装 Mineflayer 原生交互，只负责指定目标的一次动作。目标选择、靠近和后续计划留给 Agent；目标消失与超距等条件以结构化失败回报。
 
 ---
 

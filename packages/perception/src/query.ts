@@ -40,6 +40,7 @@ export function createQuery(deps: {
   return {
     self: () => model.self()?.value ?? null,
     env: () => model.env()?.value ?? null,
+    blockAt: (pos: Vec3) => view.blockAt(pos),
 
     nearestBlock: (filter: BlockFilter, maxDist = DEFAULT_BLOCK_DIST) =>
       sortedBlocks(filter.names, maxDist, 8)[0] ?? null,
@@ -49,6 +50,10 @@ export function createQuery(deps: {
 
     nearestEntity: (filter: EntityFilter) => {
       let list: EntityObs[] = model.entities();
+      if (filter.ids !== undefined) {
+        const ids = new Set(filter.ids);
+        list = list.filter((e) => ids.has(e.id));
+      }
       if (filter.kinds !== undefined) {
         const kinds = filter.kinds;
         list = list.filter((e) => kinds.includes(e.kind));

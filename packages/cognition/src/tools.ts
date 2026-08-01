@@ -274,8 +274,8 @@ export function registerCognitionTools(deps: ToolDeps): void {
       safeJsonStringify(kb.docs.suggestKeywords(a.topic)),
     ),
 
-    // ── C 层科技树 ──
-    tool("kb.techPathTo", "到目标的拓扑有序前置链（目标不在科技树返回提示）。", z.object({ goal: z.string() }), (a) => {
+    // ── C 层常见进度参考图 ──
+    tool("kb.techPathTo", "查询到目标的一条常见进度参考链；不是开放世界中的唯一或必要路线。", z.object({ goal: z.string() }), (a) => {
       const path = kb.tech.pathTo(a.goal);
       return path === null
         ? `目标不在科技树：${a.goal}（可用 kb.validateGoal 或 kb.exists 核实）`
@@ -283,7 +283,7 @@ export function registerCognitionTools(deps: ToolDeps): void {
     }),
     tool(
       "kb.nextAchievable",
-      "根据当前背包与已完成里程碑，给出科技树上当前可推进的下一步。",
+      "根据当前背包与已完成里程碑，列出参考图中满足前置的候选节点；不替你选择下一步。",
       z.object({}),
       async () => {
         const inv: Record<string, number> = {};
@@ -296,7 +296,7 @@ export function registerCognitionTools(deps: ToolDeps): void {
         return next.length === 0 ? "（暂无可推进节点）" : next.map((n) => `- ${n.id}：${n.desc}`).join("\n");
       },
     ),
-    tool("kb.validateGoal", "校验目标合法性/可达性。", z.object({ goal: z.string() }), (a) =>
+    tool("kb.validateGoal", "校验目标是否为已知科技节点或真实存在的原版对象；不证明具体路线可达。", z.object({ goal: z.string() }), (a) =>
       safeJsonStringify(kb.tech.validateGoal(a.goal)),
     ),
 

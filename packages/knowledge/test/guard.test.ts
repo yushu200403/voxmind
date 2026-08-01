@@ -12,18 +12,18 @@ beforeAll(() => {
 });
 
 describe("接地闸：否决幻觉目标", () => {
-  it("「发电机」被拒：reason 说明不存在 + suggestions 非空", () => {
+  it("「发电机」被拒：reason 说明不存在；无可靠近似项时不硬塞科技路线", () => {
     const v = kb.guard.check("发电机");
     expect(v.allowed).toBe(false);
     expect(v.reason).toContain("发电机");
     expect(v.reason).toContain("不存在");
-    expect(v.suggestions !== undefined && v.suggestions.length > 0).toBe(true);
+    expect(v.suggestions).toBeUndefined();
   });
 
-  it("'generator' 被拒且给出替代建议", () => {
+  it("'generator' 被拒且不臆造替代建议", () => {
     const v = kb.guard.check("generator");
     expect(v.allowed).toBe(false);
-    expect(v.suggestions !== undefined && v.suggestions.length > 0).toBe(true);
+    expect(v.suggestions).toBeUndefined();
   });
 
   it("「红石计算机」被拒，建议含同义词 redstone", () => {
@@ -54,11 +54,11 @@ describe("接地闸：放行真实目标", () => {
 });
 
 describe("status（KB 产物版本信息）", () => {
-  it("mcVersion 1.21.1、docCount 24、buildId 确定性", () => {
+  it("mcVersion 1.21.1、docCount 28、buildId 确定性", () => {
     const s = kb.status();
     expect(s.mcVersion).toBe("1.21.1");
-    expect(s.docCount).toBe(24);
-    expect(s.buildId).toBe("kb-1.21.1-c24-t41");
+    expect(s.docCount).toBe(28);
+    expect(s.buildId).toBe("kb-1.21.1-c28-t41");
     expect(kb.status()).toEqual(s); // 同一实例两次调用一致
   });
 });

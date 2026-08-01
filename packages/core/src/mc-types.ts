@@ -108,6 +108,8 @@ export type NormalizedMcEvent =
 export type FailureReason =
   | { kind: "precondition"; missing: string }
   | { kind: "unreachable"; target?: Vec3 }
+  | { kind: "out-of-range"; distance: number; maxDistance: number; target?: Vec3 }
+  | { kind: "target-missing"; target: string }
   | { kind: "interrupted-by-threat"; threat: string }
   | { kind: "resource-depleted" }
   | { kind: "timeout" }

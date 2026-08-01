@@ -248,6 +248,7 @@ export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?
       biome: "plains",
       lightLevel: 15,
     }),
+    blockAt: () => null,
     nearestBlock: () => null,
     blocksInRadius: () => [],
     nearestEntity: () => null,

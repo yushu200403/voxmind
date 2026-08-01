@@ -1,5 +1,5 @@
 /**
- * C 层科技树测试（docs/07.11：可达性 + CI 机器校验）。
+ * C 层科技树测试（docs/07.11：常见进度参考 + CI 机器校验）。
  * CI 校验：item 节点 id 与全部 needsItems 名称对照 gameData.exists 真值，
  * requires 引用闭合，hint 弱引用可解析——防手写 canonical 名拼写幻觉（docs/07.5.3）。
  */
@@ -84,10 +84,16 @@ describe("pathTo（拓扑有序前置链）", () => {
   });
 });
 
-describe("nextAchievable（可达性）", () => {
+describe("nextAchievable（参考图候选）", () => {
   it("空背包空能力 → 含 crafting_table 起点", () => {
     const next = kb.tech.nextAchievable({}, new Set<string>());
     expect(next.map((n) => n.id)).toContain("crafting_table");
+  });
+
+  it("白色羊毛不以木剑为伪前置", () => {
+    const wool = kb.tech.node("white_wool");
+    expect(wool?.requires).toEqual([]);
+    expect(kb.tech.nextAchievable({}, new Set<string>()).map((n) => n.id)).toContain("white_wool");
   });
 
   it("有工作台后解锁 wooden 起点工具", () => {
@@ -98,7 +104,7 @@ describe("nextAchievable（可达性）", () => {
     expect(ids).not.toContain("iron_pickaxe"); // 前置未满足
   });
 
-  it("item 前置按 needsItems 数量判定：黑曜石不足 10 时 nether_access 不可达", () => {
+  it("item 前置按 needsItems 数量判定：黑曜石不足 10 时不列出 nether_access", () => {
     const few = kb.tech.nextAchievable({ obsidian: 5, flint_and_steel: 1 }, new Set<string>());
     expect(few.map((n) => n.id)).not.toContain("nether_access");
     const enough = kb.tech.nextAchievable({ obsidian: 10, flint_and_steel: 1 }, new Set<string>());

@@ -49,6 +49,7 @@ const BED_NAMES = [
   "black_bed",
 ] as const;
 const BLOCK_INTERACTION_RANGE = 4;
+const ENTITY_INTERACTION_RANGE = 3;
 const STATE_SYNC_POLL_MS = 100;
 const STATE_SYNC_POLLS = 20;
 
@@ -289,6 +290,158 @@ function bestArmorForSlot(ctx: SkillContext, slot: ArmorSlot): string | null {
   if (equipped !== undefined) available.add(equipped);
   return ARMOR_PRIORITY[slot].find((name) => available.has(name)) ?? null;
 }
+
+function heldItemPrecheck(ctx: SkillContext, item: string | undefined): Precheck {
+  if (item === undefined) return ok(undefined);
+  const items = ctx.world.hasItems([{ name: item, count: 1 }]);
+  return items.ok ? ok(undefined) : preFail(item);
+}
+
+function entityTargetPrecheck(ctx: SkillContext, entityId: number): Precheck {
+  const entity = ctx.world.nearestEntity({ ids: [entityId] });
+  if (entity === null) return err({ kind: "target-missing", target: `entity:${entityId}` });
+  if (entity.distance > ENTITY_INTERACTION_RANGE) {
+    return err({
+      kind: "out-of-range",
+      distance: entity.distance,
+      maxDistance: ENTITY_INTERACTION_RANGE,
+      target: entity.position,
+    });
+  }
+  return ok(undefined);
+}
+
+function blockTargetPrecheck(ctx: SkillContext, position: Vec3): Precheck {
+  const block = ctx.world.blockAt(position);
+  if (block === null) return err({ kind: "target-missing", target: `block@${fmtVec(position)}` });
+  const self = ctx.world.self();
+  if (self === null) return preFail("self-state");
+  const distance = dist(self.position, position);
+  if (distance > BLOCK_INTERACTION_RANGE) {
+    return err({ kind: "out-of-range", distance, maxDistance: BLOCK_INTERACTION_RANGE, target: position });
+  }
+  return ok(undefined);
+}
+
+// ── 通用原子交互 ────────────────────────────────────────
+const blockInteractSchema = z.object({
+  position: vec3Schema.describe("要交互的方块坐标"),
+  item: z.string().optional().describe("交互前装备到主手的可选物品 canonical id"),
+});
+type BlockInteractArgs = z.infer<typeof blockInteractSchema>;
+
+const blockInteract: ISkill<BlockInteractArgs, { position: Vec3; item?: string }> = {
+  name: "block.interact",
+  description: "与指定坐标的方块进行一次通用交互；不会自动寻路、选择目标或连续执行。",
+  argsSchema: blockInteractSchema,
+  tags: ["core", "interruptible"],
+  preconditions(args, ctx) {
+    const target = blockTargetPrecheck(ctx, args.position);
+    return target.ok ? heldItemPrecheck(ctx, args.item) : target;
+  },
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const target = blockTargetPrecheck(ctx, args.position);
+    if (!target.ok) return failed(target.error, true);
+    if (args.item !== undefined) {
+      const equipped = await ctx.act.equip(args.item, "hand", { signal: ctx.signal });
+      if (!equipped.ok) return fromAct(ctx, equipped.error);
+    }
+    const interacted = await ctx.act.activateBlock(args.position, { signal: ctx.signal });
+    if (!interacted.ok) return fromAct(ctx, interacted.error);
+    return success(
+      { position: args.position, ...(args.item !== undefined ? { item: args.item } : {}) },
+      `已与 ${fmtVec(args.position)} 的方块交互`,
+    );
+  },
+};
+
+const entityInteractSchema = z.object({
+  entityId: z.number().int().nonnegative().describe("新鲜世界快照中的实体 id"),
+  item: z.string().optional().describe("交互前装备到主手的可选物品 canonical id"),
+});
+type EntityInteractArgs = z.infer<typeof entityInteractSchema>;
+
+const entityInteract: ISkill<EntityInteractArgs, { entityId: number; item?: string }> = {
+  name: "entity.interact",
+  description: "使用当前主手或指定物品与目标实体交互一次；不会自动靠近、筛选实体或决定用途。",
+  argsSchema: entityInteractSchema,
+  tags: ["core", "interruptible"],
+  preconditions(args, ctx) {
+    const target = entityTargetPrecheck(ctx, args.entityId);
+    return target.ok ? heldItemPrecheck(ctx, args.item) : target;
+  },
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const target = entityTargetPrecheck(ctx, args.entityId);
+    if (!target.ok) return failed(target.error, true);
+    if (args.item !== undefined) {
+      const equipped = await ctx.act.equip(args.item, "hand", { signal: ctx.signal });
+      if (!equipped.ok) return fromAct(ctx, equipped.error);
+    }
+    const interacted = await ctx.act.activateEntity(args.entityId, { signal: ctx.signal });
+    if (!interacted.ok) return fromAct(ctx, interacted.error);
+    return success(
+      { entityId: args.entityId, ...(args.item !== undefined ? { item: args.item } : {}) },
+      `已与实体 ${args.entityId} 交互`,
+    );
+  },
+};
+
+const combatAttackSchema = z.object({
+  entityId: z.number().int().nonnegative().describe("新鲜世界快照中的实体 id"),
+  item: z.string().optional().describe("攻击前装备到主手的可选武器 canonical id"),
+});
+type CombatAttackArgs = z.infer<typeof combatAttackSchema>;
+
+const combatAttack: ISkill<CombatAttackArgs, { entityId: number; item?: string }> = {
+  name: "combat.attack",
+  description: "对触及范围内的指定实体执行一次攻击；不会自动追击、选敌或持续战斗。",
+  argsSchema: combatAttackSchema,
+  tags: ["core", "interruptible", "dangerous"],
+  preconditions(args, ctx) {
+    const target = entityTargetPrecheck(ctx, args.entityId);
+    return target.ok ? heldItemPrecheck(ctx, args.item) : target;
+  },
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const target = entityTargetPrecheck(ctx, args.entityId);
+    if (!target.ok) return failed(target.error, true);
+    if (args.item !== undefined) {
+      const equipped = await ctx.act.equip(args.item, "hand", { signal: ctx.signal });
+      if (!equipped.ok) return fromAct(ctx, equipped.error);
+    }
+    const attacked = await ctx.act.attack(args.entityId, { signal: ctx.signal });
+    if (!attacked.ok) return fromAct(ctx, attacked.error);
+    return success(
+      { entityId: args.entityId, ...(args.item !== undefined ? { item: args.item } : {}) },
+      `已攻击实体 ${args.entityId} 一次`,
+    );
+  },
+};
+
+const itemUseSchema = z.object({
+  item: z.string().describe("要使用的物品 canonical id；技能会先装备到指定手"),
+  hand: z.enum(["hand", "off-hand"]).optional().describe("使用主手或副手；省略为主手"),
+});
+type ItemUseArgs = z.infer<typeof itemUseSchema>;
+
+const itemUse: ISkill<ItemUseArgs, { item: string; hand: "hand" | "off-hand" }> = {
+  name: "item.use",
+  description: "装备并使用一次指定物品；不推断物品用途，也不自动重复。",
+  argsSchema: itemUseSchema,
+  tags: ["core", "interruptible"],
+  preconditions: (args, ctx) => heldItemPrecheck(ctx, args.item),
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const hand = args.hand ?? "hand";
+    const equipped = await ctx.act.equip(args.item, hand, { signal: ctx.signal });
+    if (!equipped.ok) return fromAct(ctx, equipped.error);
+    const used = await ctx.act.useItem({ hand, signal: ctx.signal });
+    if (!used.ok) return fromAct(ctx, used.error);
+    return success({ item: args.item, hand }, `已使用${hand === "hand" ? "主手" : "副手"}物品一次`);
+  },
+};
 
 // ── nav.goto ─────────────────────────────────────────────
 const navGotoSchema = z.object({
@@ -1145,6 +1298,10 @@ const storeWithdraw: ISkill<StoreItemArgs, { withdrawn: number }> = {
 // ── 注册 ─────────────────────────────────────────────────
 /** M1 内置技能名单（注册顺序即 list() 顺序）。 */
 export const BUILTIN_SKILL_NAMES = [
+  "block.interact",
+  "entity.interact",
+  "combat.attack",
+  "item.use",
   "nav.goto",
   "nav.returnHome",
   "gather.wood",
@@ -1165,6 +1322,10 @@ export const BUILTIN_SKILL_NAMES = [
 ] as const;
 
 export function registerBuiltinSkills(registry: ISkillRegistry): void {
+  registry.register(toRegistrable(blockInteract));
+  registry.register(toRegistrable(entityInteract));
+  registry.register(toRegistrable(combatAttack));
+  registry.register(toRegistrable(itemUse));
   registry.register(toRegistrable(navGoto));
   registry.register(toRegistrable(navReturnHome));
   registry.register(toRegistrable(gatherWood));

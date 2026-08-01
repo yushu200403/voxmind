@@ -109,18 +109,26 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 
 > 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
 > [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
-> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`，已有 `survive.sleep`、
-> `equip.bestArmor` 与 `combat.retreat`，尚无常驻
-> `combat.defend` / `combat.attack` 决策循环。
+> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`。当前还提供
+> `block.interact`、`entity.interact`、`combat.attack` 与 `item.use` 原子动作，以及 `survive.sleep`、
+> `equip.bestArmor` 与 `combat.retreat`；尚无常驻 `combat.defend` 或自动连续战斗循环。
+
+### 通用原子动作
+
+- `block.interact(position,item?)`：与指定方块交互一次；可选装备主手物品，不自动寻路。
+- `entity.interact(entityId,item?)`：与指定实体交互一次；可选装备主手物品，可用于剪羊等由 AI 选择的合法交互。
+- `combat.attack(entityId,item?)`：攻击指定实体一次，不自动选敌、追击或连续战斗。
+- `item.use(item,hand?)`：装备并使用一次指定物品，不推断用途。
+- 实体通常按 3 格、方块按 4 格做保守快速预检；超距返回实际距离与允许距离，由 AI 决定是否移动、换目标或放弃。
 
 ### 生存与自保（reflex/reactive）
 - `survive.stabilize` `[核心][reflex]`：生命危急的确定性入口；附近有敌对生物时先撤退，安全且低于 Java 版自然恢复线、有食物时进食，饥饿值达到 `18` 时保持安全等待恢复；不经 LLM。
 - `survive.eat` `[核心]`：从背包按优先级选择食物并进食、核验饥饿值恢复。
 - `survive.surface` `[核心][reflex]`：溺水时持续按住跳跃上浮，观测到氧气开始恢复即成功；不经过 pathfinder，结束、中断和超时路径都必须释放控制键。
 - `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻；岩浆反射使用事件中的实际位置作为危险源。
-- `combat.defend` / `combat.attack` / `combat.retreat` `[核心]`：拟人战斗与撤退（含格挡、拉距、择路逃生）。
+- `combat.attack` / `combat.retreat` `[核心]`：当前分别提供单次指定攻击与撤退；持续战斗和格挡循环仍属后续能力。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
-- `survive.shelter` `[核心]`：紧急筑墙/挖洞过夜。
+- 不提供固定庇护技能或预设房型：知识库说明材料性质、环境风险和多种过夜方式，由 AI 使用导航、采掘、放置及通用交互能力自行组合。
 - `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；到达目标后再次确认该坐标存在床，再调用睡眠动作。成功睡眠后登记床地标并设置重生点。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
 
 ### 采集与资源
@@ -158,7 +166,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
   - `end.attackDragon`：把握龙落地的地面输出窗口。
   - `end.avoidEndermen`：回避末影人仇恨（不对视等走位策略）。
 - 失败降级路径：龙战失败 → 撤回主世界补给/重铺装备 → 多次尝试（依托 09.6 死亡恢复）；策略不可行时如实上报主决策改用备选战术（如床爆炸战术，见 07 攻略语料；风险登记见 17.5 R18）。
-> 这些由**科技树/进程图**（07）驱动的多步流程，技能负责**执行**其中的具体环节，编排由认知层（03）+ 确定性编排器完成。
+> 科技树/进程图（07）只提供一条常见进度参考。技能负责执行具体环节，路线选择、替代方案和任务拆解由认知层结合世界快照、知识与执行反馈自主决定；确定性代码只负责权限、物理前置、原子提交和紧急反射。
 
 ### 玩家协助（`[帮手]`）
 - `assist.follow(player)` / `assist.comeHere` / `assist.deliver(items, player)`。
@@ -176,6 +184,8 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 type FailureReason =
   | { kind: 'precondition'; missing: string }          // 前置不满足（缺料/缺工具/位置不符）
   | { kind: 'unreachable'; target: Vec3 }              // 寻路失败
+  | { kind: 'out-of-range'; distance: number; maxDistance: number; target?: Vec3 }
+  | { kind: 'target-missing'; target: string }
   | { kind: 'interrupted-by-threat'; threat: string }  // 被威胁打断
   | { kind: 'resource-depleted' }                      // 目标资源没了
   | { kind: 'timeout' }
@@ -213,6 +223,7 @@ type FailureReason =
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
 - `gather.wood` 与 `mine.block` 的原生路径以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验。非创造模式、`collect-block` 能力就绪且合格工具只有一种时，交给 collectblock 完成单方块的寻路、装备、挖掘和拾取；存在多种合格工具时继续使用原生路径，优先装备成本较低的工具，避免上游按挖掘速度消耗钻石或下界合金工具。collectblock 报告 `unsupported` 时自动回退 `moveTo + dig`，两条路径都以背包增量核验成功。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
+- `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
 - 固定动作前置以技能 `preconditions` 为单一事实源；主决策仅在参数或前置状态不明确时调用只读 `skills.precheck`，不能绕过技能运行时的最终校验。

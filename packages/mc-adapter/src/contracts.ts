@@ -85,6 +85,8 @@ export interface IActuator {
   /** 把 itemName 放置在 refPos 相邻面（refPos 为支撑方块）。 */
   placeBlock(refPos: Vec3, face: Vec3, itemName: string, opts?: ActOpts): Promise<ActResult>;
   attack(entityId: number, opts?: ActOpts): Promise<ActResult>;
+  /** 使用当前主手物品与指定实体进行一次通用交互。 */
+  activateEntity(entityId: number, opts?: ActOpts): Promise<ActResult>;
   useItem(opts?: ActOpts & { hand?: "hand" | "off-hand" }): Promise<ActResult>;
   /** 吃/喝手上物品直至完成。 */
   consume(itemName: string, opts?: ActOpts): Promise<ActResult>;

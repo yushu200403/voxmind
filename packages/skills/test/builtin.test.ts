@@ -13,7 +13,7 @@ const actionNames = (rig: ReturnType<typeof createRig>): string[] =>
   rig.handle.ctl.actionLog().map((l) => l.action);
 
 describe("registerBuiltinSkills", () => {
-  it("注册全部 15 个 M1 技能，描述与 JSON schema 齐备；重复注册抛错", () => {
+  it("注册全部内置技能，描述与 JSON schema 齐备；重复注册抛错", () => {
     const registry = createSkillRegistry();
     registerBuiltinSkills(registry);
     const list = registry.list();
@@ -23,6 +23,87 @@ describe("registerBuiltinSkills", () => {
       expect(d.argsJsonSchema["type"]).toBe("object");
     }
     expect(() => registerBuiltinSkills(registry)).toThrow(/already registered/);
+  });
+});
+
+describe("通用原子交互", () => {
+  it("block.interact 与指定方块交互一次，不自动移动", async () => {
+    const position = { x: 2, y: 64, z: 0 };
+    const rig = createRig({ world: { blocks: [{ name: "lever", position }] } });
+    const result = await rig.engine.invoke("block.interact", { position });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["activateBlock"]);
+  });
+
+  it("entity.interact 可装备指定物品后与实体交互", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "shears", count: 1 }],
+        entities: [
+          { id: 12, kind: "sheep", category: "passive", position: { x: 2, y: 64, z: 0 }, distance: 2 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("entity.interact", { entityId: 12, item: "shears" });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["equip", "activateEntity"]);
+  });
+
+  it("实体超出触及范围时返回距离事实，不自动靠近", async () => {
+    const rig = createRig({
+      world: {
+        entities: [
+          { id: 13, kind: "cow", category: "passive", position: { x: 5, y: 64, z: 0 }, distance: 5 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("entity.interact", { entityId: 13 });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "out-of-range") {
+      expect(result.reason).toMatchObject({ distance: 5, maxDistance: 3 });
+    } else {
+      expect.fail(`expected out-of-range, got ${JSON.stringify(result)}`);
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("目标实体不存在时返回 target-missing", async () => {
+    const rig = createRig();
+    const result = await rig.engine.invoke("combat.attack", { entityId: 404 });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "target-missing") {
+      expect(result.reason.target).toBe("entity:404");
+    } else {
+      expect.fail(`expected target-missing, got ${JSON.stringify(result)}`);
+    }
+  });
+
+  it("combat.attack 只攻击指定实体一次", async () => {
+    const rig = createRig({
+      world: {
+        entities: [
+          { id: 14, kind: "zombie", category: "hostile", position: { x: 2, y: 64, z: 0 }, distance: 2 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("combat.attack", { entityId: 14 });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["attack"]);
+  });
+
+  it("item.use 可装备到副手后使用一次", async () => {
+    const rig = createRig({ world: { inventory: [{ name: "shield", count: 1 }] } });
+    const result = await rig.engine.invoke("item.use", { item: "shield", hand: "off-hand" });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["equip", "useItem"]);
+  });
+
+  it("item.use 缺少物品参数时明确失败且不执行动作", async () => {
+    const rig = createRig();
+    const result = await rig.engine.invoke("item.use", {});
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") expect(result.reason.kind).toBe("precondition");
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
   });
 });
 

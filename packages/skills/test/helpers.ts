@@ -41,11 +41,13 @@ export function createTestPerception(handle: FakeAdapterHandleEx): TestPerceptio
   const query: IPerceptionQuery = {
     self: () => view.self(),
     env: () => view.env(),
+    blockAt: (pos) => view.blockAt(pos),
     nearestBlock: (filter, maxDist = 64) => view.findBlocks(filter.names, { maxDist, count: 1 })[0] ?? null,
     blocksInRadius: (filter, r, limit = 32) => view.findBlocks(filter.names, { maxDist: r, count: limit }),
     nearestEntity: (filter) => {
       const list = view
         .entities()
+        .filter((e) => (filter.ids === undefined ? true : filter.ids.includes(e.id)))
         .filter((e) => (filter.kinds === undefined ? true : filter.kinds.includes(e.kind)))
         .filter((e) => (filter.category === undefined ? true : e.category === filter.category))
         .filter((e) => (filter.maxDist === undefined ? true : e.distance <= filter.maxDist))

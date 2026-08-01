@@ -416,13 +416,20 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
     attack: (entityId: number, o?: ActOpts) =>
       runAction("attack", { entityId }, o, (): ActResult => {
         const e = entities.get(entityId);
-        if (!e) return err(precondition(`entity:${entityId}`));
+        if (!e) return err({ reason: { kind: "target-missing", target: `entity:${entityId}` }, recoverable: true });
         emitEvent({ kind: "entityHurt", entityId, ts: now });
         if (e.health !== undefined) {
           e.health -= 2;
           if (e.health <= 0) entities.delete(entityId);
         }
         return okAct(`attacked ${e.kind}`);
+      }),
+
+    activateEntity: (entityId: number, o?: ActOpts) =>
+      runAction("activateEntity", { entityId }, o, (): ActResult => {
+        const e = entities.get(entityId);
+        if (!e) return err({ reason: { kind: "target-missing", target: `entity:${entityId}` }, recoverable: true });
+        return okAct(`interacted with ${e.kind}`);
       }),
 
     useItem: (o?: ActOpts & { hand?: "hand" | "off-hand" }) =>

@@ -6,7 +6,7 @@
  *   defeat_dragon）无对应物品 id，用 requires 串链，可机读成功判据属 M7 交付（07.5.3）；
  * - 注意：末影之眼的 canonical item 名是 ender_eye（eye_of_ender 在 1.21.1 是投掷物实体）；
  * - hint 是指向 B 层语料 docId 的可选弱引用，未覆盖主题（末地/龙战）允许为空（07.5.1）；
- * - 定义顺序 ≈ 推进顺序：nextAchievable 按此顺序输出（确定性）。
+ * - 定义顺序 ≈ 一条常见推进顺序：nextAchievable 按此顺序输出（确定性），不代表唯一玩法。
  * @doc docs/07-knowledge-base.md#75-派生层c科技树--进程图
  */
 import type { TechNode } from "../contracts";
@@ -258,9 +258,9 @@ export const TECH_NODES: readonly TechNode[] = [
   {
     id: "white_wool",
     kind: "item",
-    requires: ["wooden_sword"],
+    requires: [],
     hint: "bed-respawn.zh",
-    desc: "白色羊毛：击杀或用剪刀剪羊获得（同色 3 块才能做床）。",
+    desc: "白色羊毛：可通过绵羊、线合成或探索获得；科技图不指定唯一来源。",
   },
   {
     id: "white_bed",
