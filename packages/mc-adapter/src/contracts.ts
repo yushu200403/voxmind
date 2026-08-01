@@ -79,6 +79,8 @@ export interface IActuator {
   moveTo(goal: NavGoal, opts?: ActOpts): Promise<ActResult>;
   /** 水下紧急上浮，直到头部重新获得空气；不依赖寻路器。 */
   surface(opts?: ActOpts): Promise<ActResult>;
+  /** 高阶采集单个方块：包含寻路、工具装备、挖掘与拾取；不可用时返回 unsupported。 */
+  collectBlock(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
   dig(pos: Vec3, opts?: ActOpts): Promise<ActResult>;
   /** 把 itemName 放置在 refPos 相邻面（refPos 为支撑方块）。 */
   placeBlock(refPos: Vec3, face: Vec3, itemName: string, opts?: ActOpts): Promise<ActResult>;
@@ -134,7 +136,7 @@ export interface ICapabilities {
   libVersions(): Record<string, string>;
 }
 
-export type McFeature = "pathfinder" | "offhand" | "recipe-book" | "villager-trade";
+export type McFeature = "pathfinder" | "collect-block" | "offhand" | "recipe-book" | "villager-trade";
 
 // ── 聚合 ──────────────────────────────────────────────
 export interface McAdapter {
@@ -152,6 +154,8 @@ export interface FakeWorldSetup {
   blocks?: BlockObs[];
   entities?: EntityObs[];
   env?: Partial<EnvState>;
+  /** 默认只启用稳定基线能力；候选能力须在测试中显式开启。 */
+  features?: McFeature[];
 }
 
 export interface FakeCtl {

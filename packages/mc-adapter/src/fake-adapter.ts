@@ -41,6 +41,7 @@ import type {
   FakeCtl,
   FakeWorldSetup,
   McAdapter,
+  McFeature,
   NavGoal,
 } from "./contracts";
 import { dist, err, ok } from "@voxmind/core";
@@ -126,6 +127,11 @@ const blockedFailure = (detail: string): ActFailure => ({
   recoverable: true,
 });
 
+const unsupportedFailure = (detail: string): ActFailure => ({
+  reason: { kind: "unsupported", detail },
+  recoverable: true,
+});
+
 function countOf(list: ItemStack[], name: string): number {
   let n = 0;
   for (const it of list) if (it.name === name) n += it.count;
@@ -196,6 +202,9 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
   const entities = new Map<number, EntityObs>();
   for (const e of setup?.entities ?? []) entities.set(e.id, { ...e, position: { ...e.position } });
   const inventory: ItemStack[] = (setup?.inventory ?? []).map((it) => ({ ...it }));
+  const enabledFeatures = new Set<McFeature>(
+    setup?.features ?? ["pathfinder", "offhand", "recipe-book"],
+  );
   const containers = new Map<string, ItemStack[]>();
   let heldItem: ItemStack | undefined;
   let offHandItem: ItemStack | undefined; // InventoryState 无副手位，仅内部记录
@@ -368,6 +377,20 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
         self.inWater = false;
         self.air = 300;
         return okAct("surfaced");
+      }),
+
+    collectBlock: (pos: Vec3, o?: ActOpts) =>
+      runAction("collectBlock", { pos }, o, (): ActResult => {
+        if (!enabledFeatures.has("collect-block")) {
+          return err(unsupportedFailure("collect-block capability unavailable"));
+        }
+        const key = posKey(pos);
+        const block = blocks.get(key);
+        if (!block) return err(precondition(`block@${key}`));
+        self.position = { ...pos };
+        blocks.delete(key);
+        addTo(inventory, block.name, 1);
+        return okAct(`collected ${block.name}`);
       }),
 
     dig: (pos: Vec3, o?: ActOpts) =>
@@ -621,7 +644,7 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
 
   // —— ICapabilities ——
   const caps: McAdapter["caps"] = {
-    has: (feature) => feature !== "villager-trade",
+    has: (feature) => enabledFeatures.has(feature),
     mcVersion: () => "1.21.1",
     libVersions: () => ({ "fake-adapter": "0.1.0" }),
   };

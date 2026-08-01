@@ -48,6 +48,7 @@ interface IWorldSource {
 interface IActuator {
   moveTo(goal: NavGoal, opts?): Promise<ActResult>;       // 封装 pathfinder
   surface(opts?): Promise<ActResult>;                     // 原生跳跃控制上浮，不经过 pathfinder
+  collectBlock(pos: Vec3, opts?): Promise<ActResult>;     // 高阶采集单个方块；不可用时返回 unsupported
   dig(pos: Vec3, opts?): Promise<ActResult>;
   placeBlock(ref: PlaceRef): Promise<ActResult>;
   attack(entityId: number): Promise<ActResult>;
@@ -87,13 +88,15 @@ interface ICapabilities { has(feature: McFeature): boolean; mcVersion(): string;
 
 ## 10.3 插件封装（收敛在 Adapter 内）
 
-pathfinder、pvp、collectblock、tool、auto-eat、armor-manager 等均是**独立候选依赖**，维护者和发布节奏不同。它们只能在 Adapter 内加载与封装，业务层通过 `IActuator` 间接使用（05.4）：
+pathfinder、pvp、collectblock、tool、auto-eat、armor-manager 等均按**独立候选能力**管理，维护者和发布节奏不同。它们只能在 Adapter 内加载与封装，业务层通过 `IActuator` 间接使用（05.4）：
 
 - 插件的**注入、配置、事件**都在 Adapter；插件升级/替换只影响 Adapter 内部实现。
 - 若插件停止维护或不兼容 → 优先回退 Mineflayer 原生 API，再评估自研或替代插件；能力不可用时明确返回 `unsupported`。
 - Adapter 为动作提供超时、尽力取消、执行后核验与错误归一化。第三方库不支持真正取消时，不能谎称 `AbortSignal` 已撤销服务器副作用。
 
-候选优先级不是固定版本承诺。当前后续评估顺序为：`mineflayer-collectblock` 高优先级（若契约与真服验证通过，可显著减少“寻路→挖掘→拾取→核验”的组合试错并改善使用体验），随后评估 `mineflayer-tool`、`mineflayer-armor-manager`；PVP 与远程弹道最后处理。现阶段尚未安装 collectblock，不能把候选价值写成已实现能力。
+`mineflayer-collectblock 1.6.0` 已作为精确依赖接入，`mineflayer-tool 1.2.0` 随其进入锁图。Adapter 仅在 collectblock、tool 与 pathfinder 均成功加载后暴露 `collect-block` 能力；`collectBlock(pos)` 每次只采集一个方块，取消时调用 `cancelTask()`，并把缺失依赖、缺少工具和背包已满分别归一为 `unsupported`、工具前置失败和 `inventory-full`。上游独立 Movements 被禁用，统一复用 Adapter 的安全 pathfinder 配置。技能层只在非创造模式且合格工具唯一时采用该路径，避免上游按速度改用高价值工具；`unsupported` 自动回退 `moveTo + dig`，Promise 完成仍须背包增量核验。
+
+上述接入已通过离线类型检查和契约测试，但尚未完成真实 1.21.1 服务器 F-07，因此支持矩阵仍登记为 `candidate`，生产验证状态没有提升。后续优先补齐复杂地形、背包满、工具损坏、抢占取消与事件循环延迟，再评估 armor-manager；PVP 与远程弹道最后处理。
 
 其中 pathfinder 与保命通路共享单线程事件循环，是插件中唯一直接威胁主线程实时性的，其计算预算与阻塞控制单列为强制约束（10.3.1）。
 
@@ -137,7 +140,7 @@ pathfinder 的路径生成器可能在单次 tick 内阻塞事件循环（00 章
 - Mineflayer npm `4.37.1`，要求 Node.js `>=22`；官方 README 声明覆盖 1.21.1。
 - `minecraft-data` npm `3.111.0`。
 - pathfinder、collectblock、pvp、tool、auto-eat、armor-manager 的观察版本与维护状态见 00 章。
-- 当前 `mineflayer 4.37.1 + minecraft-data 3.111.0 + mineflayer-pathfinder 2.4.5` 已由真实 1.21.1 服务器探针登记为 `verified`；其余插件仍未引入并保持 SKIP。详情与日期以 `packages/mc-adapter/support-matrix.json` 为唯一事实源。
+- 当前 `mineflayer 4.37.1 + minecraft-data 3.111.0 + mineflayer-pathfinder 2.4.5` 已由真实 1.21.1 服务器探针登记为 `verified`；collectblock/tool 组合已接入但仍为 `candidate`，其他插件保持未引入。详情、证据与日期以 `packages/mc-adapter/support-matrix.json` 为唯一事实源。
 - lockfile 可以固定第三方包的传递依赖；`package.json` 不必复制锁定所有传递依赖，但顶层生产依赖禁止使用无界范围。
 
 ---
@@ -147,6 +150,7 @@ pathfinder 的路径生成器可能在单次 tick 内阻塞事件循环（00 章
 不同库/版本/服务器能力有差异，用**特性探测**而非**版本号硬判断**来适配：
 ```ts
 capabilities.has('offhand');        // 副手
+capabilities.has('collect-block');  // collectblock/tool/pathfinder 均已加载
 capabilities.has('recipe-book');    // 配方书合成
 capabilities.has('villager-trade'); // 交易
 capabilities.mcVersion();           // 运行时实际版本

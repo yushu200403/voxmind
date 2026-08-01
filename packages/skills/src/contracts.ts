@@ -10,7 +10,7 @@ import type {
   ItemReq,
   Result,
 } from "@voxmind/core";
-import type { IActuator } from "@voxmind/mc-adapter";
+import type { IActuator, ICapabilities } from "@voxmind/mc-adapter";
 import type { IPerceptionQuery, LandmarkRef } from "@voxmind/perception";
 import type { RecipeFact, SmeltFact } from "@voxmind/game-data";
 
@@ -32,6 +32,7 @@ export interface SkillProgress {
 export interface SkillContext {
   world: IPerceptionQuery;
   act: IActuator;
+  caps: ICapabilities;
   kb: SkillKbView;
   log: ILogger;
   signal: AbortSignal;

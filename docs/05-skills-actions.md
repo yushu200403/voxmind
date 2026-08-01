@@ -91,10 +91,10 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 | Mineflayer 生态能力 | 封装为我们的原语/技能 | 备注 |
 |---------------------|------------------------|------|
 | `mineflayer-pathfinder` | `nav.goto(pos/goal)`, `nav.follow(entity)`, `nav.flee(from)` | 核心候选；必须测事件循环阻塞、停止语义和 1.21.1 地形 |
-| `mineflayer-collectblock` | `mine.block`, `mine.vein`（矿脉） | 后续高优先级组合候选；成功适配可减少寻路/挖掘/拾取试错，但其依赖 pathfinder/tool，仍须独立验证 |
+| `mineflayer-collectblock` | `mine.block` | 已接入受控候选路径，每次只采集一个方块；可减少寻路/选工具/挖掘/拾取试错，但依赖 pathfinder/tool，仍须 F-07 真服验证 |
 | `mineflayer-pvp` | `combat.attack`, `combat.retreat` | 仅基础战斗候选，不直接承诺末影龙战斗 |
 | `minecrafthawkeye`（第三方） | `combat.ranged(target)` | 远程瞄准无成熟 PrismarineJS 官方插件；自研弹道计算为首选实现路径，该库仅为候选（00/10），未进入支持矩阵 `verified` 前不得依赖 |
-| `mineflayer-tool` | `tool.equipBest(target)` | 候选；必须核验 1.21.1、附魔、耐久与不可采集方块 |
+| `mineflayer-tool` | collectblock 内部选工具 | 候选传递依赖；必须核验 1.21.1、附魔、耐久、不可采集方块与高价值工具保护 |
 | `mineflayer-auto-eat` | `survive.eat`（由 `survive.stabilize` 按需调用） | 第三方候选；不可用时回退到 Mineflayer 原生装备/使用物品 |
 | `mineflayer-armor-manager` | `equip.bestArmor` | 第三方候选；不可用时由确定性装备评分替代 |
 | 原生 API（dig/placeBlock/craft/openContainer/…） | 对应原语 | 由 Adapter 收敛版本差异 |
@@ -211,7 +211,7 @@ type FailureReason =
 技能是**反幻觉的执行侧闸门**（与 03/07 呼应）：
 
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
-- `gather.wood` / `mine.block` 以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验，当前手持工具合格时继续使用，否则优先装备成本较低且能产生掉落的工具。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
+- `gather.wood` 与 `mine.block` 的原生路径以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验。非创造模式、`collect-block` 能力就绪且合格工具只有一种时，交给 collectblock 完成单方块的寻路、装备、挖掘和拾取；存在多种合格工具时继续使用原生路径，优先装备成本较低的工具，避免上游按挖掘速度消耗钻石或下界合金工具。collectblock 报告 `unsupported` 时自动回退 `moveTo + dig`，两条路径都以背包增量核验成功。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
 - `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。

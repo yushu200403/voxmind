@@ -1,7 +1,6 @@
 /**
- * F-07 插件候选：pathfinder 直接引用 F-06 结果；collectblock/pvp/tool/auto-eat/
- * armor-manager 未安装 → 诚实 SKIP（按 docs/00.3 政策：候选插件未进 support-matrix
- * verified 集合前不得成为依赖，因此仓库根本没有安装它们）。
+ * F-07 插件候选：pathfinder 直接引用 F-06 结果；其他插件在没有独立真服场景时
+ * 诚实 SKIP。已接入候选可有离线契约测试，但不能据此进入 verified。
  * @doc docs/00-feasibility-audit.md#03-现实依赖核验
  */
 import { createRequire } from "node:module";
@@ -15,11 +14,19 @@ const CANDIDATES = [
   "mineflayer-armor-manager",
 ] as const;
 
-const require_ = createRequire(import.meta.url);
+const adapterRequire = createRequire(
+  new URL("../../../../packages/mc-adapter/package.json", import.meta.url),
+);
+const OFFLINE_CONTRACT_TESTED = new Set<string>(["mineflayer-collectblock", "mineflayer-tool"]);
 
 function isInstalled(pkg: string): boolean {
   try {
-    require_.resolve(pkg);
+    if (pkg === "mineflayer-tool") {
+      const collectBlockEntry = adapterRequire.resolve("mineflayer-collectblock");
+      createRequire(collectBlockEntry).resolve(pkg);
+    } else {
+      adapterRequire.resolve(pkg);
+    }
     return true;
   } catch {
     return false;
@@ -44,8 +51,10 @@ export const probeF07: ProbeDef = {
       plugin: pkg,
       status: "SKIP" as const,
       detail: isInstalled(pkg)
-        ? "installed-but-untested：已安装但无自动化契约测试，不得计入 verified"
-        : "candidate-not-installed，按 00.3 政策未进 verified 不引入",
+        ? OFFLINE_CONTRACT_TESTED.has(pkg)
+          ? "installed-offline-tested：已接入并通过离线契约测试，但尚无 F-07 真服场景，不得计入 verified"
+          : "installed-but-untested：已安装但尚无独立自动化验证，不得计入 verified"
+        : "candidate-not-installed：尚未接入当前 Adapter",
     }));
 
     // 总体状态：唯一被实测的插件是 pathfinder（F-06）；候选全部如实 SKIP。

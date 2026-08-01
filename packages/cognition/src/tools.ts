@@ -109,6 +109,11 @@ function fallbackCtxBase(deps: ToolDeps): SkillCtxBase {
   return {
     world: deps.perceptionQuery,
     act,
+    caps: {
+      has: () => false,
+      mcVersion: () => "1.21.1",
+      libVersions: () => ({}),
+    },
     kb: {
       exists: (name) => deps.knowledge.facts.exists(name).exists,
       getBlock: (name) => deps.knowledge.facts.getBlock(name),

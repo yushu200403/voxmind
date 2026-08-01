@@ -19,6 +19,7 @@ describe("createMineflayerAdapter（不连接）", () => {
   it("工厂可构造，聚合契约五面俱全", () => {
     const adapter = createMineflayerAdapter({ stateIntervalMs: 250 });
     expect(typeof adapter.act.moveTo).toBe("function");
+    expect(typeof adapter.act.collectBlock).toBe("function");
     expect(typeof adapter.world.onState).toBe("function");
     expect(typeof adapter.chat.say).toBe("function");
     expect(typeof adapter.lifecycle.connect).toBe("function");
@@ -42,14 +43,17 @@ describe("createMineflayerAdapter（不连接）", () => {
     expect(say.ok).toBe(false);
   });
 
-  it("caps 未连接即诚实：pathfinder=false，libVersions 来自 support-matrix observed", () => {
+  it("caps 未连接即诚实：候选能力=false，libVersions 来自 support-matrix observed", () => {
     const adapter = createMineflayerAdapter();
     expect(adapter.caps.has("pathfinder")).toBe(false);
+    expect(adapter.caps.has("collect-block")).toBe(false);
     expect(adapter.caps.mcVersion()).toBe("1.21.1");
     expect(adapter.caps.libVersions()).toEqual({
       mineflayer: "4.37.1",
       "minecraft-data": "3.111.0",
       "mineflayer-pathfinder": "2.4.5",
+      "mineflayer-collectblock": "1.6.0",
+      "mineflayer-tool": "1.2.0",
     });
   });
 });

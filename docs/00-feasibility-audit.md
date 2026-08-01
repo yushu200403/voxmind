@@ -51,9 +51,9 @@ VoxMind 的总体方向**可以实施**：Mineflayer 能连接 Java 版 1.21.1�
 | 包 | npm 观察版本 | npm 最近修改 | 审计判断 |
 |----|--------------|--------------|----------|
 | `mineflayer-pathfinder` | 2.4.5 | 2023-09-04 | 必须实测；其路径生成器文档明确可能在单次 tick 内阻塞事件循环 |
-| `mineflayer-collectblock` | 1.6.0 | 2025-01-24 | 后续高优先级候选；成功适配可显著减少采集组合试错，但依赖 pathfinder 与 tool，验证门槛不降低 |
+| `mineflayer-collectblock` | 1.6.0 | 2025-01-24 | 已接入 `mine.block` 的受控候选路径；可减少寻路、选工具、挖掘和拾取的组合试错，但尚未通过 F-07 真服验证 |
 | `mineflayer-pvp` | 1.3.2 | 2022-07-03 | 只能作为基础战斗候选，不足以直接承担末影龙战斗 |
-| `mineflayer-tool` | 1.2.0 | 2022-05-11 | 候选；须核验 1.21.1 方块、附魔与耐久行为 |
+| `mineflayer-tool` | 1.2.0 | 2022-05-11 | 随 collectblock 引入的候选传递依赖；须核验 1.21.1 方块、附魔、耐久与资源选择行为 |
 | `mineflayer-auto-eat` | 5.0.3 | 2025-08-01 | 第三方插件（linkle69 个人仓库），不属于 PrismarineJS 组织；**ESM-only，不支持 CommonJS**，集成时须核验构建链兼容 |
 | `mineflayer-armor-manager` | 2.0.1 | 2023-07-01 | 原个人项目，仓库现已并入 PrismarineJS 组织，但 2023-07 后未再发版；peer dependency 只声明 Mineflayer `^4.10.0` |
 | `minecrafthawkeye` | 1.3.9 | 2024-05-11 | 第三方插件（sefirosweb 个人仓库），不属于 PrismarineJS 组织；远程瞄准/弹道计算候选，服务 `combat.ranged` 与龙战清水晶（见 05.5）；同样须 F-07 级实测验证，未验证前不得依赖 |
@@ -65,7 +65,7 @@ VoxMind 的总体方向**可以实施**：Mineflayer 能连接 Java 版 1.21.1�
 2. 每个插件都是可替换候选，必须单独登记维护者、许可、版本和契约测试结果。
 3. 插件未进入 `support-matrix.json` 的 `verified` 集合前，不得成为生产必需依赖。
 4. pathfinder 的计算预算、tick 阻塞和取消语义必须专项测试。
-5. PVP、自动进食、自动装备等插件失效时，系统必须能回退到原生动作或明确报告“不支持”，不得静默假装成功。pathfinder 失效或事件循环延迟不达标（F-06）时，回退路径为限制单次 `nav.goto` 目标距离并将长途导航拆为短距分段（段间让出事件循环，见 10.3.1），而非原生回退。
+5. collectblock、PVP、自动进食、自动装备等插件失效时，系统必须能回退到原生动作或明确报告“不支持”，不得静默假装成功。collectblock 当前只处理单方块采集，Promise 完成后仍核验背包增量；能力不可用时回退到 `moveTo + dig`。pathfinder 失效或事件循环延迟不达标（F-06）时，回退路径为限制单次 `nav.goto` 目标距离并将长途导航拆为短距分段（段间让出事件循环，见 10.3.1），而非原生回退。
 
 来源：
 

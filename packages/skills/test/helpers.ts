@@ -166,6 +166,7 @@ export function createRig(opts?: RigOpts): TestRig {
     ctxBase: {
       world: perception.query,
       act: opts?.actWrap !== undefined ? opts.actWrap(handle.adapter.act, handle) : handle.adapter.act,
+      caps: handle.adapter.caps,
       kb,
       log: noopLogger,
       registerLandmark: (lm) => {

@@ -376,6 +376,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   const ctxBase: SkillCtxBase = {
     world: perception.query,
     act: adapter.act,
+    caps: adapter.caps,
     kb: skillKbView,
     log: logger.child({ module: "skills" }),
     registerLandmark: (lm) => perception.registerLandmark(lm),

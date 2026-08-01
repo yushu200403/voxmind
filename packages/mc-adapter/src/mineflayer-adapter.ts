@@ -1,8 +1,8 @@
 /**
  * Mineflayer 真实适配器（ACL 实现）。契约见 ./contracts.ts；不改动契约签名。
  *
- * 全仓唯一 import mineflayer / mineflayer-pathfinder 的文件（依赖铁律 docs/10.1）。
- * 编写基线：mineflayer 4.37.1 / mineflayer-pathfinder 2.4.5 的 index.d.ts 与源码
+ * 全仓唯一 import mineflayer / mineflayer-pathfinder / mineflayer-collectblock 的文件（依赖铁律 docs/10.1）。
+ * 编写基线：mineflayer 4.37.1 / mineflayer-pathfinder 2.4.5 / mineflayer-collectblock 1.6.0 的声明与源码
  * （node_modules 实读核对，事件签名与 pathfinder 字段名均来自声明文件，非记忆）。
  *
  * 无真实服务器可连的环境下完成：编译级正确 + 逻辑按文档实现；
@@ -25,8 +25,10 @@ import type { Bot, BotOptions } from "mineflayer";
 // 必须 default 导入整个 module.exports 再解构；类型经 import type 引用。
 import pathfinderPkg from "mineflayer-pathfinder";
 import type { goals as PfGoals } from "mineflayer-pathfinder";
+import collectBlockPkg from "mineflayer-collectblock";
 
 const { Movements, goals, pathfinder: pathfinderPlugin } = pathfinderPkg;
+const { plugin: collectBlockPlugin } = collectBlockPkg;
 import { Vec3 as MfVec3 } from "vec3";
 import {
   CancelledError,
@@ -109,6 +111,7 @@ export interface MineflayerAdapterOpts {
 
 const PATHFINDER_THINK_TIMEOUT_MS = 2000;
 const PATHFINDER_TICK_TIMEOUT_MS = 40;
+const COLLECT_BLOCK_CANCEL_TIMEOUT_MS = 1000;
 const TARGET_MC_VERSION = "1.21.1";
 const MINEFLAYER_MAX_OXYGEN_LEVEL = 20;
 const MINECRAFT_AIR_TICKS_PER_LEVEL = 15;
@@ -178,6 +181,12 @@ const normalizeActError = (e: unknown): ActFailure => {
       case "GoalChanged":
       case "PathStopped":
         return abortedFailure();
+      case "UnresolvedDependency":
+        return { reason: { kind: "unsupported", detail: e.message }, recoverable: true };
+      case "NoItem":
+        return precondition("harvest-tool");
+      case "NoChests":
+        return { reason: { kind: "inventory-full" }, recoverable: true, observations: e.message };
       default:
         return {
           reason: { kind: "adapter-error", detail: `${e.name}: ${e.message}` },
@@ -256,6 +265,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
   let reconnecting = false;
   let reconnectGeneration = 0;
   let pathfinderLoaded = false;
+  let collectBlockLoaded = false;
   let seq = 0;
   let stateTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -488,6 +498,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     if (bot !== b) return;
     stopStateTimer();
     pathfinderLoaded = false;
+    collectBlockLoaded = false;
     if (status !== "kicked") status = "disconnected";
     for (const cb of [...endCbs]) safeCb(() => cb(reason), "onEnd");
     emitEvent({
@@ -564,6 +575,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     }
     status = "connected";
     pathfinderLoaded = false;
+    collectBlockLoaded = false;
     try {
       b.loadPlugin(pathfinderPlugin);
       b.pathfinder.setMovements(new Movements(b));
@@ -573,6 +585,19 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       pathfinderLoaded = true;
     } catch (e) {
       log.error("mc.pathfinder_load_failed", { error: String(e) });
+    }
+    try {
+      b.loadPlugin(collectBlockPlugin);
+      if (b.collectBlock != null) {
+        // 上游默认会把 dontMineUnderFallingBlock/dontCreateFlow 改为 false；
+        // 禁用其独立 Movements，统一复用 Adapter 已配置的安全 pathfinder 策略。
+        delete b.collectBlock.movements;
+        collectBlockLoaded = true;
+      } else {
+        log.warn("mc.collectblock_load_failed", { error: "plugin did not attach bot.collectBlock" });
+      }
+    } catch (e) {
+      log.warn("mc.collectblock_load_failed", { error: String(e) });
     }
     wireBot(b);
     startStateTimer();
@@ -661,9 +686,26 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     });
   };
 
-  const safeStopAll = (): Promise<void> => {
+  const collectBlockReady = (b: Bot): boolean =>
+    collectBlockLoaded &&
+    pathfinderLoaded &&
+    b.collectBlock != null &&
+    (b as Bot & { tool?: unknown }).tool != null;
+
+  const safeStopAll = async (): Promise<void> => {
     const b = bot;
-    if (b == null) return Promise.resolve();
+    if (b == null) return;
+    if (collectBlockReady(b)) {
+      try {
+        await withTimeout(
+          async () => await b.collectBlock.cancelTask(),
+          COLLECT_BLOCK_CANCEL_TIMEOUT_MS,
+          "collectBlock.cancelTask",
+        );
+      } catch (e) {
+        log.warn("mc.collectblock_cancel_failed", { error: String(e) });
+      }
+    }
     try {
       if (pathfinderLoaded) {
         b.pathfinder.setGoal(null);
@@ -675,7 +717,6 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     } catch (e) {
       log.warn("mc.stop_all_error", { error: String(e) });
     }
-    return Promise.resolve();
   };
 
   const runAct = async (
@@ -771,6 +812,18 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         } finally {
           b.setControlState("jump", false);
         }
+      }),
+
+    collectBlock: (pos, o) =>
+      runAct("collectBlock", o, moveTimeoutMs, async (b) => {
+        if (!collectBlockReady(b)) {
+          throw new ActError({
+            reason: { kind: "unsupported", detail: "mineflayer-collectblock 未就绪" },
+            recoverable: true,
+          });
+        }
+        const block = requireBlockAt(b, pos, "block");
+        await b.collectBlock.collect(block);
       }),
 
     dig: (pos, o) =>
@@ -1073,6 +1126,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       const b = bot;
       bot = null;
       pathfinderLoaded = false;
+      collectBlockLoaded = false;
       if (b != null) {
         try {
           b.quit();
@@ -1109,6 +1163,8 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       switch (feature) {
         case "pathfinder":
           return pathfinderLoaded;
+        case "collect-block":
+          return bot !== null && status === "connected" && collectBlockReady(bot);
         case "offhand":
           return true; // MC 1.9+ 恒有副手；目标版本锁 1.21.1
         case "recipe-book":

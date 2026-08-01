@@ -265,6 +265,22 @@ function requiredHarvestTool(ctx: SkillContext, blockName: string): string | nul
   return available[0];
 }
 
+function canUseCollectBlock(ctx: SkillContext, blockName: string): boolean {
+  if (!ctx.caps.has("collect-block")) return false;
+  if (ctx.world.self()?.gameMode === "creative") return false;
+  const block = ctx.kb.getBlock(blockName);
+  const inv = ctx.world.inventory();
+  if (block === null || inv === null || block.harvestTools.length === 0) return false;
+  const available = new Set<string>();
+  if (inv.heldItem !== undefined && block.harvestTools.includes(inv.heldItem.name)) {
+    available.add(inv.heldItem.name);
+  }
+  for (const item of inv.items) {
+    if (block.harvestTools.includes(item.name)) available.add(item.name);
+  }
+  return available.size === 1;
+}
+
 function bestArmorForSlot(ctx: SkillContext, slot: ArmorSlot): string | null {
   const inv = ctx.world.inventory();
   if (inv === null) return null;
@@ -409,6 +425,7 @@ const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
   async run(args, ctx) {
     let mined = 0;
     let guard = 0;
+    let useCollectBlock = canUseCollectBlock(ctx, args.block);
     while (mined < args.count) {
       if (ctx.signal.aborted) return cancelled();
       if (++guard > args.count * 4 + 8) {
@@ -434,6 +451,26 @@ const mineBlock: ISkill<MineBlockArgs, { mined: number }> = {
       const block = ctx.world.nearestBlock({ names: [args.block] }, 64);
       if (block === null) {
         return failed({ kind: "resource-depleted" }, true, `附近找不到 ${args.block}；已挖 ${mined}/${args.count}`);
+      }
+      if (useCollectBlock) {
+        const beforeTotal = invTotal(ctx);
+        const collected = await ctx.act.collectBlock(block.position, { signal: ctx.signal });
+        if (!collected.ok && collected.error.reason.kind === "unsupported") {
+          useCollectBlock = false;
+          continue;
+        }
+        if (!collected.ok) return fromAct(ctx, collected.error);
+        if (!(await waitForInventoryIncrease(ctx, () => invTotal(ctx), beforeTotal))) {
+          if (ctx.signal.aborted) return cancelled();
+          return failed(
+            { kind: "unknown", detail: "collectblock-no-drop-gained" },
+            true,
+            "高阶采集返回成功，但背包无新增掉落物",
+          );
+        }
+        mined += 1;
+        ctx.reportProgress({ note: `已挖 ${mined}/${args.count}`, percent: Math.round((mined / args.count) * 100) });
+        continue;
       }
       const mv = await ctx.act.moveTo(
         { kind: "pos", pos: block.position, range: BLOCK_INTERACTION_RANGE },

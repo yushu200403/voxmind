@@ -287,6 +287,7 @@ describe("mine.block", () => {
   it("多把合格工具共存时优先装备低成本工具", async () => {
     const rig = createRig({
       world: {
+        features: ["pathfinder", "collect-block", "offhand", "recipe-book"],
         inventory: [
           { name: "diamond_pickaxe", count: 1 },
           { name: "stone_pickaxe", count: 1 },
@@ -298,6 +299,38 @@ describe("mine.block", () => {
     expect(result.status).toBe("success");
     const equip = rig.handle.ctl.actionLog().find((entry) => entry.action === "equip");
     expect(equip?.args).toMatchObject({ itemName: "stone_pickaxe", dest: "hand" });
+    expect(actionNames(rig)).not.toContain("collectBlock");
+  });
+
+  it("唯一合格工具且能力就绪时使用高阶采集原语", async () => {
+    const rig = createRig({
+      world: {
+        features: ["pathfinder", "collect-block", "offhand", "recipe-book"],
+        inventory: [{ name: "stone_pickaxe", count: 1 }],
+        blocks: [{ name: "iron_ore", position: { x: 3, y: 60, z: 0 } }],
+      },
+    });
+    const result = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 1 });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["equip", "collectBlock"]);
+    expect(rig.handle.adapter.world.view().inventory()?.items).toContainEqual({ name: "iron_ore", count: 1 });
+  });
+
+  it("高阶采集运行时不支持时回退到原生移动与挖掘", async () => {
+    const rig = createRig({
+      world: {
+        features: ["pathfinder", "collect-block", "offhand", "recipe-book"],
+        inventory: [{ name: "stone_pickaxe", count: 1 }],
+        blocks: [{ name: "iron_ore", position: { x: 3, y: 60, z: 0 } }],
+      },
+    });
+    rig.handle.ctl.failNext("collectBlock", {
+      reason: { kind: "unsupported", detail: "plugin unavailable" },
+      recoverable: true,
+    });
+    const result = await rig.engine.invoke("mine.block", { block: "iron_ore", count: 1 });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["equip", "collectBlock", "moveTo", "dig"]);
   });
 
   it("目标方块挖完 → resource-depleted", async () => {

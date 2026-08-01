@@ -61,6 +61,26 @@ describe("动作副作用与 actionLog", () => {
     if (!r2.ok) expect(r2.error.reason.kind).toBe("precondition");
   });
 
+  it("collectBlock 仅在显式能力开启时执行寻路、挖掘与拾取副作用", async () => {
+    const pos = { x: 6, y: 12, z: 3 };
+    const disabled = createFakeAdapter({ blocks: [{ name: "iron_ore", position: pos }] });
+    expect(disabled.adapter.caps.has("collect-block")).toBe(false);
+    const unsupported = await disabled.adapter.act.collectBlock(pos);
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok) expect(unsupported.error.reason.kind).toBe("unsupported");
+
+    const enabled = createFakeAdapter({
+      features: ["pathfinder", "collect-block", "offhand", "recipe-book"],
+      blocks: [{ name: "iron_ore", position: pos }],
+    });
+    expect(enabled.adapter.caps.has("collect-block")).toBe(true);
+    const collected = await enabled.adapter.act.collectBlock(pos);
+    expect(collected.ok).toBe(true);
+    expect(enabled.adapter.world.view().self()?.position).toEqual(pos);
+    expect(enabled.adapter.world.view().blockAt(pos)).toBeNull();
+    expect(enabled.adapter.world.view().inventory()?.items).toEqual([{ name: "iron_ore", count: 1 }]);
+  });
+
   it("placeBlock 消耗物品并在 ref+face 处生成方块；没有物品则 precondition", async () => {
     const { adapter } = createFakeAdapter({
       inventory: [{ name: "cobblestone", count: 2 }],
@@ -503,6 +523,7 @@ describe("视图查询与 pathProbe", () => {
   it("caps：pathfinder 可用、villager-trade 不可用、版本为 1.21.1", () => {
     const { adapter } = createFakeAdapter();
     expect(adapter.caps.has("pathfinder")).toBe(true);
+    expect(adapter.caps.has("collect-block")).toBe(false);
     expect(adapter.caps.has("villager-trade")).toBe(false);
     expect(adapter.caps.mcVersion()).toBe("1.21.1");
   });
