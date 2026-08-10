@@ -30,7 +30,7 @@
                               │  ┌───────────────────────────────────┐   │
                               │  │  Shared Services                    │   │
                               │  │  · Model Gateway(集中代理)          │   │
-                              │  │  · Knowledge Base 服务/只读挂载    │   │
+                              │  │  · Knowledge Base（各 Runtime 内置）│   │
                               │  └───────────────────────────────────┘   │
                               └──────────────┬─────────────────────────────┘
                                              │ spawn / IPC(control) / heartbeat
@@ -52,7 +52,7 @@
 - **Web UI** 只与 **API Gateway** 通信；不直接触达 Runtime。
 - **Orchestrator** 负责 Runtime 的**生命周期**（创建/启动/停止/重启/健康探测/资源限额）与**控制通道**（下发指令、收集心跳与遥测）。
 - **Model Gateway 是控制面必需子系统**：所有 Runtime 经它访问模型，统一密钥、四协议适配、全局限流、429 退避、熔断、成本和追踪。Runtime 不持有模型密钥。
-- **Knowledge Base** 为只读共享数据；一份版本化产物供多个 Runtime 使用。
+- **Knowledge Base** 当前由各 Runtime 从包内 28 篇策展 Markdown 构建只读内存索引；没有共享检索服务、只读挂载或独立构建产物。
 - **runtime-host** 负责子进程 spawn、心跳、终止与退避重启。Docker 模式下它作为固定服务运行，不请求 Docker 管理权限。
 - **Runtime → MC Server** 是**数据面**：真正的游戏交互。多个 Runtime 可连同一服务器或不同服务器（可配置）。
 
@@ -64,9 +64,9 @@
 
 | 形态 | 控制面 | Runtime | KB / Model |
 |------|--------|---------|-----------|
-| **一键整合包** | 本地控制面 + API；可托管前端静态文件 | `runtime-host` 在本机 `fork` 子进程 | SQLite；KB 本地文件；集中 Model Gateway |
-| **Docker / Compose** | 独立 `web-ui` + `control-plane` 服务 | 固定 `runtime-host` 容器内 `fork` 子进程 | PostgreSQL 必需；KB 只读卷；集中 Model Gateway |
-| **Web 部署** | Docker 形态加反向代理、TLS 与登录 | 同 Docker 首期方案 | PostgreSQL；KB/Model 集中共享 |
+| **一键整合包** | 本地控制面 + API；可托管前端静态文件 | `runtime-host` 在本机 `fork` 子进程 | SQLite；Runtime 内置 KB；集中 Model Gateway |
+| **Docker / Compose** | 独立 `web-ui` + `control-plane` 服务 | 固定 `runtime-host` 容器内 `fork` 子进程 | PostgreSQL 必需；Runtime 内置 KB；集中 Model Gateway |
+| **Web 部署** | Docker 形态加反向代理、TLS 与登录 | 同 Docker 首期方案 | PostgreSQL；Runtime 内置 KB；集中 Model Gateway |
 
 > 关键：Runtime 不是严格无状态进程，而是**可重建进程**。持久目标、记忆、追踪和检查点在存储层；连接、在途动作与短时世界状态在重启后重新观测和核验。
 
@@ -90,8 +90,8 @@
 │  L7  Cognition / 认知编排                                                  │
 │      Gatekeeper · 态势调度器 · Main Brain(持续会话) · Sub-Agents · 目标栈   │  → 见 03
 ├─────────────────────────────────────────────────────────────────────────┤
-│  L6  Capability Providers / 能力供给（被 L7 当作“工具”调用）               │
-│      Skills(技能) · KnowledgeQuery · MemoryRecall · Delegation · Config    │  → 03/05/06/07
+│  L6  Capability Providers / 能力供给（只读查询与动作契约）                  │
+│      SkillContractQuery · KnowledgeQuery · MemoryRecall · PerceptionQuery  │  → 03/04/05/06/07
 ├─────────────────────────────────────────────────────────────────────────┤
 │  L5  Cross-cutting Cognitive Services / 认知支撑服务                        │
 │      Memory(短期/长期) · Knowledge Base · Model Layer(多云路由)            │  → 06/07/08
@@ -100,7 +100,7 @@
 ├─────────────────────────────────────────────────────────────────────────┤
 │  L3  Event Bus / 事件总线（进程内中枢）                                     │  → 本章 2.7
 ├─────────────────────────────────────────────────────────────────────────┤
-│  L2  Skill Execution Engine / 技能执行引擎（调度、超时、中断、幂等）        │  → 05
+│  L2  Skill Execution Engine / 技能执行引擎（调度、超时、中断、提交去重）    │  → 05
 ├─────────────────────────────────────────────────────────────────────────┤
 │  L1  MC Adapter (ACL) / 行为库防腐层                                        │  → 10
 │      Mineflayer + plugins 封装为稳定内部接口；版本矩阵；重连                │
@@ -115,11 +115,11 @@
 
 - **L0 平台底座**：不含游戏逻辑，只提供工程能力——配置、日志/指标/trace、持久化、看门狗、检查点、i18n、与控制面的 IPC、Runtime 生命周期内核。
 - **L1 MC Adapter（防腐层）**：把 Mineflayer 及其插件的**易变 API** 收敛成 VoxMind 自己的稳定接口（`IWorldSource`、`IActuator`、`IChatIO`…）。上游升级只改这里（见 10）。
-- **L2 技能执行引擎**：把「技能」作为可调度、可超时、可中断、可重试、幂等的执行单元跑起来；一次只跑一个「主技能」，反射类可抢占（见 05）。
+- **L2 技能执行引擎**：把「技能」作为可调度、可超时、可中断、可重入且提交去重的执行单元跑起来；一次只跑一个「主技能」，反射类可抢占。引擎不自动重放世界动作，失败后必须先重新观测再决定是否重试（见 05）。
 - **L3 事件总线**：Runtime 的神经中枢。所有事件（感知事件、技能生命周期、健康、控制面指令）在此流转。类型化、可订阅、可回放（用于调试）。
 - **L4 感知与世界模型**：消费 L1 的原始状态流，构建**符号化世界模型（黑板）**，并能生成裁剪快照（见 04）。
 - **L5 认知支撑服务**：记忆、知识库、模型层——被 L6/L7 使用的横切服务。
-- **L6 能力供给**：把「技能、知识查询、记忆召回、子 Agent 委派、配置修改」统一暴露为 **Tools**，供 L7 的 Agent 调用。**工具的可见性按 Agent 角色裁剪**（最小权限）。
+- **L6 能力供给**：知识查询、记忆召回、感知查询与技能契约查询以只读 **Tools** 暴露；世界动作技能与子 Agent 委派由 L7 的最终 `nextAction` 声明，再由确定性编排器提交。**工具的可见性按 Agent 角色裁剪**（最小权限）。
 - **L7 认知编排**：Gatekeeper 判定 + 态势归并/分级调度 + 持续主决策 Agent 循环 + 子 Agent + 目标/任务栈。真正的「大脑」（见 03）。
 
 ---
@@ -141,9 +141,9 @@
 | `perception` | L4 | 世界模型/黑板、快照投影 | `IWorldModel`, `ISnapshotProjector` |
 | `skills` | L2/L6 | 技能库 + 执行引擎 | `ISkill`, `ISkillEngine`, `SkillRegistry` |
 | `memory` | L5 | 短期上下文 + 长期记忆 | `IWorkingMemory`, `ILongTermMemory` |
-| `knowledge` | L5 | KB 构建产物加载 + 检索工具 | `IKnowledgeBase`, `kb.search()` |
-| `model-gateway` | 控制面/L5 | 四协议适配、路由、密钥、全局限流与追踪 | `IModelAdapter`, `IModelRouter`, `generate()` |
-| `cognition` | L7/L6 | Gatekeeper、主决策、子 Agent、编排、工具注册 | `IAgent`, `AgentRegistry`, `IToolRegistry`, `IGatekeeper` |
+| `knowledge` | L5 | 包内策展语料加载 + 进程内检索 + 接地闸 | `IKnowledgeBase`, `kb.search()` |
+| `model-gateway` | 控制面/L5 | 四协议适配、路由、密钥、全局限流与追踪 | `IModelProvider`, `IModelRouter`, `chat()` |
+| `cognition` | L7/L6 | Gatekeeper、主决策、子 Agent、编排、工具注册 | `CognitionHandle`, `MainBrainHandle`, `IToolRegistry`, `IGatekeeper`, `IGoalStack` |
 | `runtime` (app) | L0-L7 | 组装以上为一个 Player Runtime 进程 | 进程入口 |
 | `control-plane` (app) | 控制面 | Orchestrator + API Gateway | REST/WS |
 | `runtime-host` (app) | 控制面/数据面边界 | fork、心跳、终止、退避重启 Player Runtime | IPC/内部 WS |
@@ -205,10 +205,10 @@ Runtime 内部的中枢。所有跨层异步交互经此流转，避免层间直
         目标/任务栈 + 新鲜 World Snapshot(L4) + 事件 digest +
         相关长期记忆(L5 Memory) + 相关知识(L5 KB)
      通过 [L5 Model Layer] 调用其“角色对应模型”
-(6) Agent 循环：思考 → 调用只读工具(知识检索/记忆召回/技能查询/委派子Agent) → 观察 → 再思考
+(6) Agent 循环：思考 → 调用只读工具(知识检索/记忆召回/技能契约查询) → 观察 → 再思考
         · 知识检索先行（接地校验，避免臆造目标）
-        · 需要专项工作 → 委派 Sub-Agent（研究/配置/恢复）
-     产出：更新任务栈 + 下一步技能调用
+        · 需要专项工作 → 在最终 `nextAction.delegate` 声明委派（研究/配置/恢复）
+     产出：`goalOps` + 最终 `nextAction`（skill/server_command/delegate/wait）
 (7) [L6→L2 Skill Engine] 执行技能 ──actuation──▶ [L1 Adapter] ──▶ MC Server
         技能过程持续发 'skill.progress'；完成/失败发事件回 [L3]
 (8) 结果与经验 ──▶ [L5 Memory] 情节记忆；周期性 Reflection 提炼语义/程序/反思记忆

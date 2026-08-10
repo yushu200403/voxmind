@@ -13,7 +13,7 @@
 | 每玩家数据（所有部署形态） | **SQLite**（WAL 模式，含 FTS5） | 零额外服务、适合单机；随玩家数据目录/卷隔离与迁移（12.1.1） |
 | 控制面共享数据 | 本地=**SQLite**；Docker=**PostgreSQL（必需）** | Compose 同步部署；共享表强制 `player_id` 隔离 |
 | 长期记忆检索 | FTS + 结构化过滤为默认；向量为可选增强（启用前提 = embedding 路由已配置且通过 6.3.3 测试，08） | 避免把跨平台原生向量扩展变成基础运行前提 |
-| 全文检索（07 KB） | **SQLite FTS5** 或纯 JS 倒排（MiniSearch；不用 lunr——已约 6 年未发布） | 本地、无服务依赖；中文须构建期预分词（07.4.1） |
+| 全文检索（07 KB） | 当前为**纯 JS BM25 内存倒排** | 各 Runtime 从包内 28 篇策展 Markdown 启动构建；不进入持久化引擎（07.4.1/07.9） |
 | 检查点/大对象/日志归档 | 文件系统（原子写 + 轮转） | 简单可靠 |
 | 决策追踪 | 控制面库（本地=控制面 SQLite；Docker=PostgreSQL） | 每玩家严格保留最近 200 条完整可观察记录 |
 
@@ -28,7 +28,7 @@
 - **每玩家数据恒为 SQLite**：长期记忆、目标栈、检查点、`event_log`、`skill_journal`、库存快照在**所有部署形态**下都存放于该玩家数据目录/卷内的 SQLite（含 FTS5）。记忆检索基线（06.3.3）因此在本地与 Docker 下走同一 FTS5 实现，不存在 PostgreSQL 侧另建全文检索的需求。
 - **PostgreSQL 只承载控制面共享数据**：`players`/`users`/`audit`/`costs`/`decision_traces`；本地形态由控制面 SQLite 承载同一套表。
 - **决策追踪经遥测上报**：由 Runtime 经遥测通道上报、控制面持久化（本地=控制面 SQLite，Docker=PostgreSQL）；“插入后同一事务淘汰第 200 条以前记录”的约束不变（12.3）。
-- **KB 为只读产物**：知识库是只读 SQLite FTS5 产物，随发行包/镜像分发（07），不参与上述引擎选择。
+- **KB 不进入存储引擎**：当前随应用分发的是包内策展 Markdown 与知识代码，各 Runtime 构建自己的只读内存索引；没有 SQLite KB 产物、共享卷或缓存产物（07）。
 
 ---
 
@@ -126,7 +126,6 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
                  "allowServerCommands": false },
   "memory": { "reflectEverySec": 600, "maxLongTermMB": 512, "persistPlayerChat": false,
               "recentHistoryLimit": 32 },
-  "knowledge": { "onlineFallback": true, "offlineOnly": false },
   "reliability": { "checkpointEverySec": 60, "healthRestartHours": null, "maxRestartsPer10min": 5 },
   "telemetry": { "logLevel": "info", "retentionDays": 7, "decisionTraceLimitPerPlayer": 200 }
 }
@@ -156,10 +155,10 @@ event_log(id, type, payload_json, corr_id, ts)       -- 可回放(04/09)，可�
 
 Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预算为正整数，连续等待退避倍率为 `1–4`、起始次数为正整数、退避上限秒数为正数，并要求 `urgent < danger ≤ observe < leave`、`urgent + hysteresis < danger`、`danger + hysteresis < leave`、危险数量阈值小于紧急数量阈值、每级 `debounce ≤ maxWait`、`schedulerTickMs ≤ p1MaxWaitMs`，以及主/研究工具轮数必须小于各自模型往返数、输出预留必须小于输入预算；矛盾组合在启动或热更时直接拒绝。感知包被独立嵌入时也会对溺水阈值、距离与滞回组合快速失败，不依赖调用方先经过全局 Schema。
 
-模型兼容能力按端点配置：`capabilities.jsonMode` 覆盖结构化输出路径，
-`capabilities.reasoningEffort` 决定是否允许发送 `params.thinkingLevel`。这些字段只记录协议能力，
-不包含供应商名称、地址或密钥。主路由与每个 fallback 在执行前分别读取自身能力，不能把主端点的
-结构化请求形状直接复用到能力不同的备用端点。
+模型兼容能力按端点配置：`capabilities.jsonMode` 声明原生结构化输出，
+`capabilities.forcedToolChoice` 声明是否能强制具名工具，`capabilities.reasoningEffort` 决定是否允许
+发送 `params.thinkingLevel`。这些字段只记录协议能力，不包含供应商名称、地址或密钥。主路由与每个
+fallback 在执行前分别读取自身能力，不能把主端点的结构化请求形状直接复用到能力不同的备用端点。
 
 ---
 
@@ -180,7 +179,7 @@ Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预
 ## 12.6 数据边界与隐私
 
 - **玩家对话**：是否持久化可配（`persistPlayerChat`，默认关或脱敏），遵循部署者隐私要求。
-- **知识来源许可**：KB 产物携带来源/许可元数据（07.8），不代分发受限内容。
+- **知识来源许可**：包内策展文档以 frontmatter 携带来源/许可元数据（07.8），不代分发受限内容。
 - **删除权**：删除玩家可选「保留/清除」其数据（记忆/日志/检查点）；提供导出（06.7 `export()`）便于迁移与备份。
 - **备份**：当前 SQLite 通过写队列执行 `VACUUM INTO` 生成一致快照；Docker PostgreSQL 计划使用 `pg_dump`/托管备份并完成恢复演练。不能在 WAL 写入期间直接复制数据库主文件并宣称备份有效。
 
@@ -197,7 +196,7 @@ Schema 强制溺水阈值为 `1–299` 的整数，路由单次/小时 Token 预
 | 交互 | 对端 | 章节 |
 |------|------|------|
 | 长期记忆/向量/检查点存取 | 记忆 | 06 |
-| KB 索引/缓存产物 | 知识库 | 07 |
+| 包内语料与运行时内存索引 | 知识库 | 07 |
 | 配置热更/路由 | 认知/模型层/Web | 03/08/11 |
 | 迁移/schema 版本 | 工程规范 | 16 |
 | 密钥注入/探针 | 部署 | 13 |

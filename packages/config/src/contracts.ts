@@ -28,6 +28,8 @@ export const EndpointSchema = z.object({
     .object({
       jsonMode: z.boolean().optional(),
       reasoningEffort: z.boolean().optional(),
+      /** 是否支持 required / 指定名称形式的强制工具选择；默认按支持处理。 */
+      forcedToolChoice: z.boolean().optional(),
     })
     .optional(),
 });
@@ -274,13 +276,6 @@ export const AppConfigSchema = z.object({
       maxLongTermMB: z.number().positive().default(512),
       persistPlayerChat: z.boolean().default(false),
       recentHistoryLimit: z.number().int().min(25).max(50).default(32),
-    })
-    .prefault({}),
-  knowledge: z
-    .object({
-      onlineFallback: z.boolean().default(true),
-      offlineOnly: z.boolean().default(false),
-      kbDir: z.string().default("data/kb"),
     })
     .prefault({}),
   reliability: z

@@ -19,9 +19,9 @@
 | 02 | [`02-architecture.md`](./02-architecture.md) | 总体架构、分层模型、控制面/数据面、进程与部署拓扑、数据流 |
 | 03 | [`03-agents-orchestration.md`](./03-agents-orchestration.md) | 多 Agent 设计、事件驱动、分层判定（Gatekeeper）、通用 Agent 循环、子 Agent、工作流编排、目标/任务栈 |
 | 04 | [`04-perception-worldmodel.md`](./04-perception-worldmodel.md) | 符号化感知、世界模型（黑板）、状态快照与投影 |
-| 05 | [`05-skills-actions.md`](./05-skills-actions.md) | 技能/工具系统、Mineflayer 行为封装、动作原语、技能注册与安全 |
+| 05 | [`05-skills-actions.md`](./05-skills-actions.md) | 技能/动作系统、Mineflayer 行为封装、动作原语、技能注册与安全 |
 | 06 | [`06-memory-context.md`](./06-memory-context.md) | 短期上下文压缩、mem0 式长期记忆、多 Agent 共享、重启恢复 |
-| 07 | [`07-knowledge-base.md`](./07-knowledge-base.md) | 数据管道、离线全文索引、AI 主动检索、联网兜底、反幻觉接地、科技树 |
+| 07 | [`07-knowledge-base.md`](./07-knowledge-base.md) | 包内策展语料、离线全文索引、AI 主动检索、反幻觉接地、科技树与未来联网规划 |
 | 08 | [`08-model-layer.md`](./08-model-layer.md) | 多云模型抽象、按 Agent 路由、工具调用归一化、成本/限流/重试/结构化输出 |
 | 09 | [`09-reliability.md`](./09-reliability.md) | 错误处理、卡死检测、恢复阶梯、看门狗、检查点、无人值守 |
 | 10 | [`10-library-adaptation.md`](./10-library-adaptation.md) | 依赖防腐层、版本矩阵、契约测试、抗上游更新 |
@@ -49,11 +49,11 @@
 | 游戏连接 | **只连接用户提供的局域网/远程服务器** | 不下载、启动、停止、配置或管理任何 Minecraft 服务器 |
 | 模型协议 | **四类适配器，Chat Completions 为默认** | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini `generateContent`（见 08） |
 | 感知 | **纯符号化世界模型** | 仅用 Mineflayer 结构化数据，不做截图/多模态，换取速度、成本与稳定（见 04） |
-| 知识库 | **内置离线索引 + 联网兜底**，AI 主动关键词检索 | 以 `minecraft-data` 为结构化事实源 + 自研策展攻略语料索引 + 可导入用户自备 Wiki 语料；反幻觉接地（见 07） |
-| mcmod.cn | **仅作可选在线查询来源，默认不抓取、不镜像、不内置** | 项目聚焦原版 + 许可合规；仅查询明确属于原版 1.21.1 的内容（见 07.8） |
+| 知识库 | **内置离线索引**，AI 主动关键词检索 | 以 `minecraft-data` 为结构化事实源；各 Runtime 从包内 28 篇自研策展攻略构建内存 BM25。当前没有联网 fallback、用户导入或独立构建产物（见 07） |
+| mcmod.cn | **仅作未来在线查询候选，当前未注册** | 项目聚焦原版 + 许可合规；当前不抓取、不镜像、不内置（见 07.7/07.8） |
 | 多玩家 | **每玩家独立子进程，不做内部组队协议** | 多个 AI 只通过普通游戏聊天交流；不实现队伍黑板/任务市场 |
 | 模型网关 | **由控制面集中承载** | 统一密钥、全局限流、429 退避、熔断、路由、成本和追踪 |
-| 存储 | **每玩家数据一律本地 SQLite（含 FTS5）；PostgreSQL 仅承载控制面；无 Redis** | 所有部署形态下，每玩家数据（长期记忆、目标栈、检查点、event_log、skill_journal、库存快照）存于该玩家数据目录/卷内的 SQLite；PostgreSQL（Docker Compose 必须同步部署）只承载控制面共享数据（players/users/audit/costs/decision_traces）；KB 为只读 SQLite FTS5 产物随发行包/镜像分发（见 12/13） |
+| 存储 | **每玩家数据一律本地 SQLite（含 FTS5）；PostgreSQL 仅承载控制面；无 Redis** | 所有部署形态下，每玩家数据（长期记忆、目标栈、检查点、event_log、skill_journal、库存快照）存于该玩家数据目录/卷内的 SQLite；PostgreSQL（Docker Compose 必须同步部署）只承载控制面共享数据（players/users/audit/costs/decision_traces）；KB 当前是每个 Runtime 的只读内存索引，不进入两类数据库（见 07/12/13） |
 | 运行形态 | **7×24 无人值守** | 看门狗 + 卡死检测 + 检查点 + 自动重启（见 09） |
 | 鉴权 | **默认 offline，可选 Microsoft** | 正版令牌使用隔离缓存目录；鉴权失败不无限重试 |
 | 服务器权限 | **命令默认禁用，显式开启后继承账户权限** | `cognition.allowServerCommands=false` 时命令不触达 Adapter；开启后不设逐命令白名单，成功与否仍由服务器权限决定，全部进入追踪与审计 |
@@ -77,6 +77,6 @@
 ## 状态
 
 - 版本：`v0.3`（审计后的设计基线；项目包版本当前为 `0.1.0`，两者含义不同）
-- 状态：M1 源码试运行。2026-07-30 本地门禁为 56 个测试文件、796 项通过、1 项条件跳过，后端/Web 类型检查、lint、依赖方向与 Web 构建通过；外部 Minecraft 服务器上的 M1 真服已验证基础工具链与真实观测，但不替代 Microsoft 登录、Docker/PostgreSQL 或 72 小时长稳证据。
+- 状态：M1 源码试运行。2026-08-10 本地门禁为 57 个测试文件、855 项通过、1 项条件跳过，后端/Web 类型检查、lint、依赖方向与 Web 构建通过；外部 Minecraft 服务器上的 M1 真服已验证基础工具链与真实观测，但不替代 Microsoft 登录、Docker/PostgreSQL 或 72 小时长稳证据。
 - 历史审计：外部依赖核查与 44 条发现记录见 [`AUDIT-2026-07-26.md`](./AUDIT-2026-07-26.md)。第三方组合只有进入支持矩阵并通过 [`00-feasibility-audit.md#04-实施前可行性闸门`](./00-feasibility-audit.md#04-实施前可行性闸门) 才能标为生产已验证。
 - 维护：文档随实现滚动更新；每次行为变更同步追加到根目录 [`CHANGELOG.md`](../CHANGELOG.md) 的新版本章节，重大变更走 ADR（Architecture Decision Record，见 16）。

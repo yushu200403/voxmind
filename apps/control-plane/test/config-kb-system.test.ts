@@ -57,7 +57,7 @@ describe("知识库", () => {
 });
 
 describe("配置", () => {
-  it("GET /config 脱敏：endpoints 只回 baseUrl/apiKeyEnv，headers 与密钥串绝不出现", async () => {
+  it("GET /config 脱敏：端点能力可见，headers 与密钥串绝不出现", async () => {
     // 模拟部署者把密钥误塞进 headers（防未来把密钥塞配置）
     const updated = env.config.update({
       model: {
@@ -66,6 +66,11 @@ describe("配置", () => {
             baseUrl: "https://api.openai.com/v1",
             apiKeyEnv: "OPENAI_API_KEY",
             headers: { "x-api-key": "not-a-real-key" },
+            capabilities: {
+              jsonMode: false,
+              reasoningEffort: false,
+              forcedToolChoice: false,
+            },
           },
         },
       },
@@ -79,7 +84,15 @@ describe("配置", () => {
       model: { endpoints: Record<string, Record<string, unknown>> };
     };
     const ep = body.model.endpoints["openai-main"];
-    expect(ep).toEqual({ baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY" });
+    expect(ep).toEqual({
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyEnv: "OPENAI_API_KEY",
+      capabilities: {
+        jsonMode: false,
+        reasoningEffort: false,
+        forcedToolChoice: false,
+      },
+    });
   });
 
   it("PATCH /config 非法值拒绝 400 且原值不变", async () => {
@@ -105,6 +118,31 @@ describe("配置", () => {
     expect(env.config.current().player.lang).toBe("en-US");
     const audits = await env.stores.audit.list({ limit: 10 });
     expect(audits.some((a) => a.action === "config.update")).toBe(true);
+  });
+
+  it("PATCH /config 审计只记录配置分区，不持久化 headers 或密钥值", async () => {
+    const marker = "audit-secret-must-not-persist";
+    const res = await env.app.inject({
+      method: "PATCH",
+      url: "/api/v1/config",
+      payload: {
+        model: {
+          endpoints: {
+            secure: {
+              baseUrl: "https://example.test/v1",
+              headers: { authorization: `Bearer ${marker}` },
+            },
+          },
+        },
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const audits = await env.stores.audit.list({ limit: 10 });
+    const audit = audits.find((entry) => entry.action === "config.update");
+    expect(audit?.detailJson).toBe('{"changedSections":["model"]}');
+    expect(audit?.detailJson).not.toContain(marker);
+    expect(audit?.detailJson).not.toContain("headers");
   });
 
   it("PATCH /model/routes 热更：router.resolve 立即取到新路由", async () => {

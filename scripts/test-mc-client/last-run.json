@@ -1,186 +1,57 @@
 {
-  "ranAt": "2026-07-26T14:52:22.866Z",
-  "full": true,
+  "ranAt": "2026-08-10T17:38:03.951Z",
+  "full": false,
   "results": [
     {
       "id": "F-01",
-      "status": "PASS",
+      "status": "FAIL",
       "evidence": {
-        "cycles": 20,
-        "okCycles": 20,
-        "failures": [],
-        "rssStartMB": 83,
-        "rssEndMB": 170,
-        "rssGrowthMB": 87,
+        "cycles": 3,
+        "okCycles": 0,
+        "failures": [
+          "cycle 1: mc-connect: connect ETIMEDOUT 198.18.1.116:54449",
+          "cycle 2: mc-connect-end: socketClosed",
+          "cycle 3: mc-connect-end: socketClosed"
+        ],
+        "rssStartMB": 92,
+        "rssEndMB": 101,
+        "rssGrowthMB": 9,
         "perCycle": [
           {
             "cycle": 1,
-            "connectMs": 687,
-            "spawned": true,
-            "statusAfterConnect": "connected",
+            "connectMs": 21240,
+            "spawned": false,
+            "statusAfterConnect": "disconnected",
             "statusAfterDisconnect": "disconnected",
-            "rssMB": 151
+            "rssMB": 93,
+            "error": "mc-connect: connect ETIMEDOUT 198.18.1.116:54449"
           },
           {
             "cycle": 2,
-            "connectMs": 230,
-            "spawned": true,
-            "statusAfterConnect": "connected",
+            "connectMs": 546,
+            "spawned": false,
+            "statusAfterConnect": "disconnected",
             "statusAfterDisconnect": "disconnected",
-            "rssMB": 162
+            "rssMB": 99,
+            "error": "mc-connect-end: socketClosed"
           },
           {
             "cycle": 3,
-            "connectMs": 250,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 165
-          },
-          {
-            "cycle": 4,
-            "connectMs": 291,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 167
-          },
-          {
-            "cycle": 5,
             "connectMs": 241,
-            "spawned": true,
-            "statusAfterConnect": "connected",
+            "spawned": false,
+            "statusAfterConnect": "disconnected",
             "statusAfterDisconnect": "disconnected",
-            "rssMB": 169
-          },
-          {
-            "cycle": 6,
-            "connectMs": 264,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 163
-          },
-          {
-            "cycle": 7,
-            "connectMs": 278,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 165
-          },
-          {
-            "cycle": 8,
-            "connectMs": 293,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 167
-          },
-          {
-            "cycle": 9,
-            "connectMs": 310,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 164
-          },
-          {
-            "cycle": 10,
-            "connectMs": 278,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 166
-          },
-          {
-            "cycle": 11,
-            "connectMs": 316,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 168
-          },
-          {
-            "cycle": 12,
-            "connectMs": 298,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 170
-          },
-          {
-            "cycle": 13,
-            "connectMs": 259,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 166
-          },
-          {
-            "cycle": 14,
-            "connectMs": 326,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 168
-          },
-          {
-            "cycle": 15,
-            "connectMs": 281,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 169
-          },
-          {
-            "cycle": 16,
-            "connectMs": 268,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 171
-          },
-          {
-            "cycle": 17,
-            "connectMs": 305,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 166
-          },
-          {
-            "cycle": 18,
-            "connectMs": 313,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 169
-          },
-          {
-            "cycle": 19,
-            "connectMs": 255,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 170
-          },
-          {
-            "cycle": 20,
-            "connectMs": 267,
-            "spawned": true,
-            "statusAfterConnect": "connected",
-            "statusAfterDisconnect": "disconnected",
-            "rssMB": 169
+            "rssMB": 101,
+            "error": "mc-connect-end: socketClosed"
           }
         ]
       },
-      "durationMs": 27027
+      "durationMs": 25491
     }
   ],
   "summary": {
-    "pass": 1,
-    "fail": 0,
+    "pass": 0,
+    "fail": 1,
     "skip": 0,
     "total": 1
   }

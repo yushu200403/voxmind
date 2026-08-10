@@ -1,6 +1,6 @@
 /**
  * /api/v1/config 与 /api/v1/model/routes：全局配置读写与模型路由热更。
- * GET /config 脱敏 [必须]：model.endpoints 各项只回 baseUrl 与 apiKeyEnv 名，
+ * GET /config 脱敏 [必须]：model.endpoints 各项只回 baseUrl、apiKeyEnv 名与协议能力，
  * headers（可能被塞密钥）与任何密钥值绝不回传（docs/11.6 / 12.5）。
  */
 import type { FastifyInstance } from "fastify";
@@ -13,13 +13,21 @@ const RoutesPatchSchema = z.object({
   routes: z.record(z.string(), z.unknown()),
 });
 
-/** 端点脱敏：只保留 baseUrl 与 apiKeyEnv（环境变量名，不含值）。 */
+/** 端点脱敏：保留地址、密钥变量名和非敏感协议能力；删除自定义 headers。 */
 export function sanitizeConfig(cfg: AppConfig): Record<string, unknown> {
-  const endpoints: Record<string, { baseUrl: string; apiKeyEnv?: string }> = {};
+  const endpoints: Record<
+    string,
+    {
+      baseUrl: string;
+      apiKeyEnv?: string;
+      capabilities?: AppConfig["model"]["endpoints"][string]["capabilities"];
+    }
+  > = {};
   for (const [id, ep] of Object.entries(cfg.model.endpoints)) {
     endpoints[id] = {
       baseUrl: ep.baseUrl,
       ...(ep.apiKeyEnv !== undefined ? { apiKeyEnv: ep.apiKeyEnv } : {}),
+      ...(ep.capabilities !== undefined ? { capabilities: ep.capabilities } : {}),
     };
   }
   return { ...cfg, model: { ...cfg.model, endpoints } };
@@ -37,7 +45,10 @@ export function registerConfigRoutes(app: FastifyInstance, ctx: RouteCtx): void 
     }
     const r = ctx.config.update(body);
     if (!r.ok) return apiError(reply, 400, r.error.code, r.error.message);
-    await ctx.audit({ action: "config.update", detail: { patch: body as Record<string, unknown> } });
+    const changedSections = Object.keys(body)
+      .filter((key) => Object.hasOwn(r.value, key))
+      .sort();
+    await ctx.audit({ action: "config.update", detail: { changedSections } });
     return reply.send(sanitizeConfig(r.value));
   });
 

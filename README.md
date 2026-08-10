@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-796%20通过-2EA44F" alt="796 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-855%20通过-2EA44F" alt="855 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -66,9 +66,11 @@ Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` �
 其中最多 3 次工具轮，整轮默认 40 秒。达到额度或时限时只暂停模型路线，本地保命反射仍会执行。
 小时额度由控制面进程内窗口执行，控制面整体重启会重置护栏窗口；成本记录仍会持久化。
 这些参数可通过 `.env.example` 中的 `VOXMIND_MODEL_*`、`VOXMIND_AGENT_*` 和
-`VOXMIND_RESEARCH_*` 调整。兼容端点只有在配置中显式声明
-`capabilities.reasoningEffort: true` 后，才会把路由的 `params.thinkingLevel` 映射为
-Chat Completions 的 `reasoning_effort`。
+`VOXMIND_RESEARCH_*` 调整。兼容端点可用 `capabilities.jsonMode` 与
+`capabilities.forcedToolChoice` 声明结构化输出和强制工具选择能力；两者均为 `false` 时，网关会
+只提供一个 `emit` 工具并使用 `auto`，同时允许正文 JSON 兜底。只有显式声明
+`capabilities.reasoningEffort: true` 后，才会把路由的 `params.thinkingLevel` 映射为 Chat
+Completions 的 `reasoning_effort`。
 
 ### Windows 一键启动
 
@@ -124,7 +126,7 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
 任一项非法时，目标变更与动作均不落地。
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、796 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、855 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 

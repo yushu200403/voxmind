@@ -1,6 +1,6 @@
 # @voxmind/skills
 
-技能库 + 执行引擎：技能是 Agent 眼中的"工具"，只管"怎么做"不管"该不该做"。引擎保证单主技能、反射抢占、超时、优雅中断、可重入（重试前重新观测世界、按目标状态算剩余工作）、失败如实上报（结构化 FailureReason）。技能内**不调用 LLM、不改目标栈**。
+技能库 + 执行引擎：技能是由最终 `nextAction.skill` 提交的确定性动作契约，只管"怎么做"不管"该不该做"；模型仅通过 `skills.describe/precheck` 查询契约。引擎保证单主技能、反射抢占、超时、优雅中断、可重入（重试前重新观测世界、按目标状态算剩余工作）、失败如实上报（结构化 FailureReason）。技能内**不调用 LLM、不改目标栈**。
 
 - `craft.*` 运行时取真实配方（接地）；`craft.item` 的 `count` 表示目标产物数，技能按单次产量换算为 Adapter 的配方执行次数；物品不存在直接 precondition 失败。
 - `@doc docs/05-skills-actions.md`
@@ -9,6 +9,7 @@
 
 - **invoke 顺序**：注册表查询 → argsSchema.safeParse（失败均返回 `failed(precondition)`，不发事件）→ idempotencyKey 去重（在途 + 最近 32 个已完成，FIFO 淘汰）→ 并发规则 → started 事件/journal → preconditions（失败不进 run）→ withTimeout(run)。
 - **主决策提交前校验**：Main Brain 会先查注册表并校验参数；未注册技能或非法参数会进入工作记忆并立即续跑，避免把只读工具误当技能后永久等待。
+- **渐进披露**：`skills.describe({})` 只列技能目录；`skills.describe({ name })` 才返回该技能的标签与完整参数 JSON Schema。模型不需要每轮携带全部技能参数，也不必靠失败试猜字段。
 - **并发**：忙时新 main 直接 `failed({kind:'precondition',missing:'engine-busy'}, recoverable:true)`；编排器不会用普通自主决策替换在途主技能，而是等终态后再提交。玩家显式指令可优雅中断；reflex 先 `abortCurrent('preempted')`，等清理完成再跑。
 - **超时**：`opts.timeoutMs ?? (tags 含 longrunning ? 默认×3 : 默认 60s)`；超时→abort signal→onAbort→`aborted('timeout')`。
 - **abortCurrent(reason)**：abort signal → 等 run promise 落定（onAbort 只调一次）→ 结果强制 `aborted(reason)`；无在途 no-op。

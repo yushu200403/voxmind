@@ -243,8 +243,16 @@ export function registerCognitionTools(deps: ToolDeps): void {
     tool("kb.getBiome", "查询生态域的维度、类别、温度与降水信息。", z.object({ name: z.string() }), (a) =>
       safeJsonStringify(kb.facts.getBiome(a.name)),
     ),
-    tool("kb.whatCanCraftFrom", "给定材料列表，查询能直接合成出的物品。", z.object({ items: z.array(z.string()) }), (a) =>
-      safeJsonStringify(kb.facts.whatCanCraftFrom(a.items)),
+    tool(
+      "kb.whatCanCraftFrom",
+      "给定材料种类列表，查询配方原料种类均包含在其中的候选产物；不核对库存数量，不能证明当前一定可合成。",
+      z.object({ items: z.array(z.string()) }),
+      (a) =>
+        safeJsonStringify({
+          candidates: kb.facts.whatCanCraftFrom(a.items),
+          quantityChecked: false,
+          note: "这里只匹配材料种类；提交合成前仍需结合背包数量、配方与工作台条件核实。",
+        }),
     ),
 
     // ── B 层攻略全文 ──
@@ -323,9 +331,29 @@ export function registerCognitionTools(deps: ToolDeps): void {
     tool("goal.view", "查看当前目标/任务栈。", z.object({}), () => deps.goalStack.projectText()),
     tool(
       "skills.describe",
-      "列出全部可用技能及说明。",
-      z.object({}),
-      () => deps.skillRegistry.list().map((d) => `- ${d.name}：${d.description}`).join("\n") || "（无已注册技能）",
+      "不传 name 时列出技能目录；指定 name 时读取该技能的说明、标签与完整参数 JSON Schema。",
+      z.object({ name: z.string().min(1).optional() }),
+      (a) => {
+        const skills = deps.skillRegistry.list();
+        if (a.name === undefined) {
+          return skills.length === 0
+            ? "（无已注册技能）"
+            : [
+                "可用技能目录（参数不确定时，请用 skills.describe({ name }) 读取完整契约）：",
+                ...skills.map((d) => `- ${d.name} [${d.tags.join(", ")}]：${d.description}`),
+              ].join("\n");
+        }
+        const skill = skills.find((candidate) => candidate.name === a.name);
+        if (skill === undefined) {
+          return `技能不存在：${a.name}。省略 name 可列出当前可用技能目录。`;
+        }
+        return [
+          `技能：${skill.name}`,
+          `说明：${skill.description}`,
+          `标签：${skill.tags.join(", ") || "（无）"}`,
+          `参数 JSON Schema：${safeJsonStringify(skill.argsJsonSchema)}`,
+        ].join("\n");
+      },
     ),
     tool(
       "skills.precheck",

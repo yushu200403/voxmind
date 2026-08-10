@@ -112,7 +112,13 @@ export function createOpenAiResponsesAdapter(deps: AdapterDeps): IModelProvider 
   return {
     id: `openai-responses@${deps.endpointId}`,
     adapter: "openai-responses",
-    capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: true },
+    capabilities: {
+      tools: true,
+      streaming: false,
+      jsonMode: true,
+      promptCache: true,
+      forcedToolChoice: true,
+    },
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);
       if (!keyR.ok) return keyR;

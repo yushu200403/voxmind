@@ -65,7 +65,11 @@ function gatewayFor(
   adapter: ModelAdapterId,
   fetchImpl: typeof fetch,
   model = "model-x",
-  endpointCapabilities?: { jsonMode?: boolean; reasoningEffort?: boolean },
+  endpointCapabilities?: {
+    jsonMode?: boolean;
+    reasoningEffort?: boolean;
+    forcedToolChoice?: boolean;
+  },
 ): ModelGatewayHandle {
   const store = unwrapOk(
     loadConfig({
@@ -235,6 +239,51 @@ describe("openai-chat-completions 协议形状", () => {
       type: "function",
       function: { name: "emit" },
     });
+  });
+
+  it("端点同时不支持 jsonMode 与强制工具时改走 auto emit", async () => {
+    const { impl, captured } = mockFetch({
+      json: {
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_emit_auto",
+                  type: "function",
+                  function: { name: "emit", arguments: '{"ok":true}' },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: { prompt_tokens: 14, completion_tokens: 5 },
+      },
+    });
+    const gw = gatewayFor("openai-chat-completions", impl, "model-x", {
+      jsonMode: false,
+      forcedToolChoice: false,
+    });
+
+    const out = unwrapOk(
+      await gw.router.chatStructured(
+        "main",
+        { messages: [{ role: "user", content: "返回结果" }] },
+        z.object({ ok: z.boolean() }),
+      ),
+    );
+
+    expect(out.value).toEqual({ ok: true });
+    const body = captured[0]?.body ?? {};
+    expect(body["response_format"]).toBeUndefined();
+    expect(body["tool_choice"]).toBe("auto");
+    const tools = arr(body["tools"]);
+    expect(tools).toHaveLength(1);
+    expect(o(o(tools[0])["function"])["name"]).toBe("emit");
+    const messages = arr(body["messages"]);
+    expect(o(messages.at(-1))["content"]).toContain("JSON Schema");
   });
 
   it("清理中转站 Gemini schema 不接受的 propertyNames", async () => {

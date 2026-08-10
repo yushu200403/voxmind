@@ -1,17 +1,17 @@
 # 05 · 技能 / 行为系统
 
-> 技能（Skill）是 AI「能做的事」，也是暴露给 Agent 的**工具**。本章定义技能契约、执行引擎（调度/超时/中断/幂等）、基于 Mineflayer 生态的封装策略、我们自研的高阶技能，以及安全护栏。
+> 技能（Skill）是 AI「能做的事」。模型通过只读工具渐进查询技能目录与契约，最终在 `nextAction` 中声明一次世界动作，由确定性编排器提交。本文定义技能契约、执行引擎（调度/超时/中断/去重）、基于 Mineflayer 生态的封装策略、自研技能与安全护栏。
 
-对应架构层：`02-architecture.md` 的 **L2 技能执行引擎** 与 **L6 能力供给**。技能建立在 L1 Adapter（10）之上，被 L7 认知（03）调用。
+对应架构层：`02-architecture.md` 的 **L2 技能执行引擎** 与 **L6 能力供给**。技能建立在 L1 Adapter（10）之上，由 L7 认知（03）在最终 `nextAction.skill` 中声明，再由确定性编排器提交。
 
 ---
 
 ## 5.1 概念模型
 
 - **动作原语（Primitive）**：不可再分的底层动作，直接对应 Adapter 能力（移动到、挖某方块、放置、攻击、使用物品、装备、丢弃、打开容器…）。
-- **技能（Skill）**：参数化、有明确成功判据的**能力单元**，可由原语与其他技能组合。技能是 Agent 眼中的「工具」。
+- **技能（Skill）**：参数化、有明确成功判据的**确定性动作契约**，可由原语与其他技能组合。Agent 通过只读 `skills.describe/precheck` 查询契约，但不能在工具循环内直接执行技能。
 - **技能库（Skill Library）**：全部技能的注册集合，声明式、可扩展。
-- **执行引擎（Skill Engine）**：负责技能的调度、生命周期、超时、中断、重试、幂等与事件广播。
+- **执行引擎（Skill Engine）**：负责技能的调度、生命周期、超时、中断、提交去重与事件广播。
 
 **关键区分**：技能**只管「怎么做一件具体的事」**（如「采集 8 个铁矿」），**不做**「该不该做、先做哪个」的决策——那是认知层（03）的职责。技能失败时**如实上报**，不自作主张改目标。
 
@@ -25,21 +25,21 @@
 interface SkillContext {
   world: IPerceptionQuery;     // 只读感知(04)
   act: IActuator;              // 动作执行(经 Adapter, 10)
-  kb: IKnowledgeQuery;         // 知识只读(07)，用于取真实配方/数值
+  caps: ICapabilities;         // 当前 Adapter 已探测能力
+  kb: SkillKbView;             // 知识只读子集(07)，用于取真实配方/数值
   log: ILogger;
   signal: AbortSignal;         // 中断信号(可抢占)
-  i18n: II18n;
   reportProgress(p: SkillProgress): void;
-  checkpoint(state: unknown): void;   // 可选：内部进度注记，仅供重入时以目标状态重算剩余工作的参考提示，不构成引擎级 resume 契约
+  checkpoint(state: unknown): void;        // 内部进度注记，不构成引擎级 resume 契约
+  registerLandmark(lm: LandmarkRef): void; // 经感知层单写者登记营地/床/箱子等地标
 }
 
 interface ISkill<A = unknown, R = unknown> {
   name: string;                       // 唯一，命名空间化: 'mine.block' / 'craft.item' / 'build.wall'
-  description: string;                 // 供 LLM 理解的用途(会进工具 schema)
-  argsSchema: JsonSchema;              // 参数 schema（08 结构化校验）
-  resultSchema?: JsonSchema;
-  tags: SkillTag[];                    // 'reflex'|'reactive'|'longrunning'|'interruptible'|'dangerous'
-  estimateCost?(args: A, ctx): SkillEstimate;      // 预估时长/风险/资源（供决策与接地）
+  description: string;                 // 供 skills.describe 按需查询的用途说明
+  argsSchema: import('zod').ZodType<A>;  // 注册/提交时校验；查询时转换为 JSON Schema
+  tags: SkillTag[];
+  estimateCost?(args: A, ctx): SkillEstimate;      // 预估时长/风险/资源（技能内部可选能力）
   preconditions(args: A, ctx): Precheck;           // 前置校验（资源/位置/可行性）
   run(args: A, ctx: SkillContext): Promise<SkillResult<R>>;
   onAbort?(ctx): Promise<void>;                    // 优雅中断清理
@@ -52,7 +52,7 @@ type SkillResult<R> =
 ```
 
 **契约要求：**
-- **前置校验（preconditions）先行**：执行前核对资源/位置/工具/可行性，早失败早返回（避免半途卡死）。这也是**接地**的一环——决策承诺任务前可先 `estimateCost`/`preconditions` 预检。
+- **前置校验（preconditions）先行**：执行前核对资源/位置/工具/可行性，早失败早返回（避免半途卡死）。这也是**接地**的一环——模型可调用 `skills.precheck` 触发同一前置校验；可选 `estimateCost` 是技能内部契约，当前没有独立的 `skills.estimate` 工具。
 - **可中断（interruptible）**：长时技能必须响应 `signal`，在安全点让出并 `onAbort` 清理（03 的抢占依赖此）。
 - **可重入而非伪幂等**：挖掘、放置、攻击和容器操作都可能产生不可回滚副作用。重试前必须重新观测世界，以目标状态计算剩余工作；每一步执行后核验，失败时使用补偿或明确交回主决策。
 - **进度上报**：长时技能周期 `reportProgress`，驱动 `skill.progress` 事件与 Web UI 展示。
@@ -65,19 +65,23 @@ type SkillResult<R> =
 
 ```ts
 interface ISkillEngine {
-  invoke<A,R>(name: string, args: A, opts?: InvokeOpts): Promise<SkillResult<R>>;
+  invoke<A>(name: string, args: A, opts?: InvokeOpts): Promise<SkillResult<unknown>>;
   current(): RunningSkill | null;
-  abortCurrent(reason: string): Promise<void>;
-  onEvent(cb: (e: SkillLifecycleEvent) => void): void;
+  abortCurrent(reason: 'preempted' | 'cancelled'): Promise<void>;
 }
-interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Priority; idempotencyKey?: string; }
+interface InvokeOpts {
+  timeoutMs?: number;
+  idempotencyKey?: string;
+  correlationId?: string;
+  priority?: 'main' | 'reflex';
+}
 ```
 
 **引擎职责 `[必须]`：**
 1. **单主技能**：同一时刻只运行一个「主技能」；普通自主决策的新动作等待当前技能进入终态，不主动替换；玩家显式指令可优雅中断，反射技能可**抢占**（03 并发规则）。
 2. **生命周期事件**：`started/progress/completed/failed/aborted` 广播到 Event Bus（供决策续跑、Web UI 展示、记忆记录）。
 3. **超时与预算**：每技能带超时；超时→中断→上报 `aborted(timeout)`，绝不无限挂起（无人值守关键）。
-4. **重试策略**：对 `recoverable` 失败按策略重试（退避 + 上限）；不可恢复直接上报。
+4. **失败交回**：引擎不自动重放世界动作；`recoverable` 只标记是否值得主决策重新评估。任何重试都必须先获取新鲜观测，再作为新的动作提交。
 5. **调用去重**：`idempotencyKey` 只防止同一提交在引擎队列中重复入队，不能把世界动作变成严格幂等；进程重启后仍须按实际世界状态重算。
 6. **卡死检测联动**：技能长时间无 `progress` → 触发卡死信号（09），引擎中断并上报。
 7. **本进程互斥**：同一 AI 同时只持有一个容器窗口或主交互；不实现跨 AI 资源锁，服务器上的其他玩家仍可能并发修改对象。
@@ -129,7 +133,7 @@ interface InvokeOpts { timeoutMs?: number; retries?: RetryPolicy; priority?: Pri
 - `combat.attack` / `combat.retreat` `[核心]`：当前分别提供单次指定攻击与撤退；持续战斗和格挡循环仍属后续能力。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
 - 不提供固定庇护技能或预设房型：知识库说明材料性质、环境风险和多种过夜方式，由 AI 使用导航、采掘、放置及通用交互能力自行组合。
-- `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；到达目标后再次确认该坐标存在床，再调用睡眠动作。成功睡眠后登记床地标并设置重生点。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
+- `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；到达目标后再次确认该坐标存在床，再调用睡眠动作。动作成功后登记床地标；重生点是否已设置以服务器与执行反馈为准。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
 
 ### 采集与资源
 - `mine.block` / `mine.vein` `[核心]`：定向采集/矿脉追挖。
@@ -224,21 +228,22 @@ type FailureReason =
 - `gather.wood` 与 `mine.block` 的原生路径以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验。非创造模式、`collect-block` 能力就绪且合格工具只有一种时，交给 collectblock 完成单方块的寻路、装备、挖掘和拾取；存在多种合格工具时继续使用原生路径，优先装备成本较低的工具，避免上游按挖掘速度消耗钻石或下界合金工具。collectblock 报告 `unsupported` 时自动回退 `moveTo + dig`，两条路径都以背包增量核验成功。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
 - `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。
-- `craft.toolchain` / `build.blueprint` 的材料核算基于 `minecraft-data`（07）真实数值。
-- `estimateCost`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性。
-- 固定动作前置以技能 `preconditions` 为单一事实源；主决策仅在参数或前置状态不明确时调用只读 `skills.precheck`，不能绕过技能运行时的最终校验。
+- `skills.precheck`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性；可选 `estimateCost` 仍只供技能内部使用。
+- 固定动作前置以技能 `preconditions` 为单一事实源；主决策先用 `skills.describe({})` 查看目录，仅在参数不明确时用 `skills.describe({ name })` 读取完整 Schema，在前置状态不明确时调用 `skills.precheck`。这些只读查询都不能绕过技能运行时的最终校验。
 
 ---
 
-## 5.9 技能注册与工具暴露
+## 5.9 技能注册与渐进披露
 
 ```ts
 skillRegistry.register(new MineBlockSkill());
-// 认知层据 Agent 权限，把授权技能转为工具 schema 暴露给对应 Agent：
-const tools = toolRegistry.forAgent('main-brain'); // 仅含该 Agent 被授权的技能+其它工具
+// 不带名称只返回目录；指定名称才读取注册表中的完整参数契约：
+skills.describe({});
+skills.describe({ name: 'mine.block' });
 ```
-- 技能 `argsSchema`/`description` 自动转为 LLM **工具定义**（08），描述须清晰（LLM 靠它选对工具）。
-- **可见性按 Agent 裁剪**：如 `dangerous` 技能可仅对特定 Agent 开放。
+- `skills.describe({})` 返回名称、标签和简短说明；`skills.describe({ name })` 返回单项说明、标签与 `argsJsonSchema`，避免把全部技能参数永久塞进模型工具定义。
+- 世界动作技能不进入模型工具调用循环；模型最终输出 `nextAction.skill`，编排器再做注册、参数、接地、安全策略和目标树的整轮原子预检。
+- **可见性按 Agent 裁剪**：当前只有主决策拥有技能查询工具，研究 Agent 不持有世界动作能力。
 - 新增技能：实现 `ISkill` + 注册 + 写测试，**无需改动核心**（可扩展性）。
 
 ---
@@ -259,6 +264,6 @@ const tools = toolRegistry.forAgent('main-brain'); // 仅含该 Agent 被授权�
 | 动作执行 / 世界读 | `IActuator` / `IWorldSource` | 10 |
 | 被调用 / 生命周期事件 / 抢占 | 认知层 | 03 |
 | 真实配方 / 数值接地 | 知识库 | 07 |
-| 参数 schema / 工具定义 | 模型层结构化 | 08 |
+| 参数 Schema / 决策结构化 | 认知编排与模型层 | 03/08 |
 | 超时 / 卡死 / 恢复 | 稳定性 | 09 |
 | 进度 / 状态展示 | Web UI | 11 |

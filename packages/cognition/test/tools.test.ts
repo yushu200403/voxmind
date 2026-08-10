@@ -166,7 +166,14 @@ describe("只读工具行为", () => {
     expect(await registry.invoke("main-brain", "kb.getRecipe", { item: "iron_pickaxe" }, CTX)).toContain("iron_ingot");
     expect(await registry.invoke("main-brain", "kb.getSmelting", { item: "raw_iron" }, CTX)).toContain("iron_ingot");
     const craftable = await registry.invoke("main-brain", "kb.whatCanCraftFrom", { items: ["oak_log"] }, CTX);
-    expect(craftable).toContain("oak_planks");
+    const parsed = JSON.parse(craftable) as {
+      candidates: string[];
+      quantityChecked: boolean;
+      note: string;
+    };
+    expect(parsed.candidates).toContain("oak_planks");
+    expect(parsed.quantityChecked).toBe(false);
+    expect(parsed.note).toContain("仍需结合背包数量");
   });
 
   it("kb.techPathTo / kb.validateGoal / kb.nextAchievable（背包+已完成里程碑聚合）", async () => {
@@ -188,13 +195,24 @@ describe("只读工具行为", () => {
     expect(out).toContain("营地在");
   });
 
-  it("skills.describe 列出内置技能；skills.precheck 只读预检", async () => {
+  it("skills.describe 渐进披露技能目录与单项参数契约；skills.precheck 只读预检", async () => {
     const { registry } = setupTools();
     const desc = await registry.invoke("main-brain", "skills.describe", {}, CTX);
     expect(desc).toContain("mine.block");
     expect(desc).toContain("craft.item");
     expect(desc).toContain("survive.sleep");
     expect(desc).toContain("equip.bestArmor");
+    expect(desc).toContain("参数不确定时");
+    expect(desc).not.toContain('"properties"');
+    const detail = await registry.invoke("main-brain", "skills.describe", { name: "mine.block" }, CTX);
+    expect(detail).toContain("技能：mine.block");
+    expect(detail).toContain("longrunning");
+    expect(detail).toContain("参数 JSON Schema");
+    expect(detail).toContain('"block"');
+    expect(detail).toContain('"count"');
+    const unknown = await registry.invoke("main-brain", "skills.describe", { name: "no.such.skill" }, CTX);
+    expect(unknown).toContain("技能不存在");
+    expect(unknown).toContain("省略 name");
     const missing = await registry.invoke("main-brain", "skills.precheck", { name: "no.such.skill", args: {} }, CTX);
     expect(missing).toContain("技能不存在");
     // survive.eat 前置：背包无食物 → 预检未通过

@@ -61,9 +61,9 @@ export interface SkillEstimate {
 export interface ISkill<A = unknown, R = unknown> {
   /** 唯一，命名空间化：'mine.block' / 'craft.item'。 */
   name: string;
-  /** 供 LLM 理解的用途（进工具 schema）。 */
+  /** 供只读技能契约查询按需披露的用途说明。 */
   description: string;
-  /** zod schema（转 JSON Schema 暴露给模型层）。 */
+  /** zod schema（查询时转 JSON Schema，提交时用于确定性校验）。 */
   argsSchema: import("zod").ZodType<A>;
   tags: SkillTag[];
   estimateCost?(args: A, ctx: SkillContext): SkillEstimate;

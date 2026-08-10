@@ -93,6 +93,16 @@ describe("read（全文/单节）", () => {
     expect(doc?.sections[0]?.heading).toBe("床与羊毛的来源");
   });
 
+  it("床知识区分设置重生点与成功跳过整晚", () => {
+    const zh = kb.docs.read("bed-respawn.zh", "重生点机制");
+    expect(zh?.sections[0]?.text).toContain("不是同一件事");
+    expect(zh?.sections[0]?.text).toContain("服务器消息和执行结果");
+    const en = kb.docs.read("bed-respawn.en", "How respawn points work");
+    expect(en?.sections[0]?.text).toContain("not the same outcome");
+    expect(en?.sections[0]?.text).toContain("server message");
+    expect(en?.sections[0]?.text).toContain("execution result");
+  });
+
   it("未知 docId / 未知小节 → null（诚实，不退化为全文）", () => {
     expect(kb.docs.read("no-such-doc")).toBeNull();
     expect(kb.docs.read("bed-respawn.zh", "不存在的小节")).toBeNull();

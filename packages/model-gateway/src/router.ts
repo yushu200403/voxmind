@@ -1,6 +1,6 @@
 /**
  * 路由（8.3）：resolve → 预算护栏 → 主路由经治理执行 → fallback 链 → 计量；
- * chatStructured（8.5）：原生 JSON 模式或强制工具 emit + 校验-重试环。
+ * chatStructured（8.5）：原生 JSON、具名 emit 或自动 emit/正文 JSON + 校验-重试环。
  * @doc docs/08-model-layer.md#83-路由imodelrouter按-agent-选型的核心
  * @doc docs/08-model-layer.md#85-结构化输出可靠性关键
  */
@@ -114,30 +114,114 @@ function extractStructured(
   return { ok: false, detail: "response contained no structured payload (no text, no emit call)" };
 }
 
-function assistantEcho(resp: ChatResponse): Msg {
-  return {
+function responseEcho(resp: ChatResponse): Msg[] {
+  const messages: Msg[] = [{
     role: "assistant",
     ...(resp.text !== undefined ? { content: resp.text } : {}),
     ...(resp.toolCalls !== undefined ? { toolCalls: resp.toolCalls } : {}),
-  };
+  }];
+  for (const call of resp.toolCalls ?? []) {
+    messages.push({
+      role: "tool",
+      callId: call.id,
+      name: call.name,
+      content: "结构化结果校验失败；请根据下一条纠错消息重新生成。",
+    });
+  }
+  return messages;
 }
 
-/** 按实际 Provider 能力把结构化意图转换为原生 JSON 或强制工具调用。 */
-function adaptStructuredRequest(req: ChatRequest, provider: IModelProvider): ChatRequest | null {
-  const schema = req.responseSchema;
-  if (schema === undefined || provider.capabilities.jsonMode) return req;
-  if (!provider.capabilities.tools) return null;
-
+function adaptStructuredAuto(req: ChatRequest, schema: Record<string, unknown>): ChatRequest {
   const emitTool: ToolDef = {
     name: "emit",
     description: "只调用一次，并在参数中返回最终结构化结果。",
     parameters: schema,
   };
-  const adapted = { ...req };
+  const adapted: ChatRequest = {
+    ...req,
+    messages: [
+      ...req.messages,
+      {
+        role: "user",
+        content:
+          "请调用 emit 工具返回符合下列 JSON Schema 的结果；若不调用工具，则仅返回有效 JSON，" +
+          "不要使用 Markdown 代码块或补充解释。\n" +
+          `JSON Schema:\n${JSON.stringify(schema)}`,
+      },
+    ],
+    tools: [emitTool],
+    toolChoice: "auto",
+  };
   delete adapted.responseSchema;
-  adapted.tools = [...(req.tools ?? []).filter((tool) => tool.name !== "emit"), emitTool];
-  adapted.toolChoice = { name: "emit" };
   return adapted;
+}
+
+function adaptForcedToolChoiceAuto(req: ChatRequest): ChatRequest | null {
+  const choice = req.toolChoice;
+  if (choice === undefined || choice === "auto") return req;
+  const tools = req.tools ?? [];
+  if (tools.length === 0) return null;
+
+  if (choice === "required") {
+    return {
+      ...req,
+      toolChoice: "auto",
+      messages: [
+        ...req.messages,
+        { role: "user", content: "本轮必须调用提供的一个工具，不要直接输出最终答案。" },
+      ],
+    };
+  }
+
+  const target = tools.find((tool) => tool.name === choice.name);
+  if (target === undefined) return null;
+  return {
+    ...req,
+    tools: [target],
+    toolChoice: "auto",
+    messages: [
+      ...req.messages,
+      { role: "user", content: `请调用 ${target.name} 工具，不要调用其他工具或直接输出最终答案。` },
+    ],
+  };
+}
+
+/** 按实际 Provider 能力转换结构化意图与强制工具选择。 */
+function adaptProviderRequest(req: ChatRequest, provider: IModelProvider): ChatRequest | null {
+  const schema = req.responseSchema;
+  if (schema !== undefined) {
+    if (provider.capabilities.jsonMode) {
+      return provider.capabilities.forcedToolChoice
+        ? req
+        : adaptForcedToolChoiceAuto(req);
+    }
+    if (provider.capabilities.forcedToolChoice === false) {
+      if (!provider.capabilities.tools) return null;
+      return adaptStructuredAuto(req, schema);
+    }
+    if (!provider.capabilities.tools) return null;
+
+    const emitTool: ToolDef = {
+      name: "emit",
+      description: "只调用一次，并在参数中返回最终结构化结果。",
+      parameters: schema,
+    };
+    const adapted = { ...req };
+    delete adapted.responseSchema;
+    adapted.tools = [...(req.tools ?? []).filter((tool) => tool.name !== "emit"), emitTool];
+    adapted.toolChoice = { name: "emit" };
+    return adapted;
+  }
+
+  if (
+    provider.capabilities.forcedToolChoice === false &&
+    typeof req.toolChoice === "object" &&
+    req.toolChoice.name === "emit"
+  ) {
+    const emitTool = req.tools?.find((tool) => tool.name === "emit");
+    if (emitTool !== undefined) return adaptStructuredAuto(req, emitTool.parameters);
+  }
+  return provider.capabilities.forcedToolChoice ? req : adaptForcedToolChoiceAuto(req);
 }
 
 export function createRouter(deps: RouterDeps): IModelRouter {
@@ -171,9 +255,9 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       result = providerR;
     } else {
       const provider = providerR.value;
-      const providerReq = adaptStructuredRequest(req, provider);
+      const providerReq = adaptProviderRequest(req, provider);
       if (providerReq === null) {
-        deps.logger.warn("model.structured-capability-unavailable", {
+        deps.logger.warn("model.request-capability-unavailable", {
           endpointId: cand.endpointId,
           model: cand.model,
           isFallback,
@@ -390,7 +474,7 @@ export function createRouter(deps: RouterDeps): IModelRouter {
         // 校验失败：把 zod 错误文本回灌为新 user 消息重试
         messages = [
           ...messages,
-          assistantEcho(r.value.response),
+          ...responseEcho(r.value.response),
           {
             role: "user",
             content:
@@ -401,7 +485,7 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       } else {
         messages = [
           ...messages,
-          assistantEcho(r.value.response),
+          ...responseEcho(r.value.response),
           {
             role: "user",
             content:

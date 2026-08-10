@@ -68,7 +68,7 @@ export interface DocContent {
 export interface IDocKB {
   search(keywords: string, opts?: { topK?: number; tags?: string[]; lang?: "zh" | "en" | "auto" }): SearchHit[];
   read(docId: string, section?: string): DocContent | null;
-  /** 确定性实现：同义词典 + 索引词频 + 前缀/编辑距离（不走模型）。 */
+  /** 确定性实现：同义词典 + 索引词频 + 前缀匹配（不走模型）。 */
   suggestKeywords(topic: string): string[];
 }
 
@@ -118,6 +118,6 @@ export interface IKnowledgeBase {
   docs: IDocKB;
   tech: ITechTree;
   guard: IGroundingGuard;
-  /** KB 产物版本信息（mcVersion + buildId）。 */
+  /** 运行时知识集信息；buildId 是确定性诊断标识，不代表内容哈希或独立构建产物。 */
   status(): { mcVersion: string; buildId: string; docCount: number };
 }

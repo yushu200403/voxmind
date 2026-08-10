@@ -82,6 +82,32 @@ describe("全局文件层", () => {
     expect(cfg.server.port).toBe(25565); // 未写的字段用默认
   });
 
+  it("模型端点能力覆盖被完整保留", () => {
+    const file = makeTmpFile(
+      "model-capabilities.json",
+      JSON.stringify({
+        model: {
+          endpoints: {
+            zen: {
+              baseUrl: "https://example.test/v1",
+              capabilities: {
+                jsonMode: false,
+                reasoningEffort: false,
+                forcedToolChoice: false,
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    expect(load({ globalFile: file }).current().model.endpoints["zen"]?.capabilities).toEqual({
+      jsonMode: false,
+      reasoningEffort: false,
+      forcedToolChoice: false,
+    });
+  });
+
   it("文件不存在则静默跳过", () => {
     const cfg = load({ globalFile: join(tmpdir(), "voxmind-no-such-file.json") }).current();
     expect(cfg.server.host).toBe("127.0.0.1");

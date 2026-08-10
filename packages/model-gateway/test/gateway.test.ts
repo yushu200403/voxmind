@@ -164,6 +164,121 @@ describe("结构化输出（8.5）", () => {
     expect(Object.keys(props)).toEqual(["action", "count"]);
   });
 
+  it("无 jsonMode 且不支持强制工具选择时改用 auto emit", async () => {
+    const fp = fake("fp", [{ kind: "structured", value: { action: "craft", count: 2 } }]);
+    fp.capabilities.jsonMode = false;
+    fp.capabilities.forcedToolChoice = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+
+    const out = unwrapOk(await gw.router.chatStructured("main", rq(), StructSchema));
+
+    expect(out.value).toEqual({ action: "craft", count: 2 });
+    const sent = fp.calls[0]?.req;
+    expect(sent?.responseSchema).toBeUndefined();
+    expect(sent?.toolChoice).toBe("auto");
+    expect(sent?.tools?.some((tool) => tool.name === "emit")).toBe(true);
+    const last = sent?.messages.at(-1);
+    expect(last?.role).toBe("user");
+    expect(last?.role === "user" && last.content).toContain("JSON Schema");
+    expect(last?.role === "user" && last.content).toContain('"action"');
+  });
+
+  it("auto emit 返回工具调用时可直接提取结构化参数", async () => {
+    const fp = fake("fp", [
+      { kind: "toolCall", name: "emit", args: { action: "craft", count: 2 } },
+    ]);
+    fp.capabilities.jsonMode = false;
+    fp.capabilities.forcedToolChoice = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+
+    const out = unwrapOk(await gw.router.chatStructured("main", rq(), StructSchema));
+
+    expect(out.value).toEqual({ action: "craft", count: 2 });
+    expect(fp.calls[0]?.req.toolChoice).toBe("auto");
+  });
+
+  it("不支持强制工具选择时把玩家代理的 emit 重试转成 auto emit", async () => {
+    const fp = fake("fp", [{ kind: "structured", value: { action: "mine", count: 3 } }]);
+    fp.capabilities.jsonMode = false;
+    fp.capabilities.forcedToolChoice = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+    const jsonSchema = z.toJSONSchema(StructSchema) as Record<string, unknown>;
+
+    const out = unwrapOk(
+      await gw.router.chat("main", {
+        ...rq(),
+        tools: [{ name: "emit", description: "返回结构化结果", parameters: jsonSchema }],
+        toolChoice: { name: "emit" },
+      }),
+    );
+
+    expect(out.response.text).toContain('"action":"mine"');
+    const sent = fp.calls[0]?.req;
+    expect(sent?.toolChoice).toBe("auto");
+    expect(sent?.tools?.map((tool) => tool.name)).toEqual(["emit"]);
+    expect(sent?.messages.at(-1)?.role).toBe("user");
+  });
+
+  it("不支持强制工具选择时把 required 降为带约束提示的 auto", async () => {
+    const fp = fake("fp", [{ kind: "toolCall", name: "echo", args: { text: "ping" } }]);
+    fp.capabilities.forcedToolChoice = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+    const request = {
+      ...rq(),
+      tools: [{ name: "echo", description: "回显", parameters: { type: "object" } }],
+      toolChoice: "required" as const,
+    };
+
+    const out = unwrapOk(await gw.router.chat("main", request));
+
+    expect(out.response.toolCalls?.[0]?.name).toBe("echo");
+    expect(fp.calls[0]?.req.toolChoice).toBe("auto");
+    const last = fp.calls[0]?.req.messages.at(-1);
+    expect(last?.role === "user" && last.content).toContain("必须调用");
+  });
+
+  it("不支持强制工具选择时只保留具名目标工具并改用 auto", async () => {
+    const fp = fake("fp", [{ kind: "toolCall", name: "echo", args: { text: "ping" } }]);
+    fp.capabilities.forcedToolChoice = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+
+    unwrapOk(
+      await gw.router.chat("main", {
+        ...rq(),
+        tools: [
+          { name: "other", description: "其他", parameters: { type: "object" } },
+          { name: "echo", description: "回显", parameters: { type: "object" } },
+        ],
+        toolChoice: { name: "echo" },
+      }),
+    );
+
+    expect(fp.calls[0]?.req.toolChoice).toBe("auto");
+    expect(fp.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(["echo"]);
+    const last = fp.calls[0]?.req.messages.at(-1);
+    expect(last?.role === "user" && last.content).toContain("echo");
+  });
+
+  it("emit 参数校验失败后补齐 tool 结果消息再重试", async () => {
+    const fp = fake("fp", [
+      { kind: "structured", value: { action: "mine", count: "bad" } },
+      { kind: "structured", value: { action: "mine", count: 4 } },
+    ]);
+    fp.capabilities.jsonMode = false;
+    const { gw } = setup({ routes: { main: route("fp") }, providers: { fp } });
+
+    const out = unwrapOk(await gw.router.chatStructured("main", rq(), StructSchema));
+
+    expect(out.value).toEqual({ action: "mine", count: 4 });
+    const retryMessages = fp.calls[1]?.req.messages ?? [];
+    expect(retryMessages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+  });
+
   it("JSON 主路由失败后，工具型 fallback 按自身能力接收 emit 请求", async () => {
     const primary = fake("primary", [{ kind: "network-error" }]);
     const fallback = fake("fallback", [{ kind: "structured", value: { action: "craft", count: 2 } }]);
@@ -291,7 +406,13 @@ describe("熔断与 fallback（8.6/8.8）", () => {
     const primary: IModelProvider = {
       id: "primary",
       adapter: "openai-chat-completions",
-      capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+      capabilities: {
+        tools: true,
+        streaming: false,
+        jsonMode: true,
+        promptCache: false,
+        forcedToolChoice: true,
+      },
       chat: async (_req, _model, signal) => {
         markStarted();
         return await new Promise((resolve) => {
@@ -528,7 +649,13 @@ describe("预算护栏（8.7）", () => {
     const provider: IModelProvider = {
       id: "reserved",
       adapter: "openai-chat-completions",
-      capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+      capabilities: {
+        tools: true,
+        streaming: false,
+        jsonMode: true,
+        promptCache: false,
+        forcedToolChoice: true,
+      },
       chat: async () => {
         calls += 1;
         markStarted();
@@ -693,7 +820,13 @@ describe("并发闸", () => {
     const provider: IModelProvider = {
       id: "conc",
       adapter: "openai-chat-completions",
-      capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+      capabilities: {
+        tools: true,
+        streaming: false,
+        jsonMode: true,
+        promptCache: false,
+        forcedToolChoice: true,
+      },
       chat: async () => {
         active += 1;
         maxActive = Math.max(maxActive, active);

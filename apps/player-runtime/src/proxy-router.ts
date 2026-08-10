@@ -3,10 +3,11 @@
  * 本进程不持有 API Key——chat 把归一化 ChatRequest 包成 Envelope{kind:'request',
  * payload: ModelProxyRequest} 发给 runtime-host（中继到控制面集中 Gateway），
  * 按 envelope id 在 pending 表等 ModelProxyResponse（kind:'response'）回填。
- *  - 超时：clock 到期列表 + tick()（config model.defaults.timeoutMs + 15s 裕量；
+ *  - 超时：clock 到期列表 + tick()（按 routeKey 计算完整请求预算，再加 15s 裕量；
  *    真正的模型超时/重试/熔断在控制面 Gateway 内完成，这里只兜「链路失联」）；
  *  - chatStructured：校验环在 Runtime 侧本地完成（zod schema 不可序列化，8.5）——
- *    首轮带 responseSchema 解析正文 JSON；失败改强制 emit 工具取 toolCalls[0].args；
+ *    每轮都携带 responseSchema，由控制面按实际 Provider 能力选择原生 JSON、强制工具或
+ *    auto 工具；本地从正文 JSON / emit 参数提取候选并执行 zod 校验；
  *    zod safeParse 失败带错误文本重试（默认 ≤2 次）；
  *  - resolve() 返回 null、updateRoutes() no-op：路由表在控制面，Runtime 无从解析。
  * @doc docs/08-model-layer.md#85-结构化输出可靠性关键
@@ -22,14 +23,51 @@ import type {
   ModelError,
   Msg,
   RouteKey,
-  ToolDef,
 } from "@voxmind/model-gateway";
 import type { Envelope, ModelProxyCancel, ModelProxyRequest } from "@voxmind/protocol";
 import { makeEnvelope, parseModelProxyResponse } from "@voxmind/protocol";
 
 /** 链路裕量：控制面 Gateway 自身有超时/重试，这里只兜「响应彻底没回来」。 */
 const PROXY_TIMEOUT_MARGIN_MS = 15_000;
+/** 防止异常热配置让 IPC pending 无界滞留；链路裕量不计入此上限。 */
+export const MAX_PROXY_REQUEST_BUDGET_MS = 15 * 60_000;
+const RETRY_BACKOFF_BASE_MS = 200;
+const RETRY_BACKOFF_CAP_MS = 4_000;
+const RETRY_BACKOFF_JITTER_RATIO = 0.2;
 const DEFAULT_VALIDATE_RETRIES = 2;
+
+interface RequestBudgetRoute {
+  timeoutMs?: number | undefined;
+  retries?: number | undefined;
+  fallbacks?: readonly unknown[] | undefined;
+}
+
+/**
+ * 控制面一次 route chat 的串行最坏上界：主候选与 fallback 均复用相同超时/重试策略。
+ * 退避参数须与 model-gateway/governance.ts 保持一致。
+ */
+export function calculateProxyRequestBudgetMs(
+  defaults: Readonly<{ timeoutMs: number; retries: number }>,
+  route: RequestBudgetRoute | undefined,
+): number {
+  const timeoutMs = route?.timeoutMs ?? defaults.timeoutMs;
+  const retries = route?.retries ?? defaults.retries;
+  const candidateCount = 1 + (route?.fallbacks?.length ?? 0);
+  const uncappedRetryCount = Math.min(retries, 5);
+  const uncappedBackoffMs =
+    RETRY_BACKOFF_BASE_MS *
+    (2 ** uncappedRetryCount - 1) *
+    (1 + RETRY_BACKOFF_JITTER_RATIO);
+  const cappedBackoffMs =
+    Math.max(0, retries - uncappedRetryCount) *
+    RETRY_BACKOFF_CAP_MS *
+    (1 + RETRY_BACKOFF_JITTER_RATIO);
+  const perCandidateMs = timeoutMs * (retries + 1) + uncappedBackoffMs + cappedBackoffMs;
+  const totalMs = candidateCount * perCandidateMs;
+  return Number.isFinite(totalMs)
+    ? Math.min(MAX_PROXY_REQUEST_BUDGET_MS, Math.ceil(totalMs))
+    : MAX_PROXY_REQUEST_BUDGET_MS;
+}
 
 const MODEL_ERROR_KINDS: ReadonlySet<string> = new Set([
   "timeout",
@@ -82,21 +120,30 @@ function parseJsonLoose(text: string): { ok: true; value: unknown } | { ok: fals
 function extractStructured(
   resp: ChatResponse,
 ): { ok: true; value: unknown } | { ok: false; detail: string } {
-  const emitCall = resp.toolCalls?.find((c) => c.name === "emit") ?? resp.toolCalls?.[0];
+  const emitCall = resp.toolCalls?.find((c) => c.name === "emit");
   if (emitCall !== undefined) {
     if (typeof emitCall.args === "string") return parseJsonLoose(emitCall.args);
     return { ok: true, value: emitCall.args };
   }
   if (resp.text !== undefined) return parseJsonLoose(resp.text);
-  return { ok: false, detail: "response contained no structured payload (no text, no tool call)" };
+  return { ok: false, detail: "response contained no structured payload (no text, no emit tool call)" };
 }
 
-function assistantEcho(resp: ChatResponse): Msg {
-  return {
+function responseEcho(resp: ChatResponse): Msg[] {
+  const messages: Msg[] = [{
     role: "assistant",
     ...(resp.text !== undefined ? { content: resp.text } : {}),
     ...(resp.toolCalls !== undefined ? { toolCalls: resp.toolCalls } : {}),
-  };
+  }];
+  for (const call of resp.toolCalls ?? []) {
+    messages.push({
+      role: "tool",
+      callId: call.id,
+      name: call.name,
+      content: "结构化结果校验失败；请根据下一条纠错消息重新生成。",
+    });
+  }
+  return messages;
 }
 
 // ── 契约 ──────────────────────────────────────────────
@@ -108,8 +155,8 @@ export interface ProxyRouterDeps {
   clock: Clock;
   idGen: IdGenerator;
   logger: ILogger;
-  /** 基础超时 ms（每次调用实读 config().model.defaults.timeoutMs，热更生效）。 */
-  baseTimeoutMs: () => number;
+  /** 整条路由请求预算 ms（每次调用按 routeKey 实读热配置）。 */
+  requestBudgetMs: (key: RouteKey) => number;
 }
 
 export interface IpcProxyRouter extends IModelRouter {
@@ -189,8 +236,13 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
         ...(corr !== undefined ? { correlationId: corr } : {}),
       });
       // 先登记再发送：应答可能在 send 内同步回灌（测试脚本/同进程链路）。
+      const requestedBudgetMs = deps.requestBudgetMs(key);
+      const requestBudgetMs =
+        Number.isFinite(requestedBudgetMs) && requestedBudgetMs > 0
+          ? Math.min(requestedBudgetMs, MAX_PROXY_REQUEST_BUDGET_MS)
+          : MAX_PROXY_REQUEST_BUDGET_MS;
       const entry: PendingEntry = {
-        due: deps.clock.now() + deps.baseTimeoutMs() + PROXY_TIMEOUT_MARGIN_MS,
+        due: deps.clock.now() + requestBudgetMs + PROXY_TIMEOUT_MARGIN_MS,
         resolve,
         ...(corr !== undefined ? { correlationId: corr } : {}),
         ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
@@ -228,22 +280,13 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
       const detail = e instanceof Error ? e.message : String(e);
       return err({ kind: "bad-request", detail: `schema not convertible to JSON Schema: ${detail}` });
     }
-    const emitTool: ToolDef = {
-      name: "emit",
-      description: "Return the final structured result. Call exactly once with the result object.",
-      parameters: jsonSchema,
-    };
-
     const maxRetries = opts?.maxValidateRetries ?? DEFAULT_VALIDATE_RETRIES;
     let messages: Msg[] = [...req.messages];
     let attempts = 0;
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       attempts = attempt;
-      // 首轮：原生 JSON 模式（responseSchema）；此后：强制 emit 工具（8.5 降级链本地化）
-      const attemptReq: ChatRequest =
-        attempt === 1
-          ? { ...req, messages, responseSchema: jsonSchema }
-          : { ...req, messages, tools: [emitTool], toolChoice: { name: "emit" } };
+      // 每轮保留结构化意图，让控制面针对实际主路由/fallback Provider 独立适配。
+      const attemptReq: ChatRequest = { ...req, messages, responseSchema: jsonSchema };
       const r = await chat(key, attemptReq, opts?.signal !== undefined ? { signal: opts.signal } : undefined);
       if (!r.ok) return r; // 传输层错误原样上抛
 
@@ -258,7 +301,7 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
       }
       messages = [
         ...messages,
-        assistantEcho(r.value.response),
+        ...responseEcho(r.value.response),
         {
           role: "user",
           content:

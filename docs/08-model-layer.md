@@ -31,7 +31,7 @@
 | `anthropic-messages` | Anthropic `/v1/messages` | API 无状态；系统提示、content blocks、`tool_use/tool_result` 独立映射 |
 | `gemini-generate-content` | Gemini `models.generateContent/streamGenerateContent` | 使用 `contents/parts`、函数声明、函数调用和函数响应结构 |
 
-每个路由必须引用 adapter、base URL、model 和显式能力配置。不能仅凭厂商名推断某个模型支持 JSON Schema、并行工具、Prompt Cache 或特定参数。启动时校验路由所需能力，并对每个路由的 endpointId 做**可达性探测**：能力不支持就拒绝配置或切换到声明可用的回退路由；可达性探测失败按 8.8 的 `provider-unavailable` 语义走 fallback，无可用 fallback 则拒绝启动——让配置错误在启动期暴露，而非运行期静默失败（如 06.3.2 的异步记忆抽取失败而无人察觉）。
+每个路由必须引用 adapter、base URL、model 和显式能力配置。不能仅凭厂商名推断某个模型支持 JSON Schema、并行工具、Prompt Cache 或特定参数。配置加载时只做 schema、引用与静态能力校验；Gateway 惰性创建 Provider，不会在控制面启动时逐端点联网。部署前须显式运行 F09 真调用探针验证文本、工具与结构化路径；运行时只有 `provider-unavailable` 或超时、限流、服务端、网络等可重试错误会进入声明的 fallback，`bad-request` 等不可重试错误立即失败。
 
 官方依据见 00 章的模型接口来源。OpenAI 官方虽推荐新项目考虑 Responses，但 Chat Completions 仍受支持；本项目按用户决定以 Chat Completions 为默认，不影响 Responses 独立接入。
 
@@ -41,7 +41,7 @@
 interface ChatRequest {
   system?: string;
   messages: Msg[];                       // 归一化的多轮消息(含工具结果)
-  tools?: ToolDef[];                     // 归一化工具定义(来自技能/知识/记忆, 见03/05)
+  tools?: ToolDef[];                     // 归一化工具定义；最终世界动作与委派不在工具循环中执行
   toolChoice?: 'auto'|'required'|{name:string};
   responseSchema?: JsonSchema;           // 结构化输出约束(可用工具/JSON模式实现)
   maxTokens?: number; thinkingLevel?: 'minimal'|'low'|'medium'|'high';
@@ -61,8 +61,8 @@ interface ChatResponse {
 
 interface IModelProvider {
   readonly id: string;                   // 四类 adapter id；同类兼容端点用实例 id 区分
-  capabilities: ProviderCaps;            // 支持: tools? streaming? jsonMode? promptCache? visionN/A
-  chat(req: ChatRequest, signal?: AbortSignal): Promise<ChatResponse>;
+  capabilities: ProviderCaps;            // tools/streaming/jsonMode/forcedToolChoice/promptCache 等显式能力
+  chat(req: ChatRequest, model: string, signal?: AbortSignal): Promise<Result<ChatResponse, ModelError>>;
   stream?(req: ChatRequest, signal?: AbortSignal): AsyncIterable<ChatChunk>;
   countTokens?(req: ChatRequest): Promise<number>;   // 估算(用于预算/裁剪)
 }
@@ -71,11 +71,11 @@ interface IModelProvider {
 **适配器职责 `[必须]`：** 把归一化请求/响应翻译成四类远端协议。优先使用 Node 内置 `fetch`/稳定 SSE 解析器，避免业务绑定厂商 SDK；若采用 SDK，也只能存在于该适配器内。适配器必须处理：
 - 消息/角色映射、系统提示位置差异；
 - **工具定义与工具调用**的格式互转（见 8.4）；
-- 结构化输出的实现路径差异（原生 JSON 模式 vs 强制工具调用，见 8.5）；
+- 结构化输出的实现路径差异（原生 JSON、具名 `emit`、自动 `emit`，见 8.5）；
 - Prompt 缓存标注的落地（见 8.7）；
 - 错误码归一化为统一 `ModelError`（见 8.8）。
 
-> **模型 ID 与能力**：均由配置决定并在启动/金丝雀测试时验证，不写死“某厂商一定支持某功能”。配置中的未知参数必须报错，不能静默丢弃。
+> **模型 ID 与能力**：均由配置决定，经加载期静态校验与部署前 F09 金丝雀真调用验证，不写死“某厂商一定支持某功能”。配置中的未知参数必须报错，不能静默丢弃。
 
 ### 8.2.2 嵌入提供者（IEmbeddingProvider）`[可选]`
 
@@ -151,12 +151,17 @@ interface IModelRouter {
   `budget-exceeded`，不继续调用其他模型。
 - **A/B 与灰度 `[可选]`**：按 `playerId`/比例路由到不同模型做效果对比。
 
-兼容端点的能力必须显式覆盖：`endpoint.capabilities.jsonMode=false` 会让结构化输出改走强制
-`emit` 工具；只有 `endpoint.capabilities.reasoningEffort=true` 时，Chat Completions 适配器才会把
+兼容端点的能力必须显式覆盖：`endpoint.capabilities.jsonMode=false` 会让结构化输出改走 `emit`
+工具；`forcedToolChoice=true` 时使用具名强制调用，`forcedToolChoice=false` 时只提供一个 `emit` 工具并
+采用 `tool_choice:auto`，同时用提示词要求输出该工具参数或合法 JSON。只有
+`endpoint.capabilities.reasoningEffort=true` 时，Chat Completions 适配器才会把
 `params.thinkingLevel` 映射为 `reasoning_effort`。未声明的兼容参数不会发送，避免一次普通聊天成功就误判全部能力可用。
+普通工具请求若声明 `required` 或具名选择，而端点的 `forcedToolChoice=false`，网关会改为
+`tool_choice:auto` 并追加约束提示；具名请求只保留目标工具。目标工具不存在或没有可用工具时，该候选按能力不可用进入 fallback，不把已知不支持的强制参数发送给上游。
 结构化能力协商在**每个候选 Provider 执行前**进行，而不是只检查主路由：路由内部以 `responseSchema`
-保存结构化意图，支持 JSON 模式的候选接收原生 schema，不支持 JSON 但支持工具的候选接收强制
-`emit`；因此主端点与 fallback 能力不同也不会把不兼容参数透传给备用端点。两种能力都不具备的候选
+保存结构化意图，支持 JSON 模式的候选接收原生 schema，不支持 JSON 但支持工具的候选按其强制工具
+能力选择具名或自动 `emit`；因此主端点与 fallback 能力不同也不会把不兼容参数透传给备用端点。JSON
+模式和工具能力都不具备的候选
 视为不可用并继续合规 fallback；整条链都不支持时明确返回失败。
 
 ### 8.3.1 集中 Model Gateway
@@ -167,7 +172,7 @@ interface IModelRouter {
 
 ## 8.4 工具调用归一化
 
-技能/知识/记忆/委派工具（03/05/06/07）以统一 `ToolDef` 定义，适配器负责与各家 tool-calling 互转：
+感知、知识、记忆、技能契约查询及专职 Agent 的受限工具（03/04/05/06/07）以统一 `ToolDef` 定义，适配器负责与各家 tool-calling 互转；世界动作与委派由最终 `nextAction` 声明，不进入本节工具集：
 
 ```ts
 interface ToolDef { name: string; description: string; parameters: JsonSchema; }
@@ -183,7 +188,8 @@ interface ToolCall { id: string; name: string; args: unknown; }   // args 经 sc
 
 03（判定/决策 schema）、06（记忆抽取）、07（检索判断）大量依赖**可机读结构化输出**。策略：
 - **优先已验证能力**：Provider 配置确认支持 JSON 模式/`responseSchema` 时才使用；兼容端点可显式关闭。
-- **回退方案**：不支持则用「强制调用一个 `emit` 工具（参数即目标 schema）」实现结构化。
+- **具名工具方案**：不支持 JSON、但支持强制工具选择时，强制调用一个 `emit` 工具（参数即目标 schema）。
+- **自动工具方案**：模型不支持具名强制工具时，只提供一个 `emit` 工具并使用自动选择；网关接受 `emit` 参数或文本 JSON，随后执行同一 schema 校验与有限重试。
 - **逐候选转换**：主路由与每个 fallback 都按自身能力转换请求，不能复用主端点的能力判断。
 - **校验—重试环**：输出用 schema 校验；失败则带**校验错误**重试（上限 `N` 次，指数退避）；仍失败 → 抛 `ModelError(structured)`，交上层降级（如 Gatekeeper 结构化失败 → 保守按 `BUFFER` 处理）。
 - **参数能力协商**：低随机性只作为目标，不能假定每个模型接受 `temperature=0`。适配器仅发送能力表允许的参数，不支持时必须显式报错或使用已评测默认值。
@@ -292,7 +298,7 @@ interface IModelMeter { record(usage, route, cost): void; report(window): CostRe
 | 交互 | 对端 | 章节 |
 |------|------|------|
 | 各 Agent 按角色调用 | 认知 | 03 |
-| 工具定义来源 | 技能/知识/记忆 | 05/06/07 |
+| 工具定义来源 | 感知、知识、记忆与技能契约查询；世界动作经最终 nextAction | 03/04/05/06/07 |
 | 记忆抽取/压缩用小模型 | 记忆 | 06 |
 | 成本/用量可视化、路由热配 | Web UI/控制面 | 11 |
 | 超时/熔断/降级与卡死联动 | 稳定性 | 09 |
@@ -300,5 +306,5 @@ interface IModelMeter { record(usage, route, cost): void; report(window): CostRe
 
 ## 8.11 测试策略
 - **契约测试**：用**假 Provider**（可编排返回 tool_call/结构化/错误/超时）验证归一化、重试、熔断、降级、预算、结构化重试环。
-- **金丝雀真调用**：对接入的真实 Provider 跑最小冒烟（工具调用 + 结构化），纳入 10 的升级守护。
+- **F09 金丝雀真调用**：部署前对接入的真实 Provider 显式运行 F09，覆盖文本、工具与结构化路径；它不是控制面启动钩子，部署门禁应根据失败结果阻止发布或切换路由，不能虚构“启动已验证”。
 - **成本回归**：固定场景回放，断言 Token/调用次数不异常上涨（防 Prompt 膨胀）。

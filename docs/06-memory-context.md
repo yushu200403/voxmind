@@ -43,7 +43,7 @@ Assemble(agent, trigger) =
   + goalStack.project()                           // 目标栈精简投影
   + world.snapshot(profileFor(agent), budget)     // 世界快照(04, 每次新鲜)
   + eventDigest                                   // Gatekeeper 缓冲事件(03)
-  + memory.recall(queryFrom(goal,events), k)      // 长期记忆 top-k 注入
+  + memory.recall({ text: queryFrom(goal,events), k }) // 长期记忆 top-k 注入
   + knowledgePrefetch?                            // 上轮遗留待查项的预取(07)
   + conversationHistory                            // 事件/执行结果/assistant/tool 持续会话消息
   + actionLog.rollingSummary()                    // 近期动作滚动摘要
@@ -104,7 +104,7 @@ Assemble(agent, trigger) =
 - **去重与冲突**：同实体/同坐标的记忆做合并；只有更晚且来源可靠的观测才能覆盖旧观测。推断与聊天报告并列保存，不得直接覆盖事实，并保留证据链。
 - **重要度与遗忘**：`importance` + 最近使用 + TTL 驱动**软遗忘**（低价值旧记忆降权/归档），防止无限膨胀。
 
-### 6.3.3 检索（`memory.recall`）——混合、可控
+### 6.3.3 检索（内部 `IRecall` 与 Agent 工具 `memory.recall`）——混合、可控
 ```ts
 interface IRecall {
   recall(q: {
@@ -114,9 +114,10 @@ interface IRecall {
     type?: MemoryType[];         // 限定类型
     k?: number;                  // top-k
     minImportance?: number;
-  }): MemoryHit[];               // 含来源、时间、置信、坐标
+  }): Promise<MemoryHit[]>;      // 含来源、时间、置信、坐标
 }
 ```
+- **Agent 工具边界**：模型侧 `memory.recall` 只暴露 `{ text?: string, keywords?: string[], k?: number }`；空间、类型和重要度等过滤由上下文装配器或其他内部调用使用，不属于当前工具参数。
 - **可靠基线**：默认使用 FTS5/全文检索 + 结构化过滤（类型/时间/坐标）+ 关键词。向量语义检索只有在对应后端通过跨平台与恢复测试后才启用；空间查询对找家、找矿点尤为关键。
 - **注入受控**：召回结果经**相关性 + 预算**裁剪后注入上下文（6.2），并标注新鲜度。
 - **主动召回**：Agent 也可在 Loop 中显式 `memory.recall` 追问（如「我以前在哪见过钻石？」）。
@@ -191,15 +192,21 @@ Boot → 载入 Config → 打开持久层(长期记忆库/检查点)
 ## 6.7 关键接口汇总
 
 ```ts
-interface IWorkingMemory { assemble(agentId: string, trigger: WakeTrigger): AssembledContext; }
-interface ILongTermMemory {
-  recall(q: RecallQuery): MemoryHit[];
-  ingest(episode: EpisodeMaterial): Promise<void>;   // 触发 extract→resolve→store（异步）
-  writeFact(fact: SemanticFact, scope?: MemoryScope): Promise<void>;
-  export(): Snapshot; import(s: Snapshot): void;      // 备份/迁移
+interface IWorkingMemory {
+  assemble(input: AssembleInput): Promise<AssembledContext>;
+  // 另含动作日志、持续会话、压缩、快照 flush 等方法，见 packages/memory/src/contracts.ts
 }
-interface IBlackboard { world(): WorldModel; putFact(f, scope): void; getFacts(filter): Fact[]; }
-interface ICheckpointStore { save(cp: Checkpoint): Promise<void>; latest(): Checkpoint | null; }
+interface ILongTermMemory {
+  recall(q: RecallQuery): Promise<MemoryHit[]>;
+  ingest(episode: EpisodeMaterial): Promise<void>;   // 触发 extract→resolve→store（异步）
+  writeFact(fact: SemanticFact): Promise<void>;
+  maintain(): Promise<{ archived: number }>;
+  count(): Promise<number>;
+}
+interface ICheckpointStore {
+  save(cp: Checkpoint): Promise<Result<string>>;
+  latest(): Promise<Checkpoint | null>;
+}
 ```
 
 ## 6.8 测试策略

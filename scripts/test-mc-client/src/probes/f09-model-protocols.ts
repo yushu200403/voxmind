@@ -56,6 +56,21 @@ function parseJsonLoose(text: string): unknown {
   }
 }
 
+function structuredCandidate(
+  outcome: ChatOutcome,
+): { value: unknown; path: "emit-tool" | "text-json" } | undefined {
+  const emit = outcome.response.toolCalls?.find((call) => call.name === "emit");
+  if (emit !== undefined) {
+    return {
+      value: typeof emit.args === "string" ? parseJsonLoose(emit.args) : emit.args,
+      path: "emit-tool",
+    };
+  }
+  const text = outcome.response.text;
+  if (text === undefined) return undefined;
+  return { value: parseJsonLoose(text), path: "text-json" };
+}
+
 export const probeF09: ProbeDef = {
   id: "F-09",
   title: "四类模型协议真实端点探测",
@@ -98,16 +113,23 @@ export const probeF09: ProbeDef = {
     });
 
     // 按 (adapter, endpointId, model) 去重（多个路由键同指一个模型只测一次）
-    const combos = new Map<string, { routeKey: string; adapter: string; endpointId: string; model: string }>();
+    const combos = new Map<
+      string,
+      { routeKey: string; routeKeys: string[]; adapter: string; endpointId: string; model: string }
+    >();
     for (const [routeKey, route] of routeEntries) {
       const comboKey = `${route.adapter}|${route.endpointId}|${route.model}`;
-      if (!combos.has(comboKey)) {
+      const existing = combos.get(comboKey);
+      if (existing === undefined) {
         combos.set(comboKey, {
           routeKey,
+          routeKeys: [routeKey],
           adapter: route.adapter,
           endpointId: route.endpointId,
           model: route.model,
         });
+      } else {
+        existing.routeKeys.push(routeKey);
       }
     }
 
@@ -195,8 +217,8 @@ export const probeF09: ProbeDef = {
       // 2) 单工具调用（echo）。真机校准（2026-07-26）：thinking 类模型（DeepSeek-V4-Flash）
       // 上游明确不支持强制 tool_choice（object/required 报 400），生产路径（cognition 主决策）
       // 一律 'auto'——探针与生产口径对齐用 auto + 强指令提示词。
-      // 协议往返正常但模型不产出工具调用 = 能力事实（该模型不可路由到需要工具的角色），
-      // 如实记录为 capability-missing，不算协议 FAIL。
+      // 协议往返正常但模型不产出工具调用 = 能力事实。承载 main-brain 时必须 FAIL；
+      // 仅用于不要求工具调用的路由时保留为能力警告。
       const toolReq: ChatRequest = {
         messages: [
           {
@@ -210,19 +232,33 @@ export const probeF09: ProbeDef = {
       };
       const toolOutcome = await call("tool-call", toolReq);
       let echoCall: { id: string; name: string; args: unknown } | undefined;
+      let echoArgsValid = false;
       if (toolOutcome !== undefined) {
         echoCall = toolOutcome.response.toolCalls?.find((c) => c.name === "echo");
+        const toolsRequired = combo.routeKeys.includes("main-brain");
+        echoArgsValid =
+          typeof echoCall?.args === "object" &&
+          echoCall.args !== null &&
+          "text" in echoCall.args &&
+          echoCall.args.text === "ping";
+        const echoArgsPreview = (JSON.stringify(echoCall?.args) ?? String(echoCall?.args)).slice(0, 80);
         amend(
           "tool-call",
-          true,
-          echoCall !== undefined
-            ? `模型调用 echo，args=${JSON.stringify(echoCall.args).slice(0, 80)}`
-            : `capability-missing：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；该模型不得路由到需要工具的角色（如 main-brain）`,
+          echoArgsValid || !toolsRequired,
+          echoArgsValid
+            ? `模型调用 echo，args=${echoArgsPreview}`
+            : echoCall !== undefined
+              ? toolsRequired
+                ? `capability-invalid：模型调用 echo 但参数不是 {"text":"ping"}，当前组合承载 main-brain，路由不兼容；args=${echoArgsPreview}`
+                : `capability-warning：模型调用 echo 但参数不是 {"text":"ping"}；args=${echoArgsPreview}`
+            : toolsRequired
+              ? `capability-missing：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；当前组合承载 main-brain，路由不兼容`
+              : `capability-warning：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；当前组合未承载 main-brain`,
         );
       }
 
       // 3) 多轮：把 tool 结果回灌续问
-      if (echoCall !== undefined && toolOutcome !== undefined) {
+      if (echoCall !== undefined && echoArgsValid && toolOutcome !== undefined) {
         const followMessages: Msg[] = [
           ...toolReq.messages,
           {
@@ -276,12 +312,14 @@ export const probeF09: ProbeDef = {
         maxTokens: 1024,
       };
       let structuredOutcome = await call("structured", structuredReq);
-      if (structuredOutcome !== undefined && (structuredOutcome.response.text ?? "").trim() === "") {
+      let candidate = structuredOutcome !== undefined ? structuredCandidate(structuredOutcome) : undefined;
+      if (structuredOutcome !== undefined && candidate?.value === undefined) {
         tests.pop();
         structuredOutcome = await call("structured", { ...structuredReq, maxTokens: 4096 });
+        candidate = structuredOutcome !== undefined ? structuredCandidate(structuredOutcome) : undefined;
       }
       if (structuredOutcome !== undefined) {
-        const parsed = parseJsonLoose(structuredOutcome.response.text ?? "");
+        const parsed = candidate?.value;
         const valid =
           typeof parsed === "object" &&
           parsed !== null &&
@@ -290,8 +328,8 @@ export const probeF09: ProbeDef = {
           "structured",
           valid,
           valid
-            ? `合法 JSON：${JSON.stringify(parsed).slice(0, 60)}`
-            : `输出不符合 schema：${(structuredOutcome.response.text ?? "").slice(0, 80)}`,
+            ? `合法 JSON（${candidate?.path ?? "unknown"}）：${JSON.stringify(parsed).slice(0, 60)}`
+            : `输出不符合 schema：${(JSON.stringify(parsed) ?? String(parsed)).slice(0, 80)}`,
         );
       }
 

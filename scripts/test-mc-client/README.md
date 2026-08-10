@@ -30,17 +30,9 @@ node --import tsx scripts/test-mc-client/src/main.ts --full
 
 结果落盘：`scripts/test-mc-client/last-run.json`（含全部结构化证据）。
 
-## 已知阻塞（连服探针，2026-07-26 本机实测）
+## 当前真机边界（2026-08-10）
 
-`packages/mc-adapter/src/mineflayer-adapter.ts` 第 22 行的
-`import { goals } from "mineflayer-pathfinder"` 在真实 Node ESM（tsx 直跑）下抛
-`SyntaxError: does not provide an export named 'goals'`——该包是 CJS，
-cjs-module-lexer 探不到 `goals: require('./lib/goals')` 形态的导出
-（`Movements`/`pathfinder` 可探到；vitest 走 Vite interop 所以测试不受影响）。
-探针注册表已做实现模块惰性加载：离线探针（F-08/F-09/F-10）不受牵连；
-配置了 TEST_MC_HOST 时 F-01~F-07 会以清晰 FAIL 证据显示该错误而不崩脚本。
-修复需在 mc-adapter 内改为 default import/`createRequire` 取值 + `import type` 取
-`goals.Goal` 类型（属 Wave B 包，按纪律未在本任务内修改）。
+早期 `mineflayer-pathfinder` 的 Node ESM 导入阻塞已修复，F-01 能正常装载 Adapter 并进入网络连接流程。本轮目标 Aternos 服务器三次循环均未完成登录，记录一次连接超时与两次登录前 `socketClosed`；公共状态探测也判为离线。服务器恢复在线后须重新执行 F-01，再继续 F-03 至 F-07，不能把当前失败归因于旧导入问题或视作真机能力已通过。
 
 ## 测试
 

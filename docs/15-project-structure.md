@@ -52,15 +52,13 @@ voxmind/
 │  ├─ skills/                   # L2/L6：技能库 + 执行引擎 + 注册表
 │  ├─ memory/                   # L5：短期上下文装配 + mem0 式长期记忆
 │  ├─ knowledge/                # L5：KB 加载 + 检索工具 + 科技树 + 接地闸
+│  │  └─ corpus/                # 当前 28 篇包内自研策展 Markdown；Runtime 构建内存 BM25
 │  ├─ model-gateway/           # 四协议适配、路由、限流、熔断、计量与假 Provider
 │  └─ cognition/                # L7/L6：Gatekeeper/主决策/子Agent/编排器/Agent&Tool 注册表
 │
 ├─ prompts/                     # 版本化提示词模板(16)，按角色/语言(14)
-├─ data/
-│  └─ kb/                       # 内置知识库产物(只读, 07.9)：FTS索引/文档/同义词典/科技树/mc-data 指针
 ├─ locales/                     # i18n 资源(14)：ui/ system/ kb/
 ├─ scripts/                     # 纯 Node 工具脚本
-│  ├─ build-kb/                 # 离线构建知识库(07.4.1) —— 仍为 Node 实现
 │  ├─ test-mc-client/           # 只连接 TEST_MC_HOST，不启动或管理服务器
 │  └─ record-replay/            # 录制/回放世界状态流(04/10 测试)
 ├─ test/
@@ -150,7 +148,7 @@ apps/*  ──▶  cognition ──▶ skills/memory/knowledge/model-gateway/per
 |----|------|
 | 包名 | `@voxmind/<kebab>`（`mc-adapter`/`model-layer`…） |
 | 事件 type | 命名空间点分：`perception.mob.hostileNear`、`skill.completed`、`control.command` |
-| 工具 name | 域.动作：`mine.block`、`kb.search`、`memory.recall`、`delegate` |
+| 工具 name | 域.动作：`perception.query`、`kb.search`、`memory.recall`、`skills.describe`；世界技能与委派只在最终 `nextAction` 中声明 |
 | 接口 | `I` 前缀（`IWorldSource`、`ISkill`）；实现类无前缀 |
 | 契约文件 | `contracts.ts`；出口 `index.ts`（barrel） |
 | 配置键 | 点分命名空间（`model.routes`、`gatekeeper.bufferMaxSec`） |
@@ -169,10 +167,12 @@ apps/*  ──▶  cognition ──▶ skills/memory/knowledge/model-gateway/per
 | 新 Agent | `AgentRegistry.register(AgentDef)`（03.9） | 编排核心 |
 | 新工具 | 注册工具 + 授权给某 Agent（03/05） | 其他 Agent |
 | 新模型协议/端点 | 实现 `IModelProvider` 协议适配器 + 能力契约 + 路由配置（08.2） | 上层 |
-| 新知识来源 | 实现导入器接入 `build-kb`（07.4.1） | 检索/接地 |
+| 新包内策展主题 | 在 `packages/knowledge/corpus` 增加中英 Markdown、完整 frontmatter 与黄金集测试（07.4/07.11） | 检索/接地核心 |
 | 新语言 | 加 `locales/*/<lang>`（14） | 代码 |
 | 新存储后端 | 实现仓储接口（12.2） | 业务 |
 | 新客户端后端（替代 Mineflayer） | 另实现 `IWorldSource/IActuator`（10.9） | 业务 |
+
+外部知识来源当前不是即插即用扩展点：仓库尚无导入器或 `build-kb` 管道，未来实现时必须先满足 07.7/07.8 的隔离、许可与验收要求。
 
 ---
 

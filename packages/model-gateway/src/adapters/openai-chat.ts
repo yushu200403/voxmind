@@ -120,6 +120,7 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
       streaming: false,
       jsonMode: endpoint.capabilities?.jsonMode ?? true,
       promptCache: true,
+      forcedToolChoice: endpoint.capabilities?.forcedToolChoice ?? true,
     },
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);

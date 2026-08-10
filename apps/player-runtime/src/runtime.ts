@@ -55,7 +55,11 @@ import {
   type ISkillEngine,
   type SkillKbView,
 } from "@voxmind/skills";
-import { createProxyRouter, type IpcProxyRouter } from "./proxy-router";
+import {
+  calculateProxyRequestBudgetMs,
+  createProxyRouter,
+  type IpcProxyRouter,
+} from "./proxy-router";
 import { createStatsTracker, type StatsTrackerHandle } from "./stats-tracker";
 
 const STATE_INTERVAL_MS = 5000;
@@ -324,7 +328,10 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     clock,
     idGen,
     logger,
-    baseTimeoutMs: () => cfg().model.defaults.timeoutMs,
+    requestBudgetMs: (routeKey) => {
+      const model = cfg().model;
+      return calculateProxyRequestBudgetMs(model.defaults, model.routes[routeKey]);
+    },
   });
 
   // ── L4 感知 / L5 知识 ──

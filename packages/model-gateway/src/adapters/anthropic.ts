@@ -114,7 +114,13 @@ export function createAnthropicAdapter(deps: AdapterDeps): IModelProvider {
     id: `anthropic-messages@${deps.endpointId}`,
     adapter: "anthropic-messages",
     // Anthropic 无原生 JSON 模式：结构化输出走强制工具 emit（8.5 回退方案）
-    capabilities: { tools: true, streaming: false, jsonMode: false, promptCache: true },
+    capabilities: {
+      tools: true,
+      streaming: false,
+      jsonMode: false,
+      promptCache: true,
+      forcedToolChoice: true,
+    },
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);
       if (!keyR.ok) return keyR;

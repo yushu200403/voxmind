@@ -40,7 +40,13 @@ export function createFakeProvider(id: string, script: FakeProviderScript): Fake
   return {
     id,
     adapter: "openai-chat-completions",
-    capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+    capabilities: {
+      tools: true,
+      streaming: false,
+      jsonMode: true,
+      promptCache: false,
+      forcedToolChoice: true,
+    },
     calls,
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       calls.push({ req, model });

@@ -1,7 +1,7 @@
 /**
  * createProxyRouter 单元测试：假链路 + ManualClock，全确定性。
  * 覆盖：chat 往返信封形状 / 超时（到期列表+tick）/ 错误透传与未知错误归一 /
- * 非法与孤儿响应容错 / chatStructured 校验环（responseSchema→emit 工具降级、
+ * 非法与孤儿响应容错 / chatStructured 校验环（responseSchema→控制面能力适配、
  * 先坏后好、重试耗尽）/ resolve-updateRoutes 的控制面语义。
  */
 import { describe, expect, it } from "vitest";
@@ -13,8 +13,13 @@ import {
   type Envelope,
   type ModelProxyRequest,
 } from "@voxmind/protocol";
-import type { ChatRequest } from "@voxmind/model-gateway";
-import { createProxyRouter, type IpcProxyRouter } from "../src/proxy-router";
+import type { ChatRequest, RouteKey } from "@voxmind/model-gateway";
+import {
+  calculateProxyRequestBudgetMs,
+  createProxyRouter,
+  MAX_PROXY_REQUEST_BUDGET_MS,
+  type IpcProxyRouter,
+} from "../src/proxy-router";
 
 const BASE_TIMEOUT_MS = 60_000;
 const MARGIN_MS = 15_000;
@@ -29,7 +34,7 @@ interface ProxyRig {
   okPayload: (forId: string, response: Record<string, unknown>) => Record<string, unknown>;
 }
 
-function makeRig(): ProxyRig {
+function makeRig(requestBudgetMs: (key: RouteKey) => number = () => BASE_TIMEOUT_MS): ProxyRig {
   const clock = new ManualClock(1_000_000);
   let n = 0;
   const idGen = (): string => `px-${++n}`;
@@ -48,7 +53,7 @@ function makeRig(): ProxyRig {
     clock,
     idGen,
     logger: noopLogger,
-    baseTimeoutMs: () => BASE_TIMEOUT_MS,
+    requestBudgetMs,
   });
 
   return {
@@ -123,6 +128,24 @@ describe("proxy-router · chat 往返", () => {
     const r = await p;
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.kind).toBe("timeout");
+    expect(rig.router.pendingCount()).toBe(0);
+  });
+
+  it("不同 routeKey 按各自请求预算到期，不被默认超时提前取消", async () => {
+    const rig = makeRig((key) => (key === "main-brain" ? 120_000 : 30_000));
+    const main = rig.router.chat("main-brain", rq());
+    const gatekeeper = rig.router.chat("gatekeeper", rq());
+
+    rig.clock.advance(30_000 + MARGIN_MS + 1);
+    rig.router.tick();
+    const gatekeeperResult = await gatekeeper;
+    expect(!gatekeeperResult.ok && gatekeeperResult.error.kind === "timeout").toBe(true);
+    expect(rig.router.pendingCount()).toBe(1);
+
+    rig.clock.advance(90_000);
+    rig.router.tick();
+    const mainResult = await main;
+    expect(!mainResult.ok && mainResult.error.kind === "timeout").toBe(true);
     expect(rig.router.pendingCount()).toBe(0);
   });
 
@@ -211,15 +234,16 @@ describe("proxy-router · chat 往返", () => {
 describe("proxy-router · chatStructured 校验环", () => {
   const Schema = z.object({ answer: z.string() });
 
-  it("先坏 JSON 后好：首轮 responseSchema 正文失败 → 二轮强制 emit 工具取 args", async () => {
+  it("先坏 JSON 后好：每轮保留 responseSchema 交由控制面按 Provider 适配", async () => {
     const rig = makeRig();
-    rig.setResponder((env, req) => {
-      const chatReq = req.chatReq as { toolChoice?: { name?: string } };
-      if (chatReq.toolChoice?.name === "emit") {
+    let attempt = 0;
+    rig.setResponder((env) => {
+      attempt += 1;
+      if (attempt === 2) {
         rig.router.handleResponse(
           rig.okPayload(env.id, {
-            toolCalls: [{ id: "c1", name: "emit", args: { answer: "42" } }],
-            finishReason: "tool_use",
+            text: '{"answer":"42"}',
+            finishReason: "stop",
             usage: { inputTokens: 1, outputTokens: 1 },
           }),
         );
@@ -234,17 +258,72 @@ describe("proxy-router · chatStructured 校验环", () => {
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.value.value.answer).toBe("42");
 
-    // 首轮：responseSchema；二轮：tools=[emit] + toolChoice 强制
+    // 每轮都保留 responseSchema；控制面可按主路由/fallback 的真实能力分别适配。
     expect(rig.sent).toHaveLength(2);
     const first = rig.reqOf(0).chatReq as { responseSchema?: unknown; toolChoice?: unknown };
     expect(first.responseSchema).toBeDefined();
     expect(first.toolChoice).toBeUndefined();
-    const second = rig.reqOf(1).chatReq as {
-      tools?: Array<{ name: string }>;
-      toolChoice?: { name: string };
-    };
-    expect(second.tools?.[0]?.name).toBe("emit");
-    expect(second.toolChoice?.name).toBe("emit");
+    const second = rig.reqOf(1).chatReq as { responseSchema?: unknown; toolChoice?: unknown };
+    expect(second.responseSchema).toBeDefined();
+    expect(second.toolChoice).toBeUndefined();
+  });
+
+  it("非法 emit 参数重试时补齐 tool 结果消息", async () => {
+    const rig = makeRig();
+    let attempt = 0;
+    rig.setResponder((env) => {
+      attempt += 1;
+      rig.router.handleResponse(
+        attempt === 1
+          ? rig.okPayload(env.id, {
+              toolCalls: [{ id: "c1", name: "emit", args: { answer: 123 } }],
+              finishReason: "tool_use",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            })
+          : rig.okPayload(env.id, {
+              text: '{"answer":"ok"}',
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            }),
+      );
+    });
+
+    const r = await rig.router.chatStructured("gatekeeper", rq(), Schema);
+
+    expect(r.ok && r.value.value.answer).toBe("ok");
+    const retry = rig.reqOf(1).chatReq as { messages: Array<{ role: string }> };
+    expect(retry.messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+  });
+
+  it("非 emit 工具调用不能冒充结构化结果", async () => {
+    const rig = makeRig();
+    let attempt = 0;
+    rig.setResponder((env) => {
+      attempt += 1;
+      rig.router.handleResponse(
+        attempt === 1
+          ? rig.okPayload(env.id, {
+              toolCalls: [{ id: "c1", name: "skills.describe", args: { answer: "错误候选" } }],
+              finishReason: "tool_use",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            })
+          : rig.okPayload(env.id, {
+              text: '{"answer":"正确候选"}',
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            }),
+      );
+    });
+
+    const r = await rig.router.chatStructured("main-brain", rq(), Schema);
+
+    expect(r.ok && r.value.value.answer).toBe("正确候选");
+    expect(rig.sent).toHaveLength(2);
   });
 
   it("zod 校验失败带错误文本重试，耗尽（1+2 次）→ structured-invalid", async () => {
@@ -272,6 +351,43 @@ describe("proxy-router · chatStructured 校验环", () => {
     const r = await rig.router.chatStructured("gatekeeper", rq(), Schema);
     expect(!r.ok && r.error.kind === "auth").toBe(true);
     expect(rig.sent).toHaveLength(1);
+  });
+});
+
+describe("proxy-router · 请求预算", () => {
+  it("计入 retries 的最坏退避与所有 fallback 候选", () => {
+    const budget = calculateProxyRequestBudgetMs(
+      { timeoutMs: 1_000, retries: 2 },
+      {
+        fallbacks: [
+          { adapter: "openai-chat-completions", endpointId: "fb1", model: "m1" },
+          { adapter: "openai-chat-completions", endpointId: "fb2", model: "m2" },
+        ],
+      },
+    );
+
+    // 每候选：3 × 1000ms 调用 + 240ms/480ms 两段最大抖动退避；共 3 个候选。
+    expect(budget).toBe(11_160);
+  });
+
+  it("路由覆盖默认超时/重试，并对异常大配置封顶", () => {
+    expect(
+      calculateProxyRequestBudgetMs(
+        { timeoutMs: 1_000, retries: 2 },
+        {
+          timeoutMs: 2_000,
+          retries: 1,
+          fallbacks: [{ adapter: "openai-chat-completions", endpointId: "fb", model: "m" }],
+        },
+      ),
+    ).toBe(8_480);
+
+    expect(
+      calculateProxyRequestBudgetMs(
+        { timeoutMs: Number.MAX_VALUE, retries: Number.MAX_SAFE_INTEGER },
+        undefined,
+      ),
+    ).toBe(MAX_PROXY_REQUEST_BUDGET_MS);
   });
 });
 

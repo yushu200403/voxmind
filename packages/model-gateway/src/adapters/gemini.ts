@@ -123,7 +123,13 @@ export function createGeminiAdapter(deps: AdapterDeps): IModelProvider {
   return {
     id: `gemini-generate-content@${deps.endpointId}`,
     adapter: "gemini-generate-content",
-    capabilities: { tools: true, streaming: false, jsonMode: true, promptCache: false },
+    capabilities: {
+      tools: true,
+      streaming: false,
+      jsonMode: true,
+      promptCache: false,
+      forcedToolChoice: true,
+    },
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);
       if (!keyR.ok) return keyR;

@@ -32,7 +32,7 @@ Agent 以**声明式**定义并注册（见 3.9）。核心 Agent 及其**最小
 | **Config（配置）** | 安全地读/改玩家或项目配置（行为参数、节流、模型路由…） | 仅被主决策委派（恢复路径调参不经委派，由确定性恢复阶梯应用白名单化配置预案，见 09.5） | `config.read`、`config.proposeChange`（经校验+审计）、`config.apply`（受限白名单） | 中模型 |
 | **Recovery/Error（错误诊断）** | 在确定性恢复无效后分析连环失败并给出建议 | 由恢复阶梯 L1 末端触发（见 09） | `perception.query`、`memory.recall`、`diagnostics.read`、`goal.suggest`；默认无重启、检查点恢复或配置写权限 | 中/强模型 |
 | **Reflection（自省）** | 周期性回顾经验，提炼语义/程序/反思记忆，修正策略 | 定时 / 里程碑 / 空闲 | `memory.recall`、`memory.write`（长期）、`kb.search`（对照）、`goal.suggest`；**无**执行技能权 | 中模型 |
-| **Chat/Persona（对话）** | 依据主决策的 `sayToPlayer` 意图润色生成面向玩家的自然语言应答，保持人设与语言，并做发声频率节流 | 主决策输出 `sayToPlayer`（非空）后 | `chat.say`（本 Agent 独占的发声工具）、`memory.recall`（只读）、`i18n`；**无**任务承诺权 | 小/中模型 |
+| **Chat/Persona（对话）** | 依据主决策的 `sayToPlayer` 意图润色生成面向玩家的自然语言应答，保持人设与语言；编排器负责频率节流和最终发声 | 主决策输出 `sayToPlayer`（非空）后 | 无模型工具；只接收发言意图、persona 与 `targetLang`，返回纯文本；**无**任务承诺权 | 小/中模型 |
 
 > **可扩展**：`Combat`、`Builder`、`Miner` 等专项 planner 可作为子 Agent 增补；均遵循同一契约与最小权限原则。是否拆分取决于复杂度——**默认能用技能解决就不新增 Agent**（避免 Agent 膨胀）。
 
@@ -170,7 +170,7 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 ```
 
 - **事实优先于臆断**：物品、配方或机制不确定且现有上下文不足时，调用 `kb.*` 或委派研究 Agent；知识返回事实、候选方法与例外，不替主决策确定所谓“最优路径”。这是**反幻觉**的第一道闸（见 07）。
-- **按需查询**：新鲜快照已覆盖的世界状态不重复查询；固定动作前置由技能 `preconditions` 作为单一事实源，仅在参数不明确、观测缺失或最近执行失败时调用 `skills.precheck` / `perception.query` 复核。
+- **按需查询**：新鲜快照已覆盖的世界状态不重复查询；不知道可用能力时用 `skills.describe({})` 查看目录，参数结构不明确时用 `skills.describe({ name })` 读取单项完整 Schema。固定动作前置由技能 `preconditions` 作为单一事实源，仅在观测缺失或最近执行失败时调用 `skills.precheck` / `perception.query` 复核。
 - **迭代上限与预算**：默认最多 4 次模型往返，其中最多 3 次工具轮，并强制为最终决策保留一轮；整轮默认 40 秒。Token 与上述阈值均可配置，达到上限后停止继续调用并记 warning（防止无限循环烧钱，见 09/12）。
 - **失败后的自主续跑**：模型、结构化输出或整轮时限导致决策失败时，即使当轮没有可放回的
   digest 事件，也会安排恢复触发。重试间隔以 `gatekeeper.bufferMaxSec` 为基准指数退避，默认
@@ -184,10 +184,10 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 |------|------|-------|
 | `perception.query(q)` | 查询世界模型细节（附近方块/实体/自身状态/背包…） | 只读 |
 | `kb.search(keywords)` / `kb.read(docId, section?)` / `kb.suggestKeywords(topic)`（B 层）；`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）；`kb.techPathTo(goal)` / `kb.nextAchievable()` / `kb.validateGoal(goal)`（C 层） | 主动检索事实、机制、候选方法与常见进度参考；C 层不是唯一路线（工具名单一事实源见 07.10） | 只读 |
-| `memory.recall(query, scope?)` | 召回相关长期记忆 | 只读 |
+| `memory.recall({ text?, keywords?, k? })` | 按文本或关键词召回相关长期记忆，并限制 top-k | 只读 |
 | `goal.view()` | 查看当前目标/任务栈 | 只读 |
-| `skills.describe/precheck(name,args)` | 查询技能能力与前置条件；不得在 Agent 工具循环内启动任何世界动作 | 只读 |
-| `server.commandPreview(command)` | 校验命令长度与连接状态；账户权限由服务器最终判定 | 只读 |
+| `skills.describe({ name? })` / `skills.precheck({ name, args })` | 先查简短目录，再按名称读取标签与参数 Schema；按需检查前置条件。不得在 Agent 工具循环内启动任何世界动作 | 只读 |
+| `server.commandPreview({ command })` | 仅校验命令以 `/` 开头且不超过 256 个字符；连接状态与账户权限由提交阶段和服务器最终判定 | 只读 |
 
 > 注意：主决策不持有配置写入、外网抓取、长期记忆写入或检查点恢复工具。世界动作技能**一律**不在模型工具循环内执行；Agent 最终输出 `nextAction`，编排器再提交技能，完成或失败事件触发下一轮决策，避免请求超时后重复产生游戏副作用。目标栈变更同理不在工具循环内发生：Agent 只在最终决策的 `goalOps` 中声明变更，由编排器在决策正常收束后**一次性原子应用**。主决策也不直接发声，仅通过决策输出的 `sayToPlayer` 字段表达发言意图（见 3.5.3）。
 > 研究委派也不作为模型工具立即执行；主决策通过最终 `nextAction.delegate` 提交受限研究循环，结论在后续事件中回灌。
@@ -206,14 +206,14 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
     "skill":   { "name": "mine.block", "args": { "block": "iron_ore", "count": 8 } },
     "serverCommand": { "text": "/time set day" },
     "delegate":{ "agent": "research", "brief": "确认下界合金锭合成路径与所需装备" },
-    "wait":    { "reason": "等待熔炼", "untilEvent": "skill.completed:smelt", "timeoutSec": 120 }
+    "wait":    { "reason": "等待熔炼", "untilEvent": "skill.completed:smelt.item", "timeoutSec": 120 }
   },
   "sayToPlayer": "string|null"
 }
 ```
 
-`sayToPlayer` 是**唯一**的发言意图字段：非空时由编排器转交 Chat/Persona Agent 做人设/语言润色与频率节流，再经其独占的 `chat.say`（05）发出；该通路不得产生任务承诺。
-Chat/Persona 属可降级润色：默认使用小输出上限、零重试和最低思考档；调用失败时直接发送主决策原文，不阻塞动作。
+`sayToPlayer` 是**唯一**的发言意图字段：非空时由编排器先做频率节流，再交给无工具的 Chat/Persona Agent 做人设/语言润色，最后由编排器通过 Adapter 的 `chat.say`（10）发出；该通路不得产生任务承诺。
+Chat/Persona 属可降级润色：默认使用小输出上限和零重试；调用失败时直接发送主决策原文，不阻塞动作。
 
 `wait` 由编排器治理：带 `untilEvent` 时在目标事件或超时中取先发生者，不参与连续等待退避；没有事件条件时，默认从第 2 次连续等待起按 `30→60→120→120` 秒这类倍增序列延长（实际基数采用模型本轮 `timeoutSec`）。退避只限制额外延长量，不会缩短模型主动请求的更长等待；任何真实事件、玩家指令或新决策仍可立即唤醒，并会取消已被替代的旧等待定时器。只有周期超时续跑会累加连续次数，非周期输入触发的新等待从基础时长重新计数。连续等待触发退避后，编排器把“环境未出现可确认进展，必须重新检查时间、位置、游戏模式与阻塞条件”写入 digest 和执行历史，避免模型继续依赖未经验证的假设。
 
@@ -278,7 +278,7 @@ Goal(长期):  "通关——击杀末影龙"
 
 ## 3.8 子 Agent 委派（Delegation）与工作流编排
 
-主决策通过 `delegate(agent, brief)` 把**专项工作**下放，拿回**摘要结论**（不是把整段对话塞回主上下文，控制 Token）。
+主决策在最终决策中通过 `nextAction.delegate` 把**专项工作**下放；委派不是工具循环内立即执行的函数。子 Agent 完成后只回灌**摘要结论**（不是把整段对话塞回主上下文，控制 Token）。
 
 ### 3.8.1 委派语义
 
@@ -349,7 +349,7 @@ interface AgentDef {
 - **单一主技能在执行**：技能引擎同时只跑一个「主技能」。P2/P3、周期检查和普通恢复只归并证据；即使形成新决策，其动作也延后到当前技能终态后提交，不以普通自主决策取消正在执行的技能。
 - **反射抢占**：`reflex` 优先级（生命危急、岩浆、溺水）可**抢占**当前主技能并执行保命动作；生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`，敌对或岩浆撤离使用 `survive.fleeDanger`。岩浆事件把实际位置作为危险源传入，不能因附近没有敌对生物而空成功。反射在途期间新的 P1/Tier0 保命证据只归并，不重复失效、唤醒或用另一反射抢占；Tier0 反射终态后立即安排一次决策，敌对紧急反射终态按 P2 的短时间窗归并后安排一次决策，均会交付在途期间合并的证据。
 - **优先级仲裁**：`control.command`（玩家显式指令）默认高于自主目标，可中断当前任务并插队。
-- **幂等与态势归并**：高频事件按稳定态势键和修订号归并；技能与目标操作幂等，重复不产生副作用（09）。
+- **去重、重入与态势归并**：高频事件按稳定态势键和修订号归并；技能引擎只保证可重入与提交去重，不把世界动作声明为严格幂等，也不自动重放，失败后必须先重新观测再决定是否重试。`goalOps` 按整轮预检与一次性原子应用语义收束（09）。
 - **决策延迟期间的安全边界 `[必须]`**：20 格危险线使在途模型结果失效，防止旧 `goalOps` 与动作落地；12 格敌对紧急线不等待主决策，直接用 `survive.fleeDanger` 抢占并撤离；氧气低于阈值时使用 `survive.surface`；生命危急时 `survive.stabilize` 优先撤离持续威胁，安全后才进食，饥饿值达到 Java 版自然恢复线 `18` 时保持安全等待恢复。当前没有伪装成已实现的常驻 `combat.defend` 循环；若未来增加持续防卫，必须作为可测试的确定性技能另行验收。
 
 抢占状态机（简化）：

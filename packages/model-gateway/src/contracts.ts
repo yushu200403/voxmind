@@ -10,7 +10,7 @@ import type { ModelAdapterId, RouteEntry } from "@voxmind/config";
 export interface ToolDef {
   name: string;
   description: string;
-  /** JSON Schema（技能 zod schema 转换而来）。 */
+  /** 工具参数 JSON Schema（通常由 Zod 契约转换而来）。 */
   parameters: Record<string, unknown>;
 }
 
@@ -35,7 +35,7 @@ export interface ChatRequest {
   messages: Msg[];
   tools?: ToolDef[];
   toolChoice?: "auto" | "required" | { name: string };
-  /** 结构化输出约束（原生 JSON 模式或强制工具实现，8.5）。 */
+  /** 结构化输出约束（原生 JSON、具名 emit 或自动 emit/正文 JSON 实现，8.5）。 */
   responseSchema?: Record<string, unknown>;
   maxTokens?: number;
   /** 供应商无关的思考强度；仅由明确声明兼容的端点映射。 */
@@ -96,6 +96,8 @@ export interface ProviderCaps {
   streaming: boolean;
   jsonMode: boolean;
   promptCache: boolean;
+  /** false 表示上游只接受 auto/省略 tool_choice，不能强制 required 或指定工具。 */
+  forcedToolChoice: boolean;
 }
 
 export interface IModelProvider {

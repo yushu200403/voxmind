@@ -16,7 +16,7 @@ You can only sleep at night or during a thunderstorm. Skipping to morning also d
 
 ## How respawn points work
 
-After successfully sleeping in a bed, the respawn point moves near that bed. If the bed is destroyed, obstructed, or otherwise unusable, death may fall back to world spawn. Whether to set a bed spawn should be decided from the current travel plan, landmarks, and item-loss risk.
+A valid bed interaction in the Overworld can normally set the respawn point near that bed; setting a respawn point and successfully skipping the whole night are not the same outcome, so use the server message and execution result as the final evidence. If the bed is destroyed, obstructed, or otherwise unusable, death may fall back to world spawn. Whether to set a bed spawn should be decided from the current travel plan, landmarks, and item-loss risk.
 
 ## Important warnings
 
