@@ -91,6 +91,133 @@ describe("通用原子交互", () => {
     expect(actionNames(rig)).toEqual(["attack"]);
   });
 
+  it("combat.engage 会装备武器、追近并完成有界反击", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "iron_sword", count: 1 }],
+        entities: [
+          {
+            id: 15,
+            kind: "zombie",
+            category: "hostile",
+            position: { x: 5, y: 64, z: 0 },
+            distance: 5,
+            health: 2,
+          },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("combat.engage", {
+      entityId: 15,
+      item: "iron_sword",
+      minHealth: 10,
+      maxHostiles: 1,
+      maxAttacks: 2,
+    });
+    expect(result.status).toBe("success");
+    if (result.status === "success") {
+      expect(result.value).toEqual({ entityId: 15, attacks: 1, resolved: true });
+    }
+    expect(actionNames(rig)).toEqual(["equip", "moveTo", "attack"]);
+  });
+
+  it("combat.engage 对当前无法安全处理的敌种直接拒绝，不冒充完整 PvP", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "iron_sword", count: 1 }],
+        entities: [
+          { id: 16, kind: "creeper", category: "hostile", position: { x: 2, y: 64, z: 0 }, distance: 2 },
+        ],
+      },
+    });
+    const result = await rig.engine.invoke("combat.engage", {
+      entityId: 16,
+      item: "iron_sword",
+      minHealth: 10,
+      maxHostiles: 1,
+      maxAttacks: 2,
+    });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("unsupported-combat:creeper");
+    } else {
+      expect.fail(`expected precondition failure, got ${JSON.stringify(result)}`);
+    }
+    expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("combat.engage 在战斗中生命跌破脱战线时停止攻击并撤退", async () => {
+    let attacked = false;
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "iron_sword", count: 1 }],
+        entities: [
+          { id: 17, kind: "zombie", category: "hostile", position: { x: 2, y: 64, z: 0 }, distance: 2, health: 20 },
+        ],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async attack(entityId, opts) {
+          const result = await act.attack(entityId, opts);
+          if (result.ok && !attacked) {
+            attacked = true;
+            handle.ctl.setSelf({ health: 8 });
+          }
+          return result;
+        },
+      }),
+    });
+    const result = await rig.engine.invoke("combat.engage", {
+      entityId: 17,
+      item: "iron_sword",
+      minHealth: 10,
+      maxHostiles: 1,
+      maxAttacks: 3,
+    });
+
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.reason.kind).toBe("interrupted-by-threat");
+    }
+    expect(actionNames(rig)).toEqual(["equip", "attack", "moveTo"]);
+  });
+
+  it("combat.engage 在追近途中受伤时不再攻击并撤退", async () => {
+    let approached = false;
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "iron_sword", count: 1 }],
+        entities: [
+          { id: 18, kind: "zombie", category: "hostile", position: { x: 5, y: 64, z: 0 }, distance: 5, health: 20 },
+        ],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async moveTo(goal, opts) {
+          const result = await act.moveTo(goal, opts);
+          if (result.ok && goal.kind === "follow" && !approached) {
+            approached = true;
+            handle.ctl.setSelf({ health: 8 });
+          }
+          return result;
+        },
+      }),
+    });
+    const result = await rig.engine.invoke("combat.engage", {
+      entityId: 18,
+      item: "iron_sword",
+      minHealth: 10,
+      maxHostiles: 1,
+      maxAttacks: 3,
+    });
+
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.reason.kind).toBe("interrupted-by-threat");
+    }
+    expect(actionNames(rig)).toEqual(["equip", "moveTo", "moveTo"]);
+  });
+
   it("item.use 可装备到副手后使用一次", async () => {
     const rig = createRig({ world: { inventory: [{ name: "shield", count: 1 }] } });
     const result = await rig.engine.invoke("item.use", { item: "shield", hand: "off-hand" });

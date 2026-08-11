@@ -52,6 +52,37 @@ const BLOCK_INTERACTION_RANGE = 4;
 const ENTITY_INTERACTION_RANGE = 3;
 const STATE_SYNC_POLL_MS = 100;
 const STATE_SYNC_POLLS = 20;
+const COMBAT_ATTACK_INTERVAL_MS = 650;
+const COMBAT_FOLLOW_RANGE = 2.5;
+const COMBAT_SAFETY_RADIUS = 24;
+
+/** 当前短时近战闭环不具备可靠的爆炸、飞行与首领应对能力。 */
+export const COMBAT_ENGAGE_UNSUPPORTED_KINDS = [
+  "creeper",
+  "warden",
+  "wither",
+  "ender_dragon",
+  "ghast",
+  "phantom",
+] as const;
+const COMBAT_ENGAGE_UNSUPPORTED_KIND_SET = new Set<string>(
+  COMBAT_ENGAGE_UNSUPPORTED_KINDS,
+);
+
+const waitAbortable = async (ctx: SkillContext, ms: number): Promise<boolean> =>
+  new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ctx.signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(false);
+    const timer = setTimeout(() => finish(true), ms);
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+  });
 
 const waitForCondition = async (
   ctx: SkillContext,
@@ -60,19 +91,7 @@ const waitForCondition = async (
   for (let i = 0; i < STATE_SYNC_POLLS; i++) {
     if (predicate()) return true;
     if (ctx.signal.aborted) return false;
-    const continued = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (value: boolean): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        ctx.signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      };
-      const onAbort = (): void => finish(false);
-      const timer = setTimeout(() => finish(true), STATE_SYNC_POLL_MS);
-      ctx.signal.addEventListener("abort", onAbort, { once: true });
-    });
+    const continued = await waitAbortable(ctx, STATE_SYNC_POLL_MS);
     if (!continued) return false;
   }
   return predicate();
@@ -416,6 +435,164 @@ const combatAttack: ISkill<CombatAttackArgs, { entityId: number; item?: string }
     return success(
       { entityId: args.entityId, ...(args.item !== undefined ? { item: args.item } : {}) },
       `已攻击实体 ${args.entityId} 一次`,
+    );
+  },
+};
+
+const combatEngageSchema = z.object({
+  entityId: z.number().int().nonnegative().describe("新鲜世界快照中的敌对实体 id"),
+  item: z.string().describe("短时迎战使用的近战武器 canonical id"),
+  minHealth: z.number().min(1).max(20).default(10).describe("低于该生命值时立即脱战撤退"),
+  maxHostiles: z.number().int().min(1).max(6).default(2).describe("安全半径内允许的最大敌对数量"),
+  maxAttacks: z.number().int().min(1).max(20).default(6).describe("本轮最多攻击次数"),
+});
+type CombatEngageArgs = z.infer<typeof combatEngageSchema>;
+
+interface CombatEngageResult {
+  entityId: number;
+  attacks: number;
+  resolved: boolean;
+}
+
+function unsupportedCombatThreat(ctx: SkillContext): string | null {
+  const hostile = ctx.world
+    .hostilesNear(COMBAT_SAFETY_RADIUS)
+    .find((candidate) => COMBAT_ENGAGE_UNSUPPORTED_KIND_SET.has(candidate.kind));
+  return hostile?.kind ?? null;
+}
+
+function combatRiskReason(ctx: SkillContext, args: CombatEngageArgs): string | null {
+  const self = ctx.world.self();
+  if (self === null) return "自身状态缺失";
+  if (self.health < args.minHealth) {
+    return `生命值 ${self.health} 低于脱战线 ${args.minHealth}`;
+  }
+  const hostiles = ctx.world.hostilesNear(COMBAT_SAFETY_RADIUS);
+  if (hostiles.length > args.maxHostiles) {
+    return `敌对数量 ${hostiles.length} 超过上限 ${args.maxHostiles}`;
+  }
+  const unsupported = unsupportedCombatThreat(ctx);
+  return unsupported === null ? null : `出现不支持的威胁 ${unsupported}`;
+}
+
+async function disengageCombat(
+  ctx: SkillContext,
+  reason: string,
+): Promise<SkillResult<never>> {
+  const nearest = ctx.world.nearestEntity({ category: "hostile", maxDist: COMBAT_SAFETY_RADIUS });
+  if (nearest === null) {
+    return failed(
+      { kind: "interrupted-by-threat", threat: reason },
+      true,
+      `短时战斗因${reason}停止；附近已无可核验敌对目标`,
+    );
+  }
+  const retreated = await fleeFrom(ctx, nearest.position);
+  if (retreated.status === "aborted") return retreated;
+  if (retreated.status === "failed") {
+    return failed(
+      { kind: "interrupted-by-threat", threat: reason },
+      true,
+      `短时战斗因${reason}停止，但撤退未完成：${retreated.observations ?? retreated.reason.kind}`,
+    );
+  }
+  return failed(
+    { kind: "interrupted-by-threat", threat: reason },
+    true,
+    `短时战斗因${reason}停止，已撤退至距威胁 ${retreated.value.distance.toFixed(1)} 格`,
+  );
+}
+
+const combatEngage: ISkill<CombatEngageArgs, CombatEngageResult> = {
+  name: "combat.engage",
+  description: "对一个普通近战敌对目标执行有界迎战：靠近、按攻击冷却反击，并在生命、数量或敌种风险越界时立即撤退。不是完整 PvP。",
+  argsSchema: combatEngageSchema,
+  tags: ["core", "reflex", "interruptible", "dangerous"],
+  preconditions(args, ctx) {
+    const self = ctx.world.self();
+    if (self === null) return preFail("self-state");
+    if (self.health < args.minHealth) return preFail(`health>=${args.minHealth}`);
+    const target = ctx.world.nearestEntity({ ids: [args.entityId] });
+    if (target === null) return err({ kind: "target-missing", target: `entity:${args.entityId}` });
+    if (target.category !== "hostile") return preFail("hostile-target");
+    if (ctx.world.hostilesNear(COMBAT_SAFETY_RADIUS).length > args.maxHostiles) {
+      return preFail(`hostiles<=${args.maxHostiles}`);
+    }
+    const unsupported = unsupportedCombatThreat(ctx);
+    if (unsupported !== null) return preFail(`unsupported-combat:${unsupported}`);
+    return heldItemPrecheck(ctx, args.item);
+  },
+  async run(args, ctx) {
+    if (ctx.signal.aborted) return cancelled();
+    const equipped = await ctx.act.equip(args.item, "hand", { signal: ctx.signal });
+    if (!equipped.ok) return fromAct(ctx, equipped.error);
+    let attacks = 0;
+    while (attacks < args.maxAttacks) {
+      if (ctx.signal.aborted) return cancelled();
+      const risk = combatRiskReason(ctx, args);
+      if (risk !== null) return disengageCombat(ctx, risk);
+
+      let target = ctx.world.nearestEntity({ ids: [args.entityId] });
+      if (target === null) {
+        return success(
+          { entityId: args.entityId, attacks, resolved: true },
+          `目标已离开或被击败，短时迎战完成（攻击 ${attacks} 次）`,
+        );
+      }
+      if (target.category !== "hostile") {
+        return failed({ kind: "precondition", missing: "hostile-target" }, false);
+      }
+      if (target.distance > ENTITY_INTERACTION_RANGE) {
+        const moved = await ctx.act.moveTo(
+          { kind: "follow", entityId: args.entityId, range: COMBAT_FOLLOW_RANGE },
+          { signal: ctx.signal, timeoutMs: 2000 },
+        );
+        if (!moved.ok) return fromAct(ctx, moved.error);
+        target = ctx.world.nearestEntity({ ids: [args.entityId] });
+        if (target === null) {
+          return success(
+            { entityId: args.entityId, attacks, resolved: true },
+            `追近过程中目标已离开或被其他来源消灭`,
+          );
+        }
+        if (target.category !== "hostile") {
+          return failed({ kind: "precondition", missing: "hostile-target" }, false);
+        }
+        if (target.distance > ENTITY_INTERACTION_RANGE) {
+          return failed(
+            {
+              kind: "out-of-range",
+              distance: target.distance,
+              maxDistance: ENTITY_INTERACTION_RANGE,
+              target: target.position,
+            },
+            true,
+            "追近后目标仍超出攻击范围",
+          );
+        }
+        const riskAfterMove = combatRiskReason(ctx, args);
+        if (riskAfterMove !== null) return disengageCombat(ctx, riskAfterMove);
+      }
+      const attacked = await ctx.act.attack(args.entityId, { signal: ctx.signal });
+      if (!attacked.ok) return fromAct(ctx, attacked.error);
+      attacks += 1;
+      ctx.reportProgress({
+        percent: Math.round((attacks / args.maxAttacks) * 100),
+        note: `短时迎战已攻击 ${attacks}/${args.maxAttacks} 次`,
+      });
+      if (ctx.world.nearestEntity({ ids: [args.entityId] }) === null) {
+        return success(
+          { entityId: args.entityId, attacks, resolved: true },
+          `目标已被击败或离开，短时迎战完成（攻击 ${attacks} 次）`,
+        );
+      }
+      if (attacks < args.maxAttacks && !(await waitAbortable(ctx, COMBAT_ATTACK_INTERVAL_MS))) {
+        return cancelled();
+      }
+    }
+    return success(
+      { entityId: args.entityId, attacks, resolved: false },
+      `已完成 ${attacks} 次有界反击，目标仍存在；停止连击并交回认知层重新评估`,
     );
   },
 };
@@ -1301,6 +1478,7 @@ export const BUILTIN_SKILL_NAMES = [
   "block.interact",
   "entity.interact",
   "combat.attack",
+  "combat.engage",
   "item.use",
   "nav.goto",
   "nav.returnHome",
@@ -1325,6 +1503,7 @@ export function registerBuiltinSkills(registry: ISkillRegistry): void {
   registry.register(toRegistrable(blockInteract));
   registry.register(toRegistrable(entityInteract));
   registry.register(toRegistrable(combatAttack));
+  registry.register(toRegistrable(combatEngage));
   registry.register(toRegistrable(itemUse));
   registry.register(toRegistrable(navGoto));
   registry.register(toRegistrable(navReturnHome));

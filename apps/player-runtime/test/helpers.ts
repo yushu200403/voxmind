@@ -218,6 +218,7 @@ export interface RigOpts {
   /** 各 routeKey 应答脚本（与默认脚本合并，同名覆盖）。 */
   scripts?: Record<string, ScriptStep[]>;
   configOverrides?: Record<string, unknown>;
+  requestProcessShutdown?: (reason: string) => void;
 }
 
 export interface Rig {
@@ -272,6 +273,9 @@ export function createRig(opts?: RigOpts): Rig {
     knowledge: testKnowledge(),
     sleeper: immediateSleeper,
     connectBackoffMs: 1,
+    ...(opts?.requestProcessShutdown !== undefined
+      ? { requestProcessShutdown: opts.requestProcessShutdown }
+      : {}),
   });
 
   return { runtime, parent, fake, stores, clock, config, logs };

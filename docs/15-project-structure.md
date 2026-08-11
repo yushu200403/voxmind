@@ -34,7 +34,7 @@ voxmind/
 │
 ├─ apps/                        # 可运行进程（组装层）
 │  ├─ control-plane/            # Orchestrator + REST/WS API + 集中 Model Gateway
-│  ├─ web-ui/                   # 前端 SPA（TS + 框架 + i18n）
+│  ├─ web-ui/                   # 前端 SPA（React + Vite + TS + i18next；hash 路由，无 router 库）
 │  ├─ player-runtime/           # 单个 AI 玩家进程入口（组装 L0..L7）
 │  └─ runtime-host/             # 监督并 fork 多个 player-runtime 子进程
 │

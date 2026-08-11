@@ -5,4 +5,9 @@
  */
 export * from "./contracts";
 export { createSkillRegistry, createSkillEngine, toRegistrable } from "./engine";
-export { registerBuiltinSkills, BUILTIN_SKILL_NAMES, LOG_NAMES } from "./builtin";
+export {
+  registerBuiltinSkills,
+  BUILTIN_SKILL_NAMES,
+  COMBAT_ENGAGE_UNSUPPORTED_KINDS,
+  LOG_NAMES,
+} from "./builtin";

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { useFocusTrap } from "../use-focus-trap";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   const titleId = useId();
   const messageId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useFocusTrap<HTMLElement>(open);
 
   useEffect(() => {
     if (!open) return;
@@ -47,6 +49,7 @@ export function ConfirmDialog({
       }}
     >
       <section
+        ref={dialogRef}
         className="dialog confirm-dialog"
         role="alertdialog"
         aria-modal="true"

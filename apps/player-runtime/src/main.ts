@@ -95,6 +95,7 @@ async function main(): Promise<void> {
     promptsDir: path.resolve(REPO_ROOT, "prompts"),
     playerDir,
     sleeper: realSleeper,
+    requestProcessShutdown: shutdown,
   });
 
   let tickMs = config.current().gatekeeper.schedulerTickMs;
@@ -108,7 +109,7 @@ async function main(): Promise<void> {
   });
 
   let exiting = false;
-  const shutdown = (reason: string): void => {
+  function shutdown(reason: string): void {
     if (exiting) return;
     exiting = true;
     const force = setTimeout(() => {
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
       }
       process.exit(0);
     });
-  };
+  }
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   // 父进程死亡/通道关闭：不留孤儿进程

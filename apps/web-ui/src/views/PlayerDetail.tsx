@@ -3,9 +3,18 @@
  * + 实时状态面板（WS state 频道）+ 统计面板（GET stats 一次 + WS stats 实时覆盖）
  * + 决策追踪列表（GET traces + WS 增量，默认摘要、点开 <details> 看完整 JSON）
  * + 指令/聊天输入 + 返回。
+ * 四个面板支持一键放大铺满工作区（偏好存 localStorage），追踪列表支持暂停自动更新。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   api,
@@ -26,13 +35,36 @@ import {
 } from "../api";
 import { useToast } from "./Toast";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { StatBar, StatusBadge } from "./widgets";
+import { PanelHeading, PanelMaximizeButton, StatBar, StatusBadge } from "./widgets";
 import { PlayerScene3DCard } from "../three/lazy";
 import { useAuth } from "../auth";
 import { formatTraceAction, formatTraceTrigger } from "../trace-format";
 
 const MAX_TRACES = 200;
 const TOP_ITEMS = 10;
+
+/** 可放大的面板；与 shell.css 的 .detail-workspace[data-maximized="…"] 选择器一一对应。 */
+type PanelId = "scene" | "state" | "traces" | "stats";
+const PANEL_IDS: readonly PanelId[] = ["scene", "state", "traces", "stats"];
+const MAXIMIZED_STORAGE_KEY = "voxmind.detail.maximized";
+
+function readMaximized(): PanelId | null {
+  try {
+    const raw = window.localStorage.getItem(MAXIMIZED_STORAGE_KEY);
+    return PANEL_IDS.find((id) => id === raw) ?? null;
+  } catch {
+    return null; // 隐私模式下 localStorage 不可用，退回默认四宫格
+  }
+}
+
+function writeMaximized(panel: PanelId | null): void {
+  try {
+    if (panel === null) window.localStorage.removeItem(MAXIMIZED_STORAGE_KEY);
+    else window.localStorage.setItem(MAXIMIZED_STORAGE_KEY, panel);
+  } catch {
+    // 布局偏好写入失败不影响功能，忽略
+  }
+}
 
 interface Props {
   ws: WsClient;
@@ -50,6 +82,17 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [stats, setStats] = useState<PlayerStats | null>(null);
   const [tokenUsage, setTokenUsage] = useState<PlayerTokenUsage | null>(null);
+  const [maximized, setMaximized] = useState<PanelId | null>(() => readMaximized());
+
+  /**
+   * 追踪列表是否跟随最新：新条目插在顶部会把用户正在看的内容顶下去，
+   * 暂停后新条目先进缓冲区，恢复时一次性合并。
+   * followingRef 供 WS 回调同步读取，避免订阅 effect 依赖 following 而反复重订。
+   */
+  const [following, setFollowing] = useState(true);
+  const followingRef = useRef(true);
+  const pendingRef = useRef<TraceItem[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
 
   const reportError = useCallback(
     (err: unknown) => {
@@ -72,6 +115,8 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
     api
       .getTraces(playerId)
       .then((list) => {
+        pendingRef.current = [];
+        setPendingCount(0);
         setTraces(sortTraces(list));
       })
       .catch(reportError);
@@ -124,11 +169,13 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         }
       } else if (ev.channel.endsWith(":traces")) {
         const item = normalizeTrace(ev.payload);
-        if (item !== null) {
-          setTraces((cur) =>
-            sortTraces([item, ...cur.filter((x) => x.id !== item.id)]).slice(0, MAX_TRACES),
-          );
+        if (item === null) return;
+        if (followingRef.current) {
+          setTraces((cur) => mergeTraces(cur, [item]));
+          return;
         }
+        pendingRef.current = mergeTraces(pendingRef.current, [item]);
+        setPendingCount(pendingRef.current.length);
       } else if (ev.channel.endsWith(":stats")) {
         const next = normalizePlayerStats(ev.payload);
         if (next !== null) setStats(next); // 整份覆盖（stats 是累计快照，非增量）
@@ -160,6 +207,38 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
     [isAdmin, refreshPlayer, reportError, t, toast],
   );
 
+  const toggleMaximized = useCallback((panel: PanelId) => {
+    setMaximized((current) => {
+      const next = current === panel ? null : panel;
+      writeMaximized(next);
+      return next;
+    });
+  }, []);
+
+  const pauseFollow = useCallback(() => {
+    followingRef.current = false;
+    setFollowing(false);
+  }, []);
+
+  const resumeFollow = useCallback(() => {
+    followingRef.current = true;
+    const pending = pendingRef.current;
+    pendingRef.current = [];
+    setPendingCount(0);
+    setFollowing(true);
+    if (pending.length > 0) setTraces((cur) => mergeTraces(cur, pending));
+  }, []);
+
+  const panelAction = (panel: PanelId, label: string) => (
+    <PanelMaximizeButton
+      active={maximized === panel}
+      panelLabel={label}
+      onToggle={() => {
+        toggleMaximized(panel);
+      }}
+    />
+  );
+
   return (
     <main className="page page-detail">
       <header className="page-titlebar detail-titlebar">
@@ -170,6 +249,20 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
           {player !== null ? <StatusBadge status={player.status} /> : null}
           <h1>{player?.name ?? playerId}</h1>
         </div>
+        {/* 放大态的兜底出口：某个面板（如 3D chunk 加载失败）可能整体不渲染，
+            此时面板内的还原按钮也不存在，必须有一个面板外的入口能回到四宫格。 */}
+        {maximized !== null ? (
+          <button
+            type="button"
+            className="btn detail-restore"
+            onClick={() => {
+              setMaximized(null);
+              writeMaximized(null);
+            }}
+          >
+            {t("detail.panel.restoreAll")}
+          </button>
+        ) : null}
         <ControlBar
           status={player?.status}
           playerName={player?.name ?? playerId}
@@ -180,11 +273,18 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         />
       </header>
 
-      <div className="detail-workspace">
-        <PlayerScene3DCard key={playerId} playerId={playerId} player={player} />
+      <div className="detail-workspace" data-maximized={maximized ?? undefined}>
+        <PlayerScene3DCard
+          key={playerId}
+          playerId={playerId}
+          player={player}
+          headerAction={panelAction("scene", t("three.title"))}
+        />
 
         <section className="sheet-panel state-panel">
-          <h2 className="panel-heading">{t("detail.stateTitle")}</h2>
+          <PanelHeading title={t("detail.stateTitle")}>
+            {panelAction("state", t("detail.stateTitle"))}
+          </PanelHeading>
           {player === null ? (
             <p className="sheet-message">{t("common.loading")}</p>
           ) : (
@@ -214,7 +314,9 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
                 </div>
                 <div>
                   <dt>{t("players.goal")}</dt>
-                  <dd>{player.currentGoal ?? t("common.none")}</dd>
+                  <dd title={player.currentGoal ?? undefined}>
+                    {player.currentGoal ?? t("common.none")}
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -239,20 +341,37 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
         </section>
 
         <section className="sheet-panel traces-panel">
-          <h2 className="panel-heading">{t("detail.tracesTitle")}</h2>
+          <PanelHeading title={t("detail.tracesTitle")}>
+            <button
+              type="button"
+              className="btn btn-compact trace-follow"
+              aria-pressed={following}
+              aria-label={t(
+                following ? "detail.trace.followPause" : "detail.trace.followResume",
+              )}
+              onClick={following ? pauseFollow : resumeFollow}
+            >
+              {following
+                ? t("detail.trace.following")
+                : pendingCount > 0
+                  ? t("detail.trace.pausedPending", { n: String(pendingCount) })
+                  : t("detail.trace.paused")}
+            </button>
+            {panelAction("traces", t("detail.tracesTitle"))}
+          </PanelHeading>
           {traces.length === 0 ? (
             <p className="sheet-message">{t("detail.tracesEmpty")}</p>
           ) : (
-            <div className="trace-table-shell" role="table">
-              <div className="trace-table-head" role="rowgroup">
-                <div className="trace-table-header" role="row">
-                  <span role="columnheader">{t("detail.trace.time")}</span>
-                  <span role="columnheader">{t("detail.trace.trigger")}</span>
-                  <span role="columnheader">{t("detail.trace.decision")}</span>
-                  <span role="columnheader">{t("detail.trace.next")}</span>
+            <div className="trace-table-shell">
+              <div className="trace-table-head">
+                <div className="trace-table-header" aria-hidden="true">
+                  <span>{t("detail.trace.time")}</span>
+                  <span>{t("detail.trace.trigger")}</span>
+                  <span>{t("detail.trace.decision")}</span>
+                  <span>{t("detail.trace.next")}</span>
                 </div>
               </div>
-              <ol className="trace-list" role="rowgroup">
+              <ol className="trace-list">
                 {traces.map((tr) => (
                   <TraceRow key={tr.id} trace={tr} />
                 ))}
@@ -261,7 +380,11 @@ export function PlayerDetail({ ws, playerId, initial, onBack }: Props) {
           )}
         </section>
 
-        <StatsPanel stats={stats} tokenUsage={tokenUsage} />
+        <StatsPanel
+          stats={stats}
+          tokenUsage={tokenUsage}
+          headerAction={panelAction("stats", t("detail.statsTitle"))}
+        />
       </div>
     </main>
   );
@@ -390,9 +513,11 @@ function ControlBar({ status, playerName, canWrite, onAction }: ControlBarProps)
 function StatsPanel({
   stats,
   tokenUsage,
+  headerAction,
 }: {
   stats: PlayerStats | null;
   tokenUsage: PlayerTokenUsage | null;
+  headerAction: ReactNode;
 }) {
   const { t } = useTranslation();
 
@@ -405,7 +530,7 @@ function StatsPanel({
 
   return (
     <section className="sheet-panel stats-panel">
-      <h2 className="panel-heading">{t("detail.statsTitle")}</h2>
+      <PanelHeading title={t("detail.statsTitle")}>{headerAction}</PanelHeading>
       <div className="stats-content">
         <h3 className="stats-subhead stats-subhead-first">{t("detail.stats.tokenUsage")}</h3>
         {tokenUsage === null ? (
@@ -461,7 +586,9 @@ function StatsPanel({
                 {stats.advancements.map((a) => (
                   <li key={a.id} className="adv-row">
                     <span className="adv-title">{a.title}</span>
-                    <span className="adv-time">{fmtTime(a.achievedAt)}</span>
+                    <span className="adv-time" title={fmtTime(a.achievedAt)}>
+                      {fmtTime(a.achievedAt)}
+                    </span>
                   </li>
                 ))}
               </ol>
@@ -571,6 +698,13 @@ function sortTraces(list: TraceItem[]): TraceItem[] {
   return [...list].sort((a, b) => b.seq - a.seq || b.ts - a.ts);
 }
 
+/** 按 id 去重后重排并截断到 MAX_TRACES（用于 WS 增量与暂停缓冲区的合并）。 */
+function mergeTraces(current: readonly TraceItem[], incoming: readonly TraceItem[]): TraceItem[] {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  for (const item of incoming) byId.set(item.id, item);
+  return sortTraces([...byId.values()]).slice(0, MAX_TRACES);
+}
+
 function summaryText(summary: Record<string, unknown>, keys: string[]): string {
   for (const k of keys) {
     const v = summary[k];
@@ -584,18 +718,32 @@ function summaryText(summary: Record<string, unknown>, keys: string[]): string {
 function TraceRow({ trace }: { trace: TraceItem }) {
   const { t } = useTranslation();
   const time = trace.ts > 0 ? new Date(trace.ts).toLocaleTimeString() : "—";
+  const trigger = formatTraceTrigger(trace, t);
+  const decision = summaryText(trace.summary, [
+    "decision",
+    "reasoningDigest",
+    "digest",
+    "summary",
+  ]);
+  const next = formatTraceAction(trace, t);
+  // <details>/<summary> 不能承载表格语义，视觉表头 aria-hidden，
+  // 由 summary 的 aria-label 提供「字段名: 值」的完整朗读内容。
+  const srLabel = [
+    `${t("detail.trace.time")}: ${time}`,
+    `${t("detail.trace.trigger")}: ${trigger}`,
+    `${t("detail.trace.decision")}: ${decision}`,
+    `${t("detail.trace.next")}: ${next}`,
+  ].join("; ");
   return (
-    <li className="trace-row" role="row">
+    <li className="trace-row">
       <details>
-        <summary>
-          <span className="trace-time" role="cell">
+        <summary aria-label={srLabel}>
+          <span className="trace-time" title={trace.ts > 0 ? fmtTime(trace.ts) : undefined}>
             {time}
           </span>
-          <span role="cell">{formatTraceTrigger(trace, t)}</span>
-          <span role="cell">
-            {summaryText(trace.summary, ["decision", "reasoningDigest", "digest", "summary"])}
-          </span>
-          <span role="cell">{formatTraceAction(trace, t)}</span>
+          <span title={trigger}>{trigger}</span>
+          <span title={decision}>{decision}</span>
+          <span title={next}>{next}</span>
         </summary>
         <div className="trace-detail">
           <em>{t("detail.trace.detail")}</em>

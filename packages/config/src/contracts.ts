@@ -239,6 +239,20 @@ export const AppConfigSchema = z.object({
       decisionOutputReserveTokens: z.number().int().positive().default(1536),
       researchMaxToolSteps: z.number().int().positive().default(2),
       researchMaxModelRounds: z.number().int().min(2).default(3),
+      /** 低频生成反射策略；紧急事件仍由本地规则同步执行。 */
+      reflexPolicyEnabled: z.boolean().default(true),
+      reflexPolicyDebounceMs: z.number().int().min(0).max(60_000).default(5000),
+      reflexPolicyMinIntervalSec: z.number().positive().max(3600).default(60),
+      reflexPolicyTtlSec: z.number().positive().max(3600).default(300),
+      /** 水肺效果至少剩余这些 tick 才允许抑制普通上浮反射。 */
+      reflexPolicyWaterBreathingSafetyTicks: z.number().int().min(20).max(6000).default(200),
+      /** 即使有水肺效果，氧气低于或等于该值仍执行硬上浮。 */
+      reflexPolicyEmergencyAir: z.number().int().min(1).max(179).default(60),
+      /** 策略 Agent 无权降低的本地迎战安全线。 */
+      reflexPolicyHardMinHealth: z.number().min(1).max(20).default(10),
+      reflexPolicyHardMaxHostiles: z.number().int().min(1).max(6).default(2),
+      reflexPolicyCombatMaxAttacks: z.number().int().min(1).max(20).default(6),
+      reflexPolicyCombatTimeoutSec: z.number().positive().min(2).max(30).default(10),
       /** 连续无事件条件等待从第几次开始延长。 */
       unconditionalWaitBackoffStartCount: z.number().int().positive().default(2),
       unconditionalWaitBackoffMultiplier: z.number().min(1).max(4).default(2),
@@ -259,6 +273,13 @@ export const AppConfigSchema = z.object({
           code: "custom",
           path: ["researchMaxToolSteps"],
           message: "researchMaxToolSteps 必须小于 researchMaxModelRounds，以保留研究收束轮",
+        });
+      }
+      if (cfg.reflexPolicyTtlSec < cfg.reflexPolicyMinIntervalSec) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["reflexPolicyTtlSec"],
+          message: "reflexPolicyTtlSec 不能小于 reflexPolicyMinIntervalSec",
         });
       }
       if (cfg.decisionOutputReserveTokens >= cfg.maxDecisionTokens) {

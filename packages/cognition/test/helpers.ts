@@ -21,9 +21,11 @@ import {
   type ILogger,
   type ItemReq,
   type ItemStack,
+  type InventoryState,
   type LogContext,
   type LogLevel,
   type Result,
+  type SelfState,
   type VoxEvent,
 } from "@voxmind/core";
 import { loadConfig, type IConfigStore, type RouteEntry } from "@voxmind/config";
@@ -207,11 +209,39 @@ export interface PerceptionStub {
   projector: ISnapshotProjector;
   setInventory(items: ItemStack[]): void;
   setHostiles(hs: EntityObs[]): void;
+  setSelf(patch: Partial<SelfState>): void;
 }
 
-export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?: EntityObs[] }): PerceptionStub {
+export function createPerceptionStub(init?: {
+  inventory?: ItemStack[];
+  hostiles?: EntityObs[];
+  self?: Partial<SelfState>;
+  armor?: InventoryState["armor"];
+  heldItem?: ItemStack;
+}): PerceptionStub {
   let items: ItemStack[] = init?.inventory ?? [];
   let hostiles: EntityObs[] = init?.hostiles ?? [];
+  let self: SelfState = {
+    position: { x: 0, y: 64, z: 0 },
+    velocity: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    health: 20,
+    food: 18,
+    saturation: 5,
+    air: 300,
+    xpLevel: 0,
+    onGround: true,
+    inWater: false,
+    inLava: false,
+    effects: [],
+    gameMode: "survival",
+    isSleeping: false,
+    dimension: "overworld",
+    ...init?.self,
+  };
+  const armor = init?.armor ?? {};
+  const heldItem = init?.heldItem;
 
   const snap = (profile: Snapshot["profile"]): Snapshot => ({
     profile,
@@ -222,24 +252,7 @@ export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?
   });
 
   const query: IPerceptionQuery = {
-    self: () => ({
-      position: { x: 0, y: 64, z: 0 },
-      velocity: { x: 0, y: 0, z: 0 },
-      yaw: 0,
-      pitch: 0,
-      health: 20,
-      food: 18,
-      saturation: 5,
-      air: 300,
-      xpLevel: 0,
-      onGround: true,
-      inWater: false,
-      inLava: false,
-      effects: [],
-      gameMode: "survival",
-      isSleeping: false,
-      dimension: "overworld",
-    }),
+    self: () => ({ ...self, effects: self.effects.map((effect) => ({ ...effect })) }),
     env: () => ({
       timeOfDay: 6_000,
       phase: "day",
@@ -253,7 +266,12 @@ export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?
     blocksInRadius: () => [],
     nearestEntity: () => null,
     hostilesNear: (r) => hostiles.filter((h) => h.distance <= r),
-    inventory: () => ({ items, freeSlots: 36 - items.length, armor: {} }),
+    inventory: () => ({
+      items,
+      freeSlots: 36 - items.length,
+      armor,
+      ...(heldItem !== undefined ? { heldItem } : {}),
+    }),
     hasItems: (req) => {
       const counts = new Map<string, number>();
       for (const it of items) counts.set(it.name, (counts.get(it.name) ?? 0) + it.count);
@@ -277,6 +295,9 @@ export function createPerceptionStub(init?: { inventory?: ItemStack[]; hostiles?
     },
     setHostiles: (v) => {
       hostiles = v;
+    },
+    setSelf: (patch) => {
+      self = { ...self, ...patch };
     },
   };
 }
@@ -336,10 +357,15 @@ export interface RigOpts {
   gate?: Steps;
   persona?: Steps;
   research?: Steps;
+  reflex?: Steps;
   gatekeeperCfg?: Record<string, unknown>;
   cognitionCfg?: Record<string, unknown>;
   owners?: string[];
   inventory?: ItemStack[];
+  hostiles?: EntityObs[];
+  self?: Partial<SelfState>;
+  armor?: InventoryState["armor"];
+  heldItem?: ItemStack;
   serverCommandError?: string;
 }
 
@@ -362,6 +388,7 @@ export interface CogRig {
   fpGate: FakeProviderHandle;
   fpPersona: FakeProviderHandle;
   fpResearch: FakeProviderHandle;
+  fpReflex: FakeProviderHandle;
   traces: DecisionTrace[];
   says: string[];
   serverCommands: string[];
@@ -385,7 +412,13 @@ export function createRig(opts?: RigOpts): CogRig {
 
   const stores = createInMemoryPlayerStores();
   const knowledge = testKnowledge();
-  const perception = createPerceptionStub({ inventory: opts?.inventory ?? [] });
+  const perception = createPerceptionStub({
+    inventory: opts?.inventory ?? [],
+    hostiles: opts?.hostiles ?? [],
+    ...(opts?.self !== undefined ? { self: opts.self } : {}),
+    ...(opts?.armor !== undefined ? { armor: opts.armor } : {}),
+    ...(opts?.heldItem !== undefined ? { heldItem: opts.heldItem } : {}),
+  });
 
   const skillRegistry = createSkillRegistry();
   registerBuiltinSkills(skillRegistry);
@@ -410,6 +443,24 @@ export function createRig(opts?: RigOpts): CogRig {
   const fpResearch = createFakeProvider("fp-research", {
     steps: opts?.research ?? [{ kind: "structured", value: { summary: "无", confidence: 0.1, sources: [] } }],
   });
+  const fpReflex = createFakeProvider("fp-reflex", {
+    steps: opts?.reflex ?? [
+      {
+        kind: "structured",
+        value: {
+          combat: {
+            stance: "avoid",
+            minHealth: 16,
+            maxHostiles: 1,
+            engageKinds: [],
+            avoidKinds: [],
+          },
+          underwater: { honorWaterBreathing: true, minRemainingTicks: 200 },
+          rationale: "测试基座默认采用保守策略",
+        },
+      },
+    ],
+  });
 
   const store = unwrapOk(
     loadConfig({
@@ -426,10 +477,14 @@ export function createRig(opts?: RigOpts): CogRig {
               gatekeeper: route("fp-gate"),
               "chat-persona": route("fp-persona"),
               research: route("fp-research"),
+              "reflex-policy": route("fp-reflex"),
             },
           },
           ...(opts?.gatekeeperCfg !== undefined ? { gatekeeper: opts.gatekeeperCfg } : {}),
-          ...(opts?.cognitionCfg !== undefined ? { cognition: opts.cognitionCfg } : {}),
+          cognition: {
+            reflexPolicyEnabled: opts?.reflex !== undefined,
+            ...(opts?.cognitionCfg ?? {}),
+          },
         },
       ],
     }),
@@ -446,6 +501,7 @@ export function createRig(opts?: RigOpts): CogRig {
       "fp-gate": fpGate,
       "fp-persona": fpPersona,
       "fp-research": fpResearch,
+      "fp-reflex": fpReflex,
     },
   });
 
@@ -507,6 +563,7 @@ export function createRig(opts?: RigOpts): CogRig {
     fpGate,
     fpPersona,
     fpResearch,
+    fpReflex,
     traces,
     says,
     serverCommands,

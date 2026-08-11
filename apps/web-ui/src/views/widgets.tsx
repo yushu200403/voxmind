@@ -1,7 +1,8 @@
 /**
- * 小组件：运行状态标记与生命/饱食度进度条。
+ * 小组件：运行状态标记、生命/饱食度进度条、面板标题栏与面板开关按钮。
  * @doc docs/11-web-ui-api.md#114-前端-spa-功能
  */
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { PlayerStatus } from "../api";
 
@@ -40,5 +41,44 @@ export function StatBar({ label, value, max, kind }: StatBarProps) {
         {displayValue === undefined ? t("common.none") : `${displayValue}/${String(max)}`}
       </span>
     </div>
+  );
+}
+
+/** 面板标题栏：标题 + 右侧操作区（放大/还原、跟随开关等）。 */
+export function PanelHeading({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <header className="panel-heading">
+      <h2>{title}</h2>
+      {children !== undefined ? <div className="panel-actions">{children}</div> : null}
+    </header>
+  );
+}
+
+/**
+ * 面板放大/还原按钮：详情页四宫格在中小屏幕上每格都太矮，
+ * 一键把当前面板铺满工作区，再点一次还原。
+ */
+export function PanelMaximizeButton({
+  active,
+  panelLabel,
+  onToggle,
+}: {
+  active: boolean;
+  panelLabel: string;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      className="btn btn-compact"
+      aria-pressed={active}
+      aria-label={t(active ? "detail.panel.restoreOf" : "detail.panel.maximizeOf", {
+        panel: panelLabel,
+      })}
+      onClick={onToggle}
+    >
+      {t(active ? "detail.panel.restore" : "detail.panel.maximize")}
+    </button>
   );
 }

@@ -196,10 +196,16 @@
   border-width: 0 0 0 1px;
 }
 
+/* 详情标题栏：返回、玩家标识、放大态兜底出口、右侧控制按钮。 */
 .detail-titlebar {
   min-height: 54px;
   display: grid;
-  grid-template-columns: auto minmax(140px, 1fr) auto;
+  grid-template-columns: auto minmax(140px, 1fr) auto auto;
+}
+
+.detail-titlebar > .detail-restore {
+  min-width: 128px;
+  border-width: 0 0 0 1px;
 }
 
 .detail-titlebar > .btn:first-child {
@@ -233,15 +239,20 @@
   background: var(--surface-muted);
 }
 
+/* 概览格同时是状态筛选入口（button），背景显式声明以覆盖 base.css 的按钮底色 */
 .summary-cell {
   min-width: 0;
   min-height: 58px;
-  border-right: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-width: 0 1px 0 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 9px 12px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  text-align: left;
   text-transform: uppercase;
 }
 
@@ -250,6 +261,103 @@
 }
 
 .summary-cell:last-child {
+  border-right: 0;
+}
+
+.summary-cell:hover {
+  background: var(--surface-hover);
+}
+
+.summary-cell[data-active="true"] {
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+}
+
+.summary-cell[data-active="true"]:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* 搜索 / 状态筛选 / 排序条：沿用顶栏字段的 1px 分隔 + 全大写标签版式 */
+.filter-strip {
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  background: var(--surface-subtle);
+}
+
+.filter-field {
+  min-width: 0;
+  min-height: 42px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  background: var(--surface-subtle);
+}
+
+.filter-field > span {
+  padding: 0 8px;
+  white-space: nowrap;
+  opacity: var(--muted-opacity);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.filter-field input,
+.filter-field select {
+  align-self: stretch;
+  min-width: 0;
+  border-width: 0 0 0 1px;
+  background: var(--paper);
+}
+
+.filter-field input {
+  padding: 0 9px;
+}
+
+/* 关掉 search 类型的原生外观，避免浏览器自带内边距/圆角破坏方头版式 */
+.filter-field input[type="search"] {
+  appearance: none;
+}
+
+.filter-field select {
+  min-width: 128px;
+  padding: 0 26px 0 9px;
+}
+
+.filter-search {
+  flex: 1 1 240px;
+}
+
+.filter-search input {
+  flex: 1;
+}
+
+.filter-count {
+  min-height: 42px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: var(--surface-subtle);
+  white-space: nowrap;
+  opacity: var(--muted-opacity);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.filter-strip > .btn {
+  min-height: 42px;
+  border-width: 0 1px 0 0;
+}
+
+.filter-dir {
+  min-width: 44px;
+}
+
+.filter-strip > :last-child {
   border-right: 0;
 }
 
@@ -280,6 +388,7 @@
 .state-content,
 .scene-readout,
 .detail-controls,
+.detail-workspace,
 .dialog,
 .trace-detail pre {
   min-width: 0;
@@ -298,6 +407,7 @@
   .state-content,
   .scene-readout,
   .detail-controls,
+  .detail-workspace,
   .dialog,
   .trace-detail pre
 )::-webkit-scrollbar {
@@ -314,6 +424,7 @@
   .state-content,
   .scene-readout,
   .detail-controls,
+  .detail-workspace,
   .dialog,
   .trace-detail pre
 )::-webkit-scrollbar-track {
@@ -330,6 +441,7 @@
   .state-content,
   .scene-readout,
   .detail-controls,
+  .detail-workspace,
   .dialog,
   .trace-detail pre
 )::-webkit-scrollbar-thumb {
@@ -346,6 +458,7 @@
   .state-content,
   .scene-readout,
   .detail-controls,
+  .detail-workspace,
   .dialog,
   .trace-detail pre
 )::-webkit-scrollbar-thumb:hover {
@@ -361,6 +474,7 @@
   .state-content,
   .scene-readout,
   .detail-controls,
+  .detail-workspace,
   .dialog,
   .trace-detail pre
 )::-webkit-scrollbar-corner {
@@ -398,6 +512,29 @@
   grid-row: 2;
 }
 
+/*
+ * 面板放大：四宫格在中小屏幕上每格都太矮，放大后当前面板铺满工作区，
+ * 其余面板隐藏（其数据订阅不受影响，还原即恢复显示）。
+ */
+.detail-workspace[data-maximized] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.detail-workspace[data-maximized] > .scene-panel,
+.detail-workspace[data-maximized] > .sheet-panel {
+  grid-column: 1;
+  grid-row: 1;
+  border-right: 0;
+}
+
+.detail-workspace[data-maximized="scene"] > :not(.scene-panel),
+.detail-workspace[data-maximized="state"] > :not(.state-panel),
+.detail-workspace[data-maximized="traces"] > :not(.traces-panel),
+.detail-workspace[data-maximized="stats"] > :not(.stats-panel) {
+  display: none;
+}
+
 .sheet-panel,
 .scene-panel {
   min-width: 0;
@@ -429,6 +566,16 @@
 .panel-heading {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* 长标题省略，保证右侧操作区始终可见可点 */
+.panel-heading > h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .panel-titlebar {
@@ -436,4 +583,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+/* 面板标题栏右侧操作区：观测状态标记、追踪跟随开关、放大/还原 */
+.panel-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }

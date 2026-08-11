@@ -12,7 +12,8 @@
  *    经 ToolRegistry 最小权限；最终 DecisionOutput 结构化校验；goalOps 原子应用；
  *    nextAction=skill → 接地闸 guard.check → skillEngine.invoke（引擎外提交制）；
  *    nextAction=server_command → chat.command + 审计；wait → 定时器/事件双出口；
- *  - 反射：REFLEX 直接 skillEngine.invoke(priority:'reflex')，结束后必触发一轮新决策；
+ *  - 反射：低频 reflex-policy Agent 生成有 TTL 的策略；热路径只同步读取缓存，硬底线与
+ *    保守降级始终由本地代码执行。REFLEX 直接 skillEngine.invoke(priority:'reflex')；
  *  - 决策失败（模型层）：维持现状 + 退避重试，连环失败发 health.stuck(model-layer)；
  *  - 追踪：每决策一条 DecisionTrace → traceSink（player-runtime 经遥测上报控制面持久化）。
  */
@@ -30,6 +31,7 @@ import { createGatekeeper } from "./gatekeeper";
 import { createGoalStack } from "./goal-stack";
 import { createMainBrain } from "./main-brain";
 import { loadPrompts } from "./prompts";
+import { createReflexPolicyAgent } from "./reflex-policy";
 import { classifySkillInterruption } from "./skill-failure";
 import { createSituationScheduler, type SituationScheduler } from "./situation-scheduler";
 import { createToolRegistry } from "./tool-registry";
@@ -84,6 +86,29 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
 
   const digest = createDigestBuffer({ maxEntries: () => deps.config().gatekeeper.maxDigestEntries });
   const goalStack = createGoalStack({ repo: deps.goalRepo });
+
+  const reflexPolicy = createReflexPolicyAgent({
+    router: deps.router,
+    perception: deps.perceptionQuery,
+    config: deps.config,
+    clock: deps.clock,
+    logger,
+    playerId: deps.playerId,
+    systemPrompt: prompts.reflexPolicy,
+    onUpdated: (policy, sourceRoute) => {
+      const summary = `反射策略已更新（${sourceRoute}）：战斗=${policy.combat.stance}，水肺保护=${
+        policy.underwater.honorWaterBreathing ? "启用" : "停用"
+      }；${policy.rationale}`;
+      digest.add({
+        eventType: "agent.reflex-policy.updated",
+        summary,
+        importance: 0.45,
+        ts: deps.clock.now(),
+        count: 1,
+      });
+      deps.workingMemory.appendEvent(summary, deps.clock.now());
+    },
+  });
 
   /** 当前任务一句话缓存（gatekeeper Tier2 输入；主决策每轮更新）。 */
   let currentTaskDesc = "";
@@ -192,21 +217,51 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
       mainBrain.noteInvalidation(reason);
     },
     onUrgent: (reason) => {
+      const decision = reflexPolicy.decideUrgentThreat();
+      const skillName = decision.action === "engage" ? "combat.engage" : "survive.fleeDanger";
+      const args = decision.action === "engage" ? decision.args : {};
       digest.add({
         eventType: "situation.urgent-reflex",
-        summary: `紧急态势触发 survive.fleeDanger：${reason}`,
+        summary: `紧急态势触发 ${skillName}：${decision.reason}；${reason}`,
         importance: 1,
         ts: deps.clock.now(),
         count: 1,
       });
       mainBrain.notePreempt();
       deps.skillEngine
-        .invoke("survive.fleeDanger", {}, { priority: "reflex" })
-        .catch((err: unknown) => {
+        .invoke(skillName, args, {
+          priority: "reflex",
+          ...(decision.action === "engage"
+            ? { timeoutMs: deps.config().cognition.reflexPolicyCombatTimeoutSec * 1000 }
+            : {}),
+        })
+        .then((result) => {
+          if (
+            skillName !== "combat.engage" ||
+            result.status !== "failed" ||
+            result.reason.kind === "interrupted-by-threat" ||
+            deps.skillEngine.current()?.priority === "reflex"
+          ) {
+            return;
+          }
+          return deps.skillEngine.invoke("survive.fleeDanger", {}, { priority: "reflex" });
+        })
+        .catch(async (err: unknown) => {
           logger.error("urgent-reflex.invoke-error", {
-            skill: "survive.fleeDanger",
+            skill: skillName,
             error: errMsg(err),
           });
+          if (skillName !== "combat.engage" || deps.skillEngine.current()?.priority === "reflex") {
+            return;
+          }
+          try {
+            await deps.skillEngine.invoke("survive.fleeDanger", {}, { priority: "reflex" });
+          } catch (fallbackError: unknown) {
+            logger.error("urgent-reflex.fallback-error", {
+              skill: "survive.fleeDanger",
+              error: errMsg(fallbackError),
+            });
+          }
         });
     },
     onDeliver: (situations) => {
@@ -347,7 +402,11 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
   const onEvent = async (e: VoxEvent): Promise<void> => {
     // Gatekeeper Tier2 可能等待模型；记录事件到达瞬间的工具状态，避免异步判定造成时序丢失。
     const activityText = deps.workingMemory.activeExecutionText();
-    const verdict = await gatekeeper.judge(e);
+    reflexPolicy.observe(e);
+    reflexPolicy.tick();
+    const deferPolicyTimer =
+      e.type === "system.timer.tick" && deps.skillEngine.current()?.priority === "reflex";
+    const verdict = (deferPolicyTimer ? null : reflexPolicy.eventOverride(e)) ?? await gatekeeper.judge(e);
     dispatchVerdict(verdict, e, activityText);
     situationScheduler?.tick();
     mainBrain.checkTimers(); // 判定后驱动 clock 定时器（合并窗口/wait 超时）
@@ -393,6 +452,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
       if (started) return;
       started = true;
       situationScheduler?.reset();
+      reflexPolicy.start();
       mainBrain.start(); // stop() 后可再次启动（世界重连/生命周期恢复）。
       unsubs.push(deps.bus.subscribePrefix("perception.", onEvent));
       unsubs.push(deps.bus.subscribe("skill.completed", onEvent));
@@ -430,6 +490,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     async stop() {
       for (const u of unsubs.splice(0)) u();
       started = false;
+      reflexPolicy.stop();
       await mainBrain.stop(); // 等在途决策落定 + 清定时器
     },
 

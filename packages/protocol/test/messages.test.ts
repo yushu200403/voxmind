@@ -15,6 +15,41 @@ describe("protocol · state worldView", () => {
     expect(parsed.ok).toBe(true);
   });
 
+  it("接受有界的持续连接恢复状态", () => {
+    const parsed = parseTelemetry({
+      op: "state",
+      snapshot: {
+        playerId: "p1",
+        connection: "disconnected",
+        connectionRecovery: {
+          offlineSince: 1_000,
+          attempt: 2,
+          nextRetryAt: 61_000,
+          lastError: "connection refused",
+        },
+      },
+    });
+
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("拒绝 attempt=0 的无效连接恢复状态", () => {
+    const parsed = parseTelemetry({
+      op: "state",
+      snapshot: {
+        playerId: "p1",
+        connection: "disconnected",
+        connectionRecovery: {
+          offlineSince: 1_000,
+          attempt: 0,
+          nextRetryAt: 61_000,
+        },
+      },
+    });
+
+    expect(parsed.ok).toBe(false);
+  });
+
   it("接受缺少可选观测字段的真实局部态势", () => {
     const parsed = parseTelemetry({
       op: "state",

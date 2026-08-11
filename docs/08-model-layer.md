@@ -131,10 +131,12 @@ interface IModelRouter {
                      "fallbacks": [{ "adapter": "openai-responses", "endpointId": "openai", "model": "reasoning-alt" }],
                      "budget": { "perHourUsd": 3.0 } },
     "research":    { "adapter": "gemini-generate-content", "endpointId": "gemini", "model": "long-context" },
+    "reflex-policy":{ "adapter": "openai-chat-completions", "endpointId": "openai", "model": "cheap-mini",
+                      "timeoutMs": 15000, "retries": 0 },
     "reflection":  { "adapter": "openai-chat-completions", "endpointId": "openai", "model": "mid" },
     "memory-extract":{ "adapter":"openai-chat-completions", "endpointId":"openai", "model":"cheap-mini",
                      "fallbacks": [{ "adapter": "gemini-generate-content", "endpointId": "gemini", "model": "small-fast" }] },
-    "chat-persona":{ "adapter": "anthropic-messages", "endpointId": "anthropic", "model": "mid" }
+    "chat-persona":{ "adapter": "anthropic-messages", "endpointId": "anthropic", "model": "mid" },
     // 自建本地推理(8.9)时，可将 gatekeeper/memory-extract 的主端点覆盖为:
     // { "adapter": "openai-chat-completions", "endpointId": "local", "model": "small-fast" }
     // 可选 "embedding" 路由键(8.2.2)；未配置即向量路径禁用、退回 FTS+结构化基线:
@@ -144,6 +146,7 @@ interface IModelRouter {
 }
 ```
 - **这就是「多云、按 Agent 选型」**：Gatekeeper/记忆抽取走**廉价**模型（默认云端廉价档，自建本地推理可下沉，见 8.9）；主决策走**强推理**模型；研究走**长上下文**模型——各取所长、成本最优。
+- **反射策略路由**：`reflex-policy` 只在启动、装备/效果/维度变化、短时战斗失败或 TTL 到期时低频调用。未配置该键时复用 `research`；两者都不可用或调用失败时，本地危险热路径不等待模型，直接采用保守反射。
 - **判定低延迟 `[必须]`**：`gatekeeper` 路由必须显式覆盖 defaults，默认目标为 `timeoutMs ≤ 1500`、`retries: 0`；若部署实测首包延迟稳定超过 1.5 秒，可采用经记录和验收确认的 `2500ms` 部署档位，仍必须保持 `retries: 0`。降级链尝试计入同一总预算；Tier2 超时统一降级为 `BUFFER` 并短缓存 5 秒，已知威胁事件由 Tier1 提前保守升级，不进入 Tier2 超时分支（03.4）。
 - **默认自足 `[必须]`**：发行的默认路由表（12.4.2 以 `/* 08.3 */` 引用本示例）不得把任何主端点指向需用户自建的端点（如 `local`）；`local` 只能作为部署者显式覆盖的可选项（8.9）。`memory-extract` 有独立备用端点时配置 `fallbacks`；只有一个端点时由记忆层确定性摘要兜底，禁止配置同端点同模型的伪回退（06.2.2）。
 - **热切换**：路由表由 Config Agent / 控制面修改即生效（03.9 的 `ModelSelector` 只是路由键），**无需改代码、无需重启**。
@@ -222,7 +225,7 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 
 多 Agent + 事件驱动若不治理，Token 会失控。分层手段（与 03/06 协同）：
 1. **物理闸**：感知降采样（04）+ Gatekeeper 分层判定（03.4）→ 大幅减少大模型唤醒次数。
-2. **模型分层**：判定/抽取/对话用廉价或本地模型，仅决策/研究用强模型（本章路由）。
+2. **模型分层**：判定/抽取/对话与低频反射策略用廉价或本地模型，仅决策/研究用强模型（本章路由）。
 3. **上下文压缩**：短期记忆预算裁剪 + 滚动摘要（06）。
 4. **Prompt 缓存**：只有具体 adapter/model 能力表确认支持时才发送缓存提示；未确认时仅保持稳定前缀，不能在预算中预先假定一定命中缓存。
 5. **预算与告警**：每玩家/每小时成本上限，超限暂停模型路线并通知（11 Web UI 可视化成本；量级估算与预算硬顶见 8.7.2）。
@@ -243,6 +246,7 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 ```
 每玩家每小时成本 ≈ 主决策唤醒次数 × (未缓存输入 tokens × 输入单价 + 输出 tokens × 输出单价)
                 + Tier2 判定次数 × 小模型单次成本
+                + 反射策略刷新次数 × 小模型单次成本
                 + 记忆抽取/压缩调用成本(06)
 ```
 
@@ -252,6 +256,7 @@ resolve route → guard(budget) → withTimeout → withRetry(backoff+jitter)
 |------|------|------------------|
 | 主决策（强模型） | 30 次/时，每次 8k 输入（70% 命中 Prompt 缓存）+ 600 输出 | 未缓存输入 ≈72k、缓存输入 ≈168k、输出 ≈18k |
 | Tier2 判定（小模型） | 60 次/时 × 1k 输入 | 输入 ≈60k（小模型价位） |
+| 反射策略（小模型） | 稳态以 5 分钟 TTL 刷新，状态变化时受 60 秒最小间隔限制 | 低频小模型量级，按实际装备/效果变化校准 |
 | 记忆抽取（小模型） | 异步抽取与 Resolve 比对（06.3.2），调用量计入本预算 | 计入小模型量级 |
 
 - **单价**：由部署者维护的版本化单价表决定（本节第 6 条）；无单价时只显示 Token 与「费用未知」。上表是数量级设计估算，不是对任何供应商价格的承诺，也不用于运行时计费显示。

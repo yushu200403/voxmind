@@ -33,6 +33,7 @@
 | 16 | [`16-coding-standards.md`](./16-coding-standards.md) | 工程规范、语言选择、错误/日志约定、测试、CI/CD |
 | 17 | [`17-roadmap.md`](./17-roadmap.md) | 里程碑、MVP→通关、迭代计划、风险登记册 |
 | 18 | [`18-requirements-acceptance.md`](./18-requirements-acceptance.md) | 需求追踪矩阵、生产指标与分阶段验收标准 |
+| ADR | [`adr/`](./adr/) | 架构决策记录；现有 [`0001-source-run-toolchain.md`](./adr/0001-source-run-toolchain.md)（开发期源码直跑 tsx + `tsc --noEmit` 类型门禁，M8 打包阶段复审） |
 
 **推荐阅读顺序**：00 → 01 → 02 →（03/04/05/06 核心认知与行为）→ 07/08 →（09/10 稳定性）→ 11/12/13 →（14/15/16/17 工程化）→ 18。
 
@@ -77,6 +78,6 @@
 ## 状态
 
 - 版本：`v0.3`（审计后的设计基线；项目包版本当前为 `0.1.0`，两者含义不同）
-- 状态：M1 源码试运行。2026-08-10 本地门禁为 57 个测试文件、855 项通过、1 项条件跳过，后端/Web 类型检查、lint、依赖方向与 Web 构建通过；外部 Minecraft 服务器上的 M1 真服已验证基础工具链与真实观测，但不替代 Microsoft 登录、Docker/PostgreSQL 或 72 小时长稳证据。
+- 状态：M1 源码试运行。2026-08-10 本地门禁为 58 个测试文件、877 项通过、1 项条件跳过，后端/Web 类型检查、lint、依赖方向与 Web 构建通过；外部 Minecraft 服务器上的 M1 真服已验证基础工具链与真实观测，但不替代 Microsoft 登录、Docker/PostgreSQL 或 72 小时长稳证据。
 - 历史审计：外部依赖核查与 44 条发现记录见 [`AUDIT-2026-07-26.md`](./AUDIT-2026-07-26.md)。第三方组合只有进入支持矩阵并通过 [`00-feasibility-audit.md#04-实施前可行性闸门`](./00-feasibility-audit.md#04-实施前可行性闸门) 才能标为生产已验证。
 - 维护：文档随实现滚动更新；每次行为变更同步追加到根目录 [`CHANGELOG.md`](../CHANGELOG.md) 的新版本章节，重大变更走 ADR（Architecture Decision Record，见 16）。

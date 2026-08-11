@@ -9,13 +9,14 @@ export interface PromptAssets {
   mainBrain: string;
   gatekeeperTier2: string;
   chatPersona: string;
+  reflexPolicy: string;
 }
 
 function stripMeta(raw: string): string {
   return raw.replace(/^﻿?\s*<!--[\s\S]*?-->\s*/, "").trim();
 }
 
-/** 从目录加载三份系统提示词；文件缺失=部署配置错误，启动期直接抛出。 */
+/** 从目录加载系统提示词；文件缺失=部署配置错误，启动期直接抛出。 */
 export function loadPrompts(dir: string): PromptAssets {
   const read = (file: string): string => {
     const p = resolve(dir, file);
@@ -29,5 +30,6 @@ export function loadPrompts(dir: string): PromptAssets {
     mainBrain: read("main-brain.md"),
     gatekeeperTier2: read("gatekeeper-tier2.md"),
     chatPersona: read("chat-persona.md"),
+    reflexPolicy: read("reflex-policy.md"),
   };
 }

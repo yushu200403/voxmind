@@ -479,5 +479,7 @@ describe("e2e: 控制面(测试) → runtime-host → player-runtime 三进程 I
     expect(invalidCount).toBe(0);
     const bad = hostEvents.filter((h) => h.ev.status === "crashed" || h.ev.status === "quarantined");
     expect(bad.map((h) => `${h.ev.status}:${h.ev.detail ?? ""}`)).toEqual([]);
+    await sleep(50);
+    expect(stdoutLines.some((line) => line.includes('"event":"host.stop.grace-timeout"'))).toBe(false);
   });
 });

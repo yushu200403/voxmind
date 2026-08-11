@@ -20,6 +20,7 @@ import {
   setApiCsrfToken,
   type WebAuthSession,
 } from "./api";
+import { useFocusTrap } from "./use-focus-trap";
 import { useToast } from "./views/Toast";
 
 export type AuthStatus = "loading" | "guest" | "admin";
@@ -203,6 +204,7 @@ function LoginDialog({
 }) {
   const { t } = useTranslation();
   const [password, setPassword] = useState("");
+  const dialogRef = useFocusTrap<HTMLElement>(open);
 
   useEffect(() => {
     if (!open) setPassword("");
@@ -221,6 +223,7 @@ function LoginDialog({
   return (
     <div className="modal-overlay auth-overlay">
       <section
+        ref={dialogRef}
         className="dialog auth-dialog"
         role="dialog"
         aria-modal="true"

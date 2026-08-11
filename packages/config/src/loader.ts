@@ -52,6 +52,34 @@ const ENV_ALIASES: Record<string, { path: string[]; kind: "string" | "number" | 
   },
   RESEARCH_MAX_TOOL_STEPS: { path: ["cognition", "researchMaxToolSteps"], kind: "number" },
   RESEARCH_MAX_MODEL_ROUNDS: { path: ["cognition", "researchMaxModelRounds"], kind: "number" },
+  REFLEX_POLICY_ENABLED: { path: ["cognition", "reflexPolicyEnabled"], kind: "boolean" },
+  REFLEX_POLICY_DEBOUNCE_MS: { path: ["cognition", "reflexPolicyDebounceMs"], kind: "number" },
+  REFLEX_POLICY_MIN_INTERVAL_SEC: {
+    path: ["cognition", "reflexPolicyMinIntervalSec"],
+    kind: "number",
+  },
+  REFLEX_POLICY_TTL_SEC: { path: ["cognition", "reflexPolicyTtlSec"], kind: "number" },
+  REFLEX_WATER_BREATHING_SAFETY_TICKS: {
+    path: ["cognition", "reflexPolicyWaterBreathingSafetyTicks"],
+    kind: "number",
+  },
+  REFLEX_EMERGENCY_AIR: { path: ["cognition", "reflexPolicyEmergencyAir"], kind: "number" },
+  REFLEX_COMBAT_HARD_MIN_HEALTH: {
+    path: ["cognition", "reflexPolicyHardMinHealth"],
+    kind: "number",
+  },
+  REFLEX_COMBAT_HARD_MAX_HOSTILES: {
+    path: ["cognition", "reflexPolicyHardMaxHostiles"],
+    kind: "number",
+  },
+  REFLEX_COMBAT_MAX_ATTACKS: {
+    path: ["cognition", "reflexPolicyCombatMaxAttacks"],
+    kind: "number",
+  },
+  REFLEX_COMBAT_TIMEOUT_SEC: {
+    path: ["cognition", "reflexPolicyCombatTimeoutSec"],
+    kind: "number",
+  },
   AGENT_WAIT_BACKOFF_START_COUNT: {
     path: ["cognition", "unconditionalWaitBackoffStartCount"],
     kind: "number",

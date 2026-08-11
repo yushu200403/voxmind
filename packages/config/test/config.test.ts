@@ -58,6 +58,16 @@ describe("默认层", () => {
     expect(cfg.cognition.decisionOutputReserveTokens).toBe(1536);
     expect(cfg.cognition.researchMaxToolSteps).toBe(2);
     expect(cfg.cognition.researchMaxModelRounds).toBe(3);
+    expect(cfg.cognition.reflexPolicyEnabled).toBe(true);
+    expect(cfg.cognition.reflexPolicyDebounceMs).toBe(5000);
+    expect(cfg.cognition.reflexPolicyMinIntervalSec).toBe(60);
+    expect(cfg.cognition.reflexPolicyTtlSec).toBe(300);
+    expect(cfg.cognition.reflexPolicyWaterBreathingSafetyTicks).toBe(200);
+    expect(cfg.cognition.reflexPolicyEmergencyAir).toBe(60);
+    expect(cfg.cognition.reflexPolicyHardMinHealth).toBe(10);
+    expect(cfg.cognition.reflexPolicyHardMaxHostiles).toBe(2);
+    expect(cfg.cognition.reflexPolicyCombatMaxAttacks).toBe(6);
+    expect(cfg.cognition.reflexPolicyCombatTimeoutSec).toBe(10);
     expect(cfg.cognition.unconditionalWaitBackoffStartCount).toBe(2);
     expect(cfg.cognition.unconditionalWaitBackoffMultiplier).toBe(2);
     expect(cfg.cognition.unconditionalWaitBackoffMaxSec).toBe(120);
@@ -182,6 +192,44 @@ describe("环境变量层", () => {
     expect(cfg.cognition.unconditionalWaitBackoffStartCount).toBe(3);
     expect(cfg.cognition.unconditionalWaitBackoffMultiplier).toBe(1.5);
     expect(cfg.cognition.unconditionalWaitBackoffMaxSec).toBe(180);
+  });
+
+  it("低频反射策略的成本与安全护栏可由环境变量覆盖", () => {
+    const cfg = load({
+      env: {
+        VOXMIND_REFLEX_POLICY_ENABLED: "false",
+        VOXMIND_REFLEX_POLICY_DEBOUNCE_MS: "3000",
+        VOXMIND_REFLEX_POLICY_MIN_INTERVAL_SEC: "90",
+        VOXMIND_REFLEX_POLICY_TTL_SEC: "420",
+        VOXMIND_REFLEX_WATER_BREATHING_SAFETY_TICKS: "260",
+        VOXMIND_REFLEX_EMERGENCY_AIR: "75",
+        VOXMIND_REFLEX_COMBAT_HARD_MIN_HEALTH: "12",
+        VOXMIND_REFLEX_COMBAT_HARD_MAX_HOSTILES: "1",
+        VOXMIND_REFLEX_COMBAT_MAX_ATTACKS: "4",
+        VOXMIND_REFLEX_COMBAT_TIMEOUT_SEC: "8",
+      },
+    }).current();
+    expect(cfg.cognition.reflexPolicyEnabled).toBe(false);
+    expect(cfg.cognition.reflexPolicyDebounceMs).toBe(3000);
+    expect(cfg.cognition.reflexPolicyMinIntervalSec).toBe(90);
+    expect(cfg.cognition.reflexPolicyTtlSec).toBe(420);
+    expect(cfg.cognition.reflexPolicyWaterBreathingSafetyTicks).toBe(260);
+    expect(cfg.cognition.reflexPolicyEmergencyAir).toBe(75);
+    expect(cfg.cognition.reflexPolicyHardMinHealth).toBe(12);
+    expect(cfg.cognition.reflexPolicyHardMaxHostiles).toBe(1);
+    expect(cfg.cognition.reflexPolicyCombatMaxAttacks).toBe(4);
+    expect(cfg.cognition.reflexPolicyCombatTimeoutSec).toBe(8);
+  });
+
+  it("拒绝反射策略 TTL 短于最小刷新间隔", () => {
+    expect(
+      loadConfig({
+        env: {
+          VOXMIND_REFLEX_POLICY_MIN_INTERVAL_SEC: "120",
+          VOXMIND_REFLEX_POLICY_TTL_SEC: "60",
+        },
+      }).ok,
+    ).toBe(false);
   });
 
   it("必须给主 Agent 与研究 Agent 保留最终收束轮", () => {
@@ -317,6 +365,13 @@ describe("环境变量层", () => {
 });
 
 describe("overrides 层顺序", () => {
+  it("剥离已移除的 knowledge 配置字段", () => {
+    const cfg = load({
+      overrides: [{ knowledge: { offlineOnly: false, kbDir: "private-kb" } }],
+    }).current();
+    expect(Object.prototype.hasOwnProperty.call(cfg, "knowledge")).toBe(false);
+  });
+
   it("后层覆盖前层", () => {
     const cfg = load({
       overrides: [

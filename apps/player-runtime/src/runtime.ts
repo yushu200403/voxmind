@@ -66,6 +66,8 @@ const STATE_INTERVAL_MS = 5000;
 const STATS_INTERVAL_MS = 30_000;
 const CONNECT_MAX_ATTEMPTS = 3;
 const CONNECT_MAX_BACKOFF_MS = 8000;
+const CONNECTION_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000] as const;
+const CONNECTION_ERROR_LIMIT = 512;
 const APP_VERSION = "0.1.0";
 const WORLD_VIEW_ENTITY_LIMIT = 32;
 const PENDING_OWNER_COMMAND_LIMIT = 32;
@@ -107,6 +109,11 @@ export interface PlayerRuntimeDeps {
   connectBackoffMs?: number;
   /** 玩家数据目录（microsoft 令牌缓存等；可省略）。 */
   playerDir?: string;
+  /**
+   * 收到控制面 lifecycle.stop 时请求进程入口执行完整退出收尾。
+   * 未注入时（单测/嵌入运行）由 Runtime 自己完成业务层优雅关闭。
+   */
+  requestProcessShutdown?: (reason: string) => void;
 }
 
 export interface PlayerRuntimeHandle {
@@ -124,6 +131,8 @@ export interface PlayerRuntimeHandle {
     paused: boolean;
     /** world.disconnect 主动离线中（决策挂起、不自动重连）。 */
     deliberateOffline: boolean;
+    /** 非主动离线的持续恢复状态；正常在线或主动下线时为 null。 */
+    connectionRecovery: NonNullable<StateSummary["connectionRecovery"]> | null;
   };
   // ── 观测面（测试/诊断；不构成对外行为契约）──
   readonly bus: IEventBus;
@@ -261,6 +270,12 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   let started = false;
   let shuttingDown = false;
   let shutdownPromise: Promise<void> | null = null;
+  let connectPromise: Promise<void> | null = null;
+  let connectionOfflineSince: number | null = null;
+  let connectionRetryAttempt = 0;
+  let connectionNextRetryAt: number | null = null;
+  let connectionLastError: string | undefined;
+  let connectionLifecycleUnsubs: Array<() => void> = [];
   let traceSeq = 0;
   /** world.disconnect 主动离线标记（决策挂起；期间 state/heartbeat/stats 照发）。 */
   let deliberateOffline = false;
@@ -268,6 +283,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   let paused = false;
   /** 正在等待 cognition.stop() 完成；用于串行化快速 pause→resume。 */
   let pausePromise: Promise<void> | null = null;
+  /** 意外断线后正在挂起认知；连接先恢复时由完成回调统一重启。 */
+  let connectionSuspendPromise: Promise<void> | null = null;
   /** 最近一次完整采集时刻对应的真实局部态势；离线或连接代际变化时立即失效。 */
   let latestWorldView: WorldView | null = null;
   let worldViewCaptureUnsubs: Array<() => void> = [];
@@ -501,6 +518,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     skillCtxBase: ctxBase,
   });
   let cognitionActive = false;
+  /** 是否曾成功启动认知；用于区分首次晚连接与真实掉线恢复。 */
+  let cognitionEverActivated = false;
   const pendingOwnerCommands: Array<{ text: string; correlationId?: string }> = [];
 
   const publishOwnerCommand = (command: { text: string; correlationId?: string }): void => {
@@ -525,6 +544,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     if (!cognitionActive) {
       cognition.start();
       cognitionActive = true;
+      cognitionEverActivated = true;
     }
     flushPendingOwnerCommands();
   };
@@ -556,10 +576,11 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
 
   bus.subscribe("perception.connection.restored", () => {
     if (!started || paused || deliberateOffline || shuttingDown) return;
-    if (cognitionActive) {
+    if (connectionSuspendPromise !== null) return;
+    const recoveredAfterActiveSession = cognitionEverActivated;
+    activateCognition();
+    if (recoveredAfterActiveSession) {
       cognition.wake({ kind: "recovery", note: "世界连接已恢复" });
-    } else {
-      activateCognition();
     }
   });
 
@@ -568,6 +589,135 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     const s = adapter.lifecycle.status();
     return s === "idle" ? "disconnected" : s;
   };
+
+  function connectionRecoverySnapshot(): NonNullable<StateSummary["connectionRecovery"]> | null {
+    if (connectionOfflineSince === null || connectionNextRetryAt === null || connectionRetryAttempt < 1) {
+      return null;
+    }
+    return {
+      offlineSince: connectionOfflineSince,
+      attempt: connectionRetryAttempt,
+      nextRetryAt: connectionNextRetryAt,
+      ...(connectionLastError !== undefined ? { lastError: connectionLastError } : {}),
+    };
+  }
+
+  function cancelConnectionSupervisor(clearOffline: boolean): void {
+    connectionNextRetryAt = null;
+    connectionRetryAttempt = 0;
+    connectionLastError = undefined;
+    if (clearOffline) connectionOfflineSince = null;
+  }
+
+  function scheduleConnectionRetry(error?: string): void {
+    if (deliberateOffline || shuttingDown || adapter.lifecycle.status() === "connected") return;
+    if (connectionOfflineSince === null) connectionOfflineSince = clock.now();
+    if (error !== undefined && error !== "") {
+      connectionLastError = error.slice(0, CONNECTION_ERROR_LIMIT);
+    }
+    if (connectionNextRetryAt !== null) return;
+    const delay = CONNECTION_RETRY_DELAYS_MS[
+      Math.min(connectionRetryAttempt, CONNECTION_RETRY_DELAYS_MS.length - 1)
+    ]!;
+    connectionRetryAttempt += 1;
+    connectionNextRetryAt = clock.now() + delay;
+    logger.info("runtime.connection-retry.scheduled", {
+      attempt: connectionRetryAttempt,
+      delayMs: delay,
+      nextRetryAt: connectionNextRetryAt,
+      ...(connectionLastError !== undefined ? { error: connectionLastError } : {}),
+    });
+    sendTelemetry({
+      op: "event",
+      milestone: {
+        type: "connection-retry-scheduled",
+        ts: clock.now(),
+        detail: {
+          attempt: connectionRetryAttempt,
+          nextRetryAt: connectionNextRetryAt,
+          offlineSince: connectionOfflineSince,
+          ...(connectionLastError !== undefined ? { lastError: connectionLastError } : {}),
+        },
+      },
+    });
+  }
+
+  function suspendCognitionForConnectionLoss(): void {
+    if (!started || !cognitionActive || connectionSuspendPromise !== null) return;
+    cognitionActive = false;
+    logger.info("runtime.cognition.suspending", { reason: "world-connection-lost" });
+    const current = cognition.stop().catch((e: unknown) => {
+      logger.warn("connection-lost.cognition-stop-failed", { error: errText(e) });
+    });
+    const wrapped = current.finally(() => {
+      if (connectionSuspendPromise === wrapped) connectionSuspendPromise = null;
+      if (
+        adapter.lifecycle.status() === "connected" &&
+        !paused &&
+        !deliberateOffline &&
+        !shuttingDown
+      ) {
+        activateCognition();
+        cognition.wake({ kind: "recovery", note: "世界连接已恢复" });
+      }
+    });
+    connectionSuspendPromise = wrapped;
+  }
+
+  function noteConnectionLost(error?: string): void {
+    if (deliberateOffline || shuttingDown || adapter.lifecycle.status() === "connected") return;
+    scheduleConnectionRetry(error);
+    suspendCognitionForConnectionLoss();
+  }
+
+  function noteConnectionRestored(): void {
+    const offlineSince = connectionOfflineSince;
+    cancelConnectionSupervisor(true);
+    if (offlineSince === null || !started) return;
+    const offlineMs = Math.max(0, clock.now() - offlineSince);
+    logger.info("runtime.connection-restored", { offlineMs });
+    sendTelemetry({
+      op: "event",
+      milestone: { type: "connection-restored", ts: clock.now(), detail: { offlineMs } },
+    });
+  }
+
+  function startConnectionLifecycleCapture(): void {
+    if (connectionLifecycleUnsubs.length > 0) return;
+    connectionLifecycleUnsubs = [
+      adapter.lifecycle.onConnected(noteConnectionRestored),
+      adapter.lifecycle.onEnd((reason) => noteConnectionLost(reason ?? "连接已结束")),
+      adapter.lifecycle.onKicked((reason) => noteConnectionLost(reason)),
+      adapter.lifecycle.onError((error) => noteConnectionLost(error.message)),
+    ];
+  }
+
+  function stopConnectionLifecycleCapture(): void {
+    for (const unsub of connectionLifecycleUnsubs.splice(0)) {
+      try {
+        unsub();
+      } catch (e) {
+        logger.warn("connection-lifecycle.unsubscribe-failed", { error: errText(e) });
+      }
+    }
+  }
+
+  function tickConnectionSupervisor(): void {
+    if (deliberateOffline || shuttingDown) return;
+    if (adapter.lifecycle.status() === "connected") {
+      noteConnectionRestored();
+      return;
+    }
+    if (connectionNextRetryAt === null) {
+      if (connectPromise === null) scheduleConnectionRetry("世界连接不可用");
+      return;
+    }
+    if (connectPromise !== null || clock.now() < connectionNextRetryAt) return;
+    const attempt = connectionRetryAttempt;
+    connectionNextRetryAt = null;
+    logger.info("runtime.connection-retry.attempt", { attempt });
+    void connectWithRetry();
+  }
 
   const emitHeartbeat = (): void => {
     sendTelemetry({
@@ -588,11 +738,13 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       const running = skillEngine.current();
       const worldView =
         adapter.lifecycle.status() === "connected" ? latestWorldView : null;
+      const connectionRecovery = connectionRecoverySnapshot();
       sendTelemetry({
         op: "state",
         snapshot: {
           playerId,
           connection: connState(),
+          ...(connectionRecovery !== null ? { connectionRecovery } : {}),
           ...(self !== null
             ? {
                 health: self.health,
@@ -696,6 +848,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   const tick = (): void => {
     proxyRouter.tick();
     if (!started || shuttingDown) return;
+    tickConnectionSupervisor();
     statsTracker.onTick(adapter.lifecycle.status() === "connected"); // playTime/距离计时
     const now = clock.now();
     for (const t of timers) {
@@ -721,7 +874,11 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     switch (c.op) {
       case "lifecycle":
         if (c.action === "stop") {
-          void gracefulShutdown("control-stop");
+          if (deps.requestProcessShutdown !== undefined) {
+            deps.requestProcessShutdown("control-stop");
+          } else {
+            void gracefulShutdown("control-stop");
+          }
         } else if (c.action === "pause") {
           void handlePause();
         } else {
@@ -811,7 +968,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
   };
 
   // ── 连接（失败重试退避；仍失败报遥测后保持进程活着等指令）──
-  const connectWithRetry = async (): Promise<void> => {
+  async function runConnectWithRetry(): Promise<void> {
     const server = cfg().server;
     const serverCfg: McServerConfig = {
       host: server.host,
@@ -848,6 +1005,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
           code: r.error.code,
           error: r.error.message,
         });
+        if (lifecycleStatus === "connected") noteConnectionRestored();
+        else scheduleConnectionRetry(r.error.message);
         return;
       }
       logger.error("runtime.connect.failed", { code: r.error.code, error: r.error.message });
@@ -859,8 +1018,21 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
           detail: { code: r.error.code, message: r.error.message, attempts: CONNECT_MAX_ATTEMPTS },
         },
       });
+      scheduleConnectionRetry(r.error.message);
+      return;
     }
-  };
+    noteConnectionRestored();
+  }
+
+  function connectWithRetry(): Promise<void> {
+    if (connectPromise !== null) return connectPromise;
+    const current = runConnectWithRetry();
+    const wrapped = current.finally(() => {
+      if (connectPromise === wrapped) connectPromise = null;
+    });
+    connectPromise = wrapped;
+    return wrapped;
+  }
 
   // ── 世界连接控制与暂停/恢复（重复命令幂等）──────────────────
   // 断开=下线 MC 但进程存活：决策挂起，state（如实 disconnected）/heartbeat/stats 遥测照发。
@@ -871,6 +1043,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       return;
     }
     deliberateOffline = true;
+    cancelConnectionSupervisor(true);
     clearWorldView();
     logger.info("runtime.world.disconnect", {});
     try {
@@ -897,6 +1070,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       return;
     }
     deliberateOffline = false;
+    connectionOfflineSince = clock.now();
+    cancelConnectionSupervisor(false);
     clearWorldView();
     await connectWithRetry(); // 既有退避重试；失败已报 connect-failed 遥测
     if (adapter.lifecycle.status() === "connected") {
@@ -966,6 +1141,8 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     if (shutdownPromise !== null) return shutdownPromise;
     shutdownPromise = (async () => {
       shuttingDown = true;
+      cancelConnectionSupervisor(true);
+      stopConnectionLifecycleCapture();
       logger.info("runtime.shutdown.begin", { reason });
       try {
         await cognition.stop();
@@ -1013,6 +1190,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         appVersion: APP_VERSION,
         playerId,
       });
+      startConnectionLifecycleCapture();
       startWorldViewCapture();
       perception.start();
       await statsTracker.start(); // kv 载入续算（since 保留首次）+ 订阅计数事件
@@ -1043,6 +1221,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
       shuttingDown,
       paused,
       deliberateOffline,
+      connectionRecovery: connectionRecoverySnapshot(),
     }),
     bus,
     cognition,

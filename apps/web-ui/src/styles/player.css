@@ -37,6 +37,53 @@
   background: var(--surface-hover);
 }
 
+/* 崩溃/隔离的玩家在行首加一道状态色标，便于长列表里快速定位 */
+.player-table tbody tr[data-attention="true"] td:first-child {
+  border-left: 3px solid var(--status-danger-ink);
+}
+
+/* 表头排序按钮：铺满表头单元格，颜色继承反色表头，不引入新配色 */
+.th-sort {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.th-sort-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.th-sort-mark {
+  flex: 0 0 auto;
+  font-size: 9px;
+}
+
+.player-table th[aria-sort="none"] .th-sort-mark {
+  opacity: var(--muted-opacity);
+}
+
+.th-sort:hover .th-sort-label {
+  text-decoration: underline;
+}
+
+/* 反色表头上 var(--line) 与底色同色，焦点环需改用反色墨色 */
+.th-sort:focus-visible {
+  outline: 2px solid var(--inverse-ink);
+  outline-offset: -2px;
+}
+
 .player-table th:nth-child(1) {
   width: 17%;
 }
@@ -213,6 +260,26 @@
 .command-box .btn {
   min-width: 92px;
   border-width: 0 0 0 1px;
+}
+
+/*
+ * 追踪跟随开关：跟随是常态，保持普通按钮（安静）；
+ * 暂停是需要提醒的例外状态，用告警色标出——覆盖 components.css 里
+ * 「aria-pressed 即反色」的通用规则（本文件在其后加载）。
+ */
+.trace-follow[aria-pressed="true"] {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.trace-follow[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+}
+
+.trace-follow[aria-pressed="false"] {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-ink);
 }
 
 .trace-table-shell {

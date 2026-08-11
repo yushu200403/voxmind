@@ -96,7 +96,7 @@ interface InvokeOpts {
 |---------------------|------------------------|------|
 | `mineflayer-pathfinder` | `nav.goto(pos/goal)`, `nav.follow(entity)`, `nav.flee(from)` | 核心候选；必须测事件循环阻塞、停止语义和 1.21.1 地形 |
 | `mineflayer-collectblock` | `mine.block` | 已接入受控候选路径，每次只采集一个方块；可减少寻路/选工具/挖掘/拾取试错，但依赖 pathfinder/tool，仍须 F-07 真服验证 |
-| `mineflayer-pvp` | `combat.attack`, `combat.retreat` | 仅基础战斗候选，不直接承诺末影龙战斗 |
+| `mineflayer-pvp` | 未来扩展 `combat.engage` / 持续防卫 | 仍是未验证候选；当前 `combat.attack`、`combat.engage` 与 `combat.retreat` 均由项目本地闭环实现，不直接承诺完整 PvP 或末影龙战斗 |
 | `minecrafthawkeye`（第三方） | `combat.ranged(target)` | 远程瞄准无成熟 PrismarineJS 官方插件；自研弹道计算为首选实现路径，该库仅为候选（00/10），未进入支持矩阵 `verified` 前不得依赖 |
 | `mineflayer-tool` | collectblock 内部选工具 | 候选传递依赖；必须核验 1.21.1、附魔、耐久、不可采集方块与高价值工具保护 |
 | `mineflayer-auto-eat` | `survive.eat`（由 `survive.stabilize` 按需调用） | 第三方候选；不可用时回退到 Mineflayer 原生装备/使用物品 |
@@ -113,9 +113,9 @@ interface InvokeOpts {
 
 > 实现边界：本节是路线图目录，不等于当前注册表。M1 已注册技能以
 > [`packages/skills/README.md`](../packages/skills/README.md) 为准；当前紧急威胁反射使用
-> `survive.fleeDanger`，生命危急使用 `survive.stabilize`，溺水使用 `survive.surface`。当前还提供
+> `survive.fleeDanger` 或有界 `combat.engage`，生命危急使用 `survive.stabilize`，未获水肺策略放行的溺水使用 `survive.surface`。当前还提供
 > `block.interact`、`entity.interact`、`combat.attack` 与 `item.use` 原子动作，以及 `survive.sleep`、
-> `equip.bestArmor` 与 `combat.retreat`；尚无常驻 `combat.defend` 或自动连续战斗循环。
+> `equip.bestArmor` 与 `combat.retreat`；`combat.engage` 只是受攻击次数、超时和硬安全线限制的普通近战闭环，尚无常驻 `combat.defend` 或完整 PvP。
 
 ### 通用原子动作
 
@@ -130,7 +130,8 @@ interface InvokeOpts {
 - `survive.eat` `[核心]`：从背包按优先级选择食物并进食、核验饥饿值恢复。
 - `survive.surface` `[核心][reflex]`：溺水时持续按住跳跃上浮，观测到氧气开始恢复即成功；不经过 pathfinder，结束、中断和超时路径都必须释放控制键。
 - `survive.fleeDanger` `[核心][reflex]`：脱离岩浆/深渊/爆炸/围攻；岩浆反射使用事件中的实际位置作为危险源。
-- `combat.attack` / `combat.retreat` `[核心]`：当前分别提供单次指定攻击与撤退；持续战斗和格挡循环仍属后续能力。
+- `combat.attack` / `combat.retreat` `[核心]`：分别提供单次指定攻击与撤退。
+- `combat.engage` `[核心][reflex]`：装备指定近战武器、追近并按 650ms 冷却有界反击；每轮在 24 格安全半径内复核生命、敌数与敌种，越线立即撤退。当前明确拒绝爆炸、飞行与首领类威胁，不冒充完整 PvP。
 - `combat.ranged(target)` `[核心][高阶]`：弓/雪球远程攻击，含蓄力时长与弹道落点预判（自研弹道计算为首选，`minecrafthawkeye` 为候选库，见 5.4/00/10）；服务于 `end.destroyCrystals` 的清水晶与龙战走位。
 - 不提供固定庇护技能或预设房型：知识库说明材料性质、环境风险和多种过夜方式，由 AI 使用导航、采掘、放置及通用交互能力自行组合。
 - `survive.sleep` `[核心]`：只在主世界夜晚/雷暴、附近无敌对生物且有床时执行；到达目标后再次确认该坐标存在床，再调用睡眠动作。动作成功后登记床地标；重生点是否已设置以服务器与执行反馈为准。下界/末地明确拒绝，避免床爆炸。供 09.6 死亡恢复缩短「复活 → 限时回取掉落物」路程。
@@ -214,7 +215,7 @@ type FailureReason =
 - **物理/规则可行性**：拒绝执行不可能动作（如合成不存在的物品、挖基岩、无梯无水从高处硬走）。校验优先于尝试。
 - **危险操作确认**：`dangerous` 标签技能（挖脚下方块、临岩浆作业、丢弃贵重物、跳伞）需满足额外安全条件或经更高确认。
 - **服务器策略可配置**：默认不增加 Mineflayer 之外的固定行为限制；部署者可按目标服务器规则配置攻击、聊天和交互频率。被踢或拒绝时记录原因并暂停自动重连风暴，不臆测一定是反作弊。
-- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占 `survive.stabilize`，由当前威胁、饥饿和食物状态决定撤退、进食或在达到自然恢复线后等待恢复。敌对/岩浆等撤离使用 `survive.fleeDanger`，溺水只使用 `survive.surface`。
+- **自毁保护**：反射层优先级最高；任何技能执行中触发生命危急 → 立即抢占 `survive.stabilize`，由当前威胁、饥饿和食物状态决定撤退、进食或在达到自然恢复线后等待恢复。岩浆撤离使用 `survive.fleeDanger`；紧急敌对态势只有在缓存策略与本地硬线同时允许时使用 `combat.engage`，否则逃离；水肺只可抑制普通低氧沿，硬紧急线仍使用 `survive.surface`。
 - **越权拒绝**：技能只能用 `SkillContext` 暴露的能力；无法触达配置/网络/文件系统（最小权限）。
 - **资源保护**：高价值物品操作前做快照和意图记录，操作后复核。Minecraft 容器没有跨客户端事务与可靠回滚，失败时只能重新观测、补偿或报告人工处理。
 
@@ -227,7 +228,7 @@ type FailureReason =
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
 - `gather.wood` 与 `mine.block` 的原生路径以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验。非创造模式、`collect-block` 能力就绪且合格工具只有一种时，交给 collectblock 完成单方块的寻路、装备、挖掘和拾取；存在多种合格工具时继续使用原生路径，优先装备成本较低的工具，避免上游按挖掘速度消耗钻石或下界合金工具。collectblock 报告 `unsupported` 时自动回退 `moveTo + dig`，两条路径都以背包增量核验成功。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
-- `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。
+- `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。`combat.engage` 是独立的有界宏技能，不改变这些原子动作的语义。
 - `skills.precheck`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性；可选 `estimateCost` 仍只供技能内部使用。
 - 固定动作前置以技能 `preconditions` 为单一事实源；主决策先用 `skills.describe({})` 查看目录，仅在参数不明确时用 `skills.describe({ name })` 读取完整 Schema，在前置状态不明确时调用 `skills.precheck`。这些只读查询都不能绕过技能运行时的最终校验。
 

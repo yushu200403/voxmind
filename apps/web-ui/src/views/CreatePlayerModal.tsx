@@ -5,6 +5,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
+import { useFocusTrap } from "../use-focus-trap";
 import { useToast } from "./Toast";
 
 interface Props {
@@ -22,6 +23,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
   const [owners, setOwners] = useState("");
   const [locale, setLocale] = useState<"zh-CN" | "en">("zh-CN");
   const [submitting, setSubmitting] = useState(false);
+  const formRef = useFocusTrap<HTMLFormElement>(true);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -79,6 +81,7 @@ export function CreatePlayerModal({ onClose, onCreated }: Props) {
       }}
     >
       <form
+        ref={formRef}
         className="dialog create-dialog"
         role="dialog"
         aria-modal="true"

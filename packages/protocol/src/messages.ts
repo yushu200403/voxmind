@@ -98,6 +98,14 @@ export type WorldView = z.infer<typeof WorldViewSchema>;
 export const StateSummarySchema = z.object({
   playerId: z.string(),
   connection: z.enum(["connecting", "connected", "disconnected", "kicked"]),
+  connectionRecovery: z
+    .object({
+      offlineSince: z.number().min(0).max(MAX_TIMESTAMP_MS),
+      attempt: z.number().int().min(1),
+      nextRetryAt: z.number().min(0).max(MAX_TIMESTAMP_MS),
+      lastError: z.string().max(512).optional(),
+    })
+    .optional(),
   health: z.number().optional(),
   food: z.number().optional(),
   position: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),

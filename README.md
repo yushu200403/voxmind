@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-855%20通过-2EA44F" alt="855 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-881%20通过-2EA44F" alt="881 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
@@ -52,10 +52,10 @@
 默认危险参数偏保守：32 格开始观测敌对生物，20 格进入危险态势，12 格进入紧急态势；3 只敌对生物进入危险，
 6 只进入紧急。可在 `.env` 中使用
 `VOXMIND_HOSTILE_*` 与 `VOXMIND_TRIGGER_*` 调整，完整变量见 [`.env.example`](./.env.example)；
-单个敌对生物进入 12 格紧急线时会直接执行本地逃离反射，不等待 LLM。距离阈值修改后需重启对应玩家
+单个敌对生物进入 12 格紧急线时会同步读取缓存反射策略：装备、生命、敌种与数量满足安全线时执行有界近战反击，否则本地逃离；该热路径不等待 LLM。距离阈值修改后需重启对应玩家
 Runtime；数量阈值会在下一次威胁事件时重新参与分级，调度 tick、态势时间窗和额度支持配置热更。
 
-水中氧气低于默认 `180/300` 时会执行不经过寻路器的专用 `survive.surface` 上浮反射；
+水中氧气低于默认 `180/300` 时通常执行不经过寻路器的 `survive.surface` 上浮反射；若低频策略已确认水肺效果余量充足且氧气高于硬紧急线，则允许继续水下活动，效果临近结束或数据异常时仍上浮。
 可用 `VOXMIND_DROWNING_AIR_THRESHOLD` 在 `1–299` 范围内调整，修改后需重启对应玩家 Runtime。
 
 Agent 默认不能发送服务器命令，避免 `/tp`、`/kill`、`/setblock` 等命令破坏普通生存逻辑；只有明确接受风险时才设置
@@ -108,9 +108,13 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 - 使用以黑白灰线框为主、适中状态色与实体色为辅的紧凑表格式界面管理玩家，并在亮色、
   暗色、跟随系统三种主题间切换。
 - 实时查看生命、饥饿、坐标、维度、当前目标、当前技能和连接状态。
+- 在玩家列表里按名称或 ID 搜索、按状态筛选、按任意列排序；崩溃与隔离的玩家带状态色标。
 - 在玩家详情查看真实局部态势：坐标与朝向、本页会话轨迹、48 格内最多 32 个附近实体、环境、昼夜阶段和天气。
+- 把详情页四个面板中任意一个放大铺满工作区；决策追踪可暂停自动更新以便翻看历史。
+- 通过地址栏直达某个玩家的详情页（`#/players/<id>`），刷新与浏览器前进后退都可用。
 - 查看决策摘要与可展开的执行追踪；下发自然语言指令和游戏内聊天。
 - 查看死亡、成就、在线时长、移动距离、物品等累计统计。
+- 服务器掉线或重启时自动等待并重连；掉线期间暂停 AI 决策，不消耗模型预算。
 - 在进程重启后恢复目标、检查点和长期记忆。
 
 ## 当前能力与边界
@@ -126,7 +130,7 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
 任一项非法时，目标变更与动作均不落地。
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、855 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、881 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 

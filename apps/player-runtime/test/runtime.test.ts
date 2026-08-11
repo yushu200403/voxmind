@@ -116,6 +116,163 @@ describe("player-runtime · 启动", () => {
     expect(rig.parent.telemetry("heartbeat")).toHaveLength(1);
   });
 
+  it("持续连接监督：有限启动重试耗尽后按退避再试，晚恢复时只连接一次并启动认知", async () => {
+    let attempts = 0;
+    let allowConnect = false;
+    let connected = false;
+    const rig = createRig({
+      wrapAdapter: (adapter): McAdapter => ({
+        ...adapter,
+        lifecycle: {
+          ...adapter.lifecycle,
+          status: () => (connected ? "connected" : "disconnected"),
+          connect: async (cfg) => {
+            attempts += 1;
+            if (!allowConnect) return err(domainError("mc.connect", "connection refused"));
+            const result = await adapter.lifecycle.connect(cfg);
+            if (result.ok) connected = true;
+            return result;
+          },
+        },
+      }),
+    });
+
+    await rig.runtime.start();
+    expect(attempts).toBe(3);
+    expect(rig.runtime.status().connectionRecovery).toMatchObject({
+      offlineSince: 1_000_000,
+      attempt: 1,
+      nextRetryAt: 1_030_000,
+      lastError: "connection refused",
+    });
+
+    rig.clock.advance(5_000);
+    rig.runtime.tick();
+    await flush();
+    expect(rig.parent.telemetry("state").at(-1)?.snapshot.connectionRecovery).toMatchObject({
+      attempt: 1,
+      nextRetryAt: 1_030_000,
+    });
+
+    rig.clock.advance(24_999);
+    rig.runtime.tick();
+    await flush();
+    expect(attempts).toBe(3);
+
+    allowConnect = true;
+    rig.clock.advance(1);
+    rig.runtime.tick();
+    await flush(20);
+
+    expect(attempts).toBe(4);
+    expect(rig.runtime.status()).toMatchObject({ connected: true, connectionRecovery: null });
+    expect(rig.parent.requests.filter((r) => r.req.routeKey === "main-brain")).toHaveLength(1);
+    expect(
+      rig.parent.telemetry("event").some((m) => m.milestone.type === "connection-restored"),
+    ).toBe(true);
+  });
+
+  it("持续连接监督：人工 world.disconnect 取消后续重试", async () => {
+    let attempts = 0;
+    const rig = createRig({
+      wrapAdapter: (adapter): McAdapter => ({
+        ...adapter,
+        lifecycle: {
+          ...adapter.lifecycle,
+          status: () => "disconnected",
+          connect: () => {
+            attempts += 1;
+            return Promise.resolve(err(domainError("mc.connect", "connection refused")));
+          },
+        },
+      }),
+    });
+
+    await rig.runtime.start();
+    expect(attempts).toBe(3);
+    rig.parent.command({ op: "world", action: "disconnect" });
+    await flush();
+    expect(rig.runtime.status()).toMatchObject({
+      deliberateOffline: true,
+      connectionRecovery: null,
+    });
+
+    rig.clock.advance(600_000);
+    rig.runtime.tick();
+    await flush();
+    expect(attempts).toBe(3);
+  });
+
+  it("持续连接监督：退避封顶五分钟后仍继续重试", async () => {
+    let attempts = 0;
+    const rig = createRig({
+      wrapAdapter: (adapter): McAdapter => ({
+        ...adapter,
+        lifecycle: {
+          ...adapter.lifecycle,
+          status: () => "disconnected",
+          connect: () => {
+            attempts += 1;
+            return Promise.resolve(err(domainError("mc.connect", "connection refused")));
+          },
+        },
+      }),
+    });
+
+    await rig.runtime.start();
+    expect(attempts).toBe(3);
+
+    const dueDelays = [30_000, 60_000, 120_000, 300_000, 300_000];
+    for (const [index, delay] of dueDelays.entries()) {
+      rig.clock.advance(delay);
+      rig.runtime.tick();
+      await flush();
+
+      expect(attempts).toBe(3 + (index + 1) * 3);
+      expect(rig.runtime.status().connectionRecovery).toMatchObject({
+        attempt: index + 2,
+        nextRetryAt: rig.clock.now() + dueDelays[Math.min(index + 1, dueDelays.length - 1)]!,
+      });
+    }
+  });
+
+  it("持续连接监督：意外掉线暂停认知，恢复后只唤醒一次", async () => {
+    const rig = createRig({
+      scripts: {
+        "main-brain": [
+          { kind: "structured", value: decision() },
+          { kind: "structured", value: decision() },
+        ],
+      },
+    });
+    await rig.runtime.start();
+    await flush(20);
+    const beforeDisconnect = rig.parent.requests.filter((r) => r.req.routeKey === "main-brain").length;
+    expect(beforeDisconnect).toBe(1);
+
+    rig.fake.ctl.forceDisconnect("socketClosed");
+    await flush(20);
+    expect(rig.runtime.status().connectionRecovery).toMatchObject({
+      attempt: 1,
+      nextRetryAt: 1_030_000,
+    });
+
+    rig.clock.advance(29_999);
+    rig.runtime.tick();
+    await flush(20);
+    expect(rig.parent.requests.filter((r) => r.req.routeKey === "main-brain")).toHaveLength(
+      beforeDisconnect,
+    );
+
+    rig.clock.advance(1);
+    rig.runtime.tick();
+    await flush(20);
+    expect(rig.runtime.status()).toMatchObject({ connected: true, connectionRecovery: null });
+    expect(rig.parent.requests.filter((r) => r.req.routeKey === "main-brain")).toHaveLength(
+      beforeDisconnect + 1,
+    );
+  });
+
   it("适配器后台重连处理中：最终状态 connecting 不误报 connect-failed", async () => {
     let attempts = 0;
     let state: "disconnected" | "connecting" | "connected" = "disconnected";
@@ -522,6 +679,19 @@ describe("player-runtime · 控制命令", () => {
 });
 
 describe("player-runtime · 优雅关闭与重启恢复", () => {
+  it("lifecycle stop 注入进程退出请求时交给入口统一收尾", async () => {
+    const requestProcessShutdown = vi.fn<(reason: string) => void>();
+    const rig = createRig({ requestProcessShutdown });
+    await rig.runtime.start();
+
+    rig.parent.command({ op: "lifecycle", action: "stop" });
+
+    expect(requestProcessShutdown).toHaveBeenCalledTimes(1);
+    expect(requestProcessShutdown).toHaveBeenCalledWith("control-stop");
+    expect(rig.runtime.status().shuttingDown).toBe(false);
+    await rig.runtime.gracefulShutdown("test-cleanup");
+  });
+
   it("lifecycle stop → 技能中止 / 最终检查点 / 断连 / 遥测最后一拍（9.9 序列）", async () => {
     const rig = createRig();
     await rig.runtime.start();

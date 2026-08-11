@@ -28,6 +28,8 @@ class SceneBoundary extends Component<BoundaryProps, { failed: boolean }> {
 export interface PlayerScene3DCardProps {
   playerId: string;
   player: PlayerSummary | null;
+  /** 面板标题栏右侧操作区（详情页放大/还原按钮）。 */
+  headerAction?: ReactNode;
 }
 
 /** 玩家详情页局部态势（加载期间以同高占位避免布局跳动）。 */

@@ -2,7 +2,7 @@
  * 玩家详情页局部态势的 React 包装：Three.js 只绘制真实观测坐标，
  * HTML 数据栏负责说明观测范围、新鲜度和实体含义。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { EntityCategory, NearbyEntityView, PlayerSummary } from "../api";
 import { useTheme } from "../theme";
@@ -12,6 +12,8 @@ import { useThreeScene } from "./use-three-scene";
 export interface PlayerScene3DProps {
   playerId: string;
   player: PlayerSummary | null;
+  /** 面板标题栏右侧操作区（详情页放大/还原按钮）。 */
+  headerAction?: ReactNode;
 }
 
 const ENTITY_CATEGORIES: readonly EntityCategory[] = [
@@ -24,7 +26,7 @@ const ENTITY_CATEGORIES: readonly EntityCategory[] = [
 ];
 const EMPTY_ENTITIES: readonly NearbyEntityView[] = [];
 
-export default function PlayerScene3D({ playerId, player }: PlayerScene3DProps) {
+export default function PlayerScene3D({ playerId, player, headerAction }: PlayerScene3DProps) {
   const { t, i18n } = useTranslation();
   const { resolved } = useTheme();
   const { hostRef, canvasRef, scene, failed } = useThreeScene(
@@ -95,7 +97,12 @@ export default function PlayerScene3D({ playerId, player }: PlayerScene3DProps) 
     return (
       <section className="scene-panel scene3d-fallback">
         <header className="panel-titlebar">
-          <h2>{t("three.title")}</h2>
+          <div>
+            <h2>{t("three.title")}</h2>
+          </div>
+          {headerAction !== undefined ? (
+            <div className="panel-actions">{headerAction}</div>
+          ) : null}
         </header>
         <p className="sheet-message">{t("three.unavailable")}</p>
       </section>
@@ -109,9 +116,12 @@ export default function PlayerScene3D({ playerId, player }: PlayerScene3DProps) 
           <h2>{t("three.title")}</h2>
           <span>{t("three.scope")}</span>
         </div>
-        <span className={`observation-state${observationLive ? " is-live" : ""}`}>
-          {observationLabel}
-        </span>
+        <div className="panel-actions">
+          <span className={`observation-state${observationLive ? " is-live" : ""}`}>
+            {observationLabel}
+          </span>
+          {headerAction}
+        </div>
       </header>
       <div className="scene3d-layout">
         <div ref={hostRef} className="scene3d-host">

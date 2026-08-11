@@ -26,6 +26,17 @@
   color: var(--ink);
 }
 
+/* 开关型按钮（追踪跟随、面板放大）的按下态沿用「反色即激活」的既有语言 */
+.btn[aria-pressed="true"] {
+  background: var(--inverse-paper);
+  color: var(--inverse-ink);
+}
+
+.btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--paper);
+  color: var(--ink);
+}
+
 .btn-small {
   min-height: 30px;
   padding: 6px 9px;
@@ -131,6 +142,23 @@
   display: flex;
   align-items: center;
   background: var(--surface-subtle);
+  opacity: var(--muted-opacity);
+}
+
+/* 带引导操作的空态（首次使用 / 筛选无结果） */
+.sheet-empty {
+  min-height: 72px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-width: 0 0 1px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface-subtle);
+}
+
+.sheet-empty p {
   opacity: var(--muted-opacity);
 }
 

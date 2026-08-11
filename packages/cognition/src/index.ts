@@ -23,4 +23,12 @@ export {
 } from "./tools";
 export { createMainBrain, type MainBrainDeps, type MainBrainHandle } from "./main-brain";
 export { runResearchDelegation, ResearchOutputSchema, type DelegationOutcome } from "./delegation";
+export {
+  createReflexPolicyAgent,
+  ReflexPolicySchema,
+  type ReflexPolicy,
+  type ReflexPolicyHandle,
+  type ReflexPolicySnapshot,
+  type UrgentThreatDecision,
+} from "./reflex-policy";
 export { loadPrompts, type PromptAssets } from "./prompts";

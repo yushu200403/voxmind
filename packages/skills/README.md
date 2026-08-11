@@ -20,7 +20,7 @@
 
 ## M1 技能集（registerBuiltinSkills）
 
-当前注册 21 项。原子动作：block.interact / entity.interact / combat.attack / item.use（物品必填，避免空手静默成功）；这些动作只执行一次指定交互，超距或目标消失时返回结构化事实，不会自动导航、选敌或换路线。可靠宏技能：nav.goto / nav.returnHome（home>bed>spawn 地标）/ gather.wood / mine.block / place.block（把背包方块放到附近地面并核验）/ craft.item（kb 真配方 + 缺料清单 + 工作台）/ smelt.item（产物或原料名均可 + 背包选燃料）/ survive.sleep（主世界安全睡眠 + 出生床登记）/ equip.bestArmor（确定性选择四槽最佳材质盔甲）/ survive.stabilize[reflex]（生命危急时按威胁、饥饿和食物状态选择撤退/进食/达到食物值 18 后等待恢复）/ survive.eat（熟食>面包>其他）/ survive.surface[reflex]（持续上浮到氧气恢复，不经过 pathfinder）/ survive.fleeDanger[reflex] / combat.retreat / collect.drops（简化：走近依赖自动拾取，背包核验）/ store.deposit / store.withdraw。全部：真实前置校验、响应 signal、执行后如实回报。
+当前注册 22 项。原子动作：block.interact / entity.interact / combat.attack / item.use（物品必填，避免空手静默成功）；这些动作只执行一次指定交互，超距或目标消失时返回结构化事实，不会自动导航、选敌或换路线。可靠宏技能：nav.goto / nav.returnHome（home>bed>spawn 地标）/ gather.wood / mine.block / place.block（把背包方块放到附近地面并核验）/ craft.item（kb 真配方 + 缺料清单 + 工作台）/ smelt.item（产物或原料名均可 + 背包选燃料）/ survive.sleep（主世界安全睡眠 + 出生床登记）/ equip.bestArmor（确定性选择四槽最佳材质盔甲）/ survive.stabilize[reflex]（生命危急时按威胁、饥饿和食物状态选择撤退/进食/达到食物值 18 后等待恢复）/ survive.eat（熟食>面包>其他）/ survive.surface[reflex]（持续上浮到氧气恢复，不经过 pathfinder）/ survive.fleeDanger[reflex] / combat.engage[reflex]（有界追近与反击，风险越界立即撤退，不冒充完整 PvP）/ combat.retreat / collect.drops（简化：走近依赖自动拾取，背包核验）/ store.deposit / store.withdraw。全部：真实前置校验、响应 signal、执行后如实回报。
 
 真实服务器的掉落物、合成结果和上浮后的氧气快照可能晚于动作回执到达；相关技能会在可中断的 2 秒窗口内等待状态同步。多产物配方按 `ceil(目标数量 / 单次产量)` 执行，允许实际产出超过目标数量。原生方块交互路径先接近到 4 格范围，再由 Adapter 的 `canDigBlock` 或放置原语做最终可执行性校验；`survive.sleep` 到达目标后也会确认该坐标确有床。
 
