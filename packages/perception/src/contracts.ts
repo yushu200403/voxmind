@@ -7,9 +7,12 @@ import type {
   BlockObs,
   EntityObs,
   EnvState,
+  InspectionTargetKind,
   InventoryState,
   ItemReq,
   SelfState,
+  SpatialContext,
+  TargetInspection,
   Unsub,
   Vec3,
 } from "@voxmind/core";
@@ -72,6 +75,11 @@ export interface EntityFilter {
   maxDist?: number;
 }
 
+export type TargetQuery =
+  | { kind: Exclude<InspectionTargetKind, "entity">; position: Vec3; entityId?: never }
+  | { kind: "entity"; position: Vec3; entityId?: number }
+  | { kind: "entity"; position?: Vec3; entityId: number };
+
 export interface IPerceptionQuery {
   self(): SelfState | null;
   env(): EnvState | null;
@@ -85,6 +93,10 @@ export interface IPerceptionQuery {
   landmark(kind: LandmarkKind): LandmarkRef | null;
   /** 允许返回 'unknown'；决策不得把预算耗尽误判为不可达。 */
   pathProbe(to: Vec3, budgetMs: number): Promise<"reachable" | "unreachable" | "unknown">;
+  /** 玩家脚边的有界几何摘要；radius 会被 Adapter 限制在 1–4 格。 */
+  spatialContext(radius?: number): SpatialContext | null;
+  /** 检查指定方块/实体/位置的距离、视线和即时交互可供性。 */
+  inspectTarget(target: TargetQuery): TargetInspection | null;
   snapshot(profile: ProjectionProfile, tokenBudget?: number): Snapshot;
 }
 

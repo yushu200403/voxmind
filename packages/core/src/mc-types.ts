@@ -53,6 +53,61 @@ export interface BlockObs {
   position: Vec3;
 }
 
+/** 空间事实的三值结果：观测不足时必须返回 unknown，不得伪装成否。 */
+export type ObservationCertainty = "yes" | "no" | "unknown";
+
+export type SpatialDirection = "north" | "south" | "east" | "west";
+export type SpatialStep = "level" | "up" | "down";
+export type SpatialStance = "grounded" | "swimming" | "falling" | "lava" | "unknown";
+
+export interface SpatialExit {
+  direction: SpatialDirection;
+  position: Vec3;
+  step: SpatialStep;
+  clearance: ObservationCertainty;
+  support: ObservationCertainty;
+  safe: ObservationCertainty;
+  obstacle?: BlockObs;
+  hazard?: BlockObs & { kind: string };
+}
+
+export interface SpatialHazard {
+  kind: string;
+  block: BlockObs;
+  distance: number;
+}
+
+/** 玩家脚边的有界几何摘要，不是完整地形或路径规划结果。 */
+export interface SpatialContext {
+  origin: Vec3;
+  radius: number;
+  stance: SpatialStance;
+  bodyClearance: ObservationCertainty;
+  feetBlock: BlockObs | null;
+  headBlock: BlockObs | null;
+  supportBlock: BlockObs | null;
+  exits: SpatialExit[];
+  hazards: SpatialHazard[];
+  /** false 表示采样范围或至少一个出口的净空/支撑仍不可确定。 */
+  complete: boolean;
+}
+
+export type InspectionTargetKind = "block" | "entity" | "position";
+
+/** 指定目标的即时可供性；路径可达性仍由 pathProbe 单独回答。 */
+export interface TargetInspection {
+  kind: InspectionTargetKind;
+  target: Vec3;
+  targetExists: ObservationCertainty;
+  distance: number;
+  maxReach: number;
+  withinReach: ObservationCertainty;
+  lineOfSight: "clear" | "blocked" | "unknown";
+  interactableNow: ObservationCertainty;
+  targetBlock?: BlockObs;
+  blocker?: BlockObs;
+}
+
 export interface ArmorState {
   head?: ItemStack;
   chest?: ItemStack;

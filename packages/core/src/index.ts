@@ -11,3 +11,4 @@ export * from "./types";
 export * from "./mc-types";
 export * from "./catalog";
 export * from "./events";
+export * from "./version";

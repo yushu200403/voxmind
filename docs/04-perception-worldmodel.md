@@ -55,6 +55,8 @@ interface SelfState {
   - 危险方块（岩浆、仙人掌、火、下界传送门框、掉落缺口）；
   - 交互方块（工作台、熔炉、箱子、床、酿造台、附魔台、铁砧）。
 - 不复制 Mineflayer 的完整区块缓存，也不首期自建八叉树。使用 Mineflayer 的区块/方块查询作为事实源，只维护有容量上限的兴趣点索引与 LRU；索引命中后仍用实时 `blockAt` 复核。
+- **局部空间可供性**：按需在脚边 1–4 格内有限采样，报告立足方块、脚/头净空、东南西北一步范围内的平移/上一步/下一步通行性，以及岩浆、火、仙人掌等确定的近邻伤害方块。未加载格使结果标为不完整，不猜测未知地形；这只是即时局部事实，不替代寻路器。
+- **指定目标检查**：把目标存在性、视线、距离与当前交互距离分别返回。方块目标使用 Mineflayer 真实碰撞盒与视线检查，实体目标优先按实时 `entityId` 解析位置；路径是否可达仍由单独的 `pathProbe` 回答。
 
 ### 4.2.3 EnvState（环境）
 时间（tick→白天/黄昏/夜晚/黎明）、天气、维度、生物群系和可读取的局部光照。月相、区域难度等无法稳定取得的字段必须允许 `unknown`，不得用默认值伪装成观测事实。
@@ -107,7 +109,7 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 ### 4.4.1 投影原则
 - **相关性裁剪**：只投影与「当前目标 + 当前事件」相关的信息（如战斗决策不需要作物成熟度）。
-- **预算感知**：快照有 Token 预算；超预算时按优先级丢弃（威胁 > 自身状态 > 目标相关资源 > 背包 > 地标 > 环境 > 远处细节）。
+- **预算感知**：快照有 Token 预算；超预算时按优先级丢弃（威胁 > 自身状态 > 局部空间 > 目标相关资源 > 背包 > 地标 > 环境 > 远处细节）。
 - **人类可读的紧凑表达**：用自然语言化的结构（LLM 友好）而非原始坐标海洋。
 - **显式新鲜度**：过期信息标注「(可能已过期)」。
 - **确定性**：同一世界状态 + 同一投影配置 → 同一快照（可测试、可缓存）。
@@ -117,6 +119,9 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 {
   "self": { "hp": "14/20", "food": "9/20", "pos": "[124, 63, -88]", "dim": "overworld",
             "effects": [], "light": 7, "status": "站在草地上" },
+  "spatialContext": { "stance": "grounded", "supportBlock": { "name": "grass_block" },
+                      "bodyClearance": "yes", "exits": [ { "direction": "north", "step": "level", "safe": "yes" } ],
+                      "hazards": [ { "kind": "lava", "distance": 2, "block": { "position": "[126,63,-88]" } } ], "complete": true },
   "time": "傍晚(将入夜, 约 1.5 分钟)", "weather": "晴",
   "threats": [ { "what": "僵尸", "dist": 11, "note": "正靠近", "aimingAtMe": false } ],
   "nearby": { "resources": [ { "what": "铁矿", "dist": 6, "pos": "[126,61,-90]" },
@@ -136,9 +141,9 @@ Mineflayer 会高频触发底层事件（`physicsTick`、`move`、`entityMoved`�
 
 | 档位 | 用途 | 侧重 |
 |------|------|------|
-| `survival-decision` | 主决策通用 | 威胁 + 自身 + 目标相关资源 + 地标 + 时间 |
-| `combat` | 战斗/撤退 | 威胁细节（血量、装备、朝向、可逃生方向） |
-| `navigation` | 寻路/探索 | 地形、障碍、地标、坐标、维度 |
+| `survival-decision` | 主决策通用 | 威胁 + 自身 + 脚边空间 + 目标相关资源 + 地标 + 时间 |
+| `combat` | 战斗/撤退 | 威胁细节（血量、装备、朝向）+ 脚边可退方向与近邻危险 |
+| `navigation` | 寻路/探索 | 脚边地形/障碍、地标、坐标、维度 |
 | `crafting` | 合成/建造 | 背包、工作站、材料齐备度 |
 | `gatekeeper-brief` | 预留的轻量投影 | 极简威胁摘要；当前 Tier2 未注入世界快照，只接收事件类型、截断载荷与当前任务 |
 | `chat` | 对话 | 社交上下文 + 近期动作摘要（不含冗余空间数据） |
@@ -162,11 +167,14 @@ interface IPerceptionQuery {
   inventory(): InventoryState | null;
   hasItems(req: ItemReq[]): { ok: boolean; missing: ItemReq[] };
   landmark(kind: LandmarkKind): LandmarkRef | null;
+  spatialContext(radius?: number): SpatialContext | null; // 半径强制 1–4
+  inspectTarget(target: TargetQuery): TargetInspection | null;
   snapshot(profile: ProjectionProfile, tokenBudget?: number): Snapshot;
 }
 ```
-- 查询本身无游戏副作用；`blockAt` 与实体 `ids` 过滤只用于精确确认新鲜目标，不生成行动建议。路径探测必须异步、带严格计算预算，并允许返回 `unknown`。禁止为了填一个快照而计算完整长距离路径。计算预算机制（pathfinder 分帧参数与阻塞控制，超预算立即返回 `unknown`）见 10.3.1。
-- `hasItems` / `pathProbe` 是常用接地工具；`pathProbe` 可返回 `unknown`，决策不得把预算耗尽误判为不可达。
+- 查询本身无游戏副作用；`blockAt` 与实体 `ids` 过滤只用于精确确认新鲜目标，不生成行动建议。`spatialContext` 只做有界方块采样，`inspectTarget` 分别返回 `targetExists`、`withinReach`、`lineOfSight` 与 `interactableNow`，三值字段允许 `unknown`，不得把信息不足伪装成否。
+- 路径探测必须异步、带严格计算预算，并允许返回 `unknown`。禁止为了填一个快照而计算完整长距离路径。计算预算机制（pathfinder 分帧参数与阻塞控制，超预算立即返回 `unknown`）见 10.3.1。
+- `hasItems` / `spatialContext` / `inspectTarget` / `pathProbe` 是互补的接地工具：分别回答材料、脚边几何、即时交互可供性和路线可达性，任何一个都不能替代另外三个。
 
 ### 4.5.1 查询与执行预检边界
 
@@ -202,6 +210,7 @@ interface IPerceptionQuery {
 - **合成场景**：构造「僵尸从 32 格外逼近并跨越 20/12 格，再退到 40 格外」等脚本，验证进入、跨级、滞回和离开事件；另构造 3/6 只敌对生物验证认知层态势升级。
 - **溺水场景**：构造氧气跨过默认/自定义阈值、持续低氧、恢复后再次下降的状态流，断言只在进入危险沿产生事件；认知层分别覆盖无策略上浮、水肺余量充足时抑制普通警报、到达硬紧急线仍上浮。
 - **预算测试**：给定超大世界状态，验证快照仍在 Token 预算内且优先级正确。
+- **空间测试**：构造平路、一步上坡、栅栏等高碰撞障碍、脚边火焰、视线遮挡、超距和实体消失，验证局部摘要与目标检查不混淆“被挡 / 超距 / 不存在 / 未知”。
 - 与 09 的契约测试联动：Adapter 升级后回放同一录制流，确保语义层不回归。
 
 ---

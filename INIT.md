@@ -1,17 +1,25 @@
 # INIT.md · VoxMind 开发进度快照
 
-> 更新时间：2026-08-10（本文件随开发推进滚动更新）
+> 更新时间：2026-08-12（本文件随开发推进滚动更新）
 > 文档基线：`docs/` v0.3 审计定稿；工程约定见 `ENGINEERING.md`；工具链偏差见 `docs/adr/0001-source-run-toolchain.md`
 
-## 2026-08-10 当前收口
+## 2026-08-12 发布收口
+
+- 当前版本为 `v0.1.18` M1 源码预发布，不是稳定生产版；不包含 Docker/Compose、便携整合包、面向用户的备份恢复流程或 72 小时无人值守验收结论。
+- 运行基线统一为 Node.js 24。首次运行先执行 `pnpm install --frozen-lockfile`，命令行使用 `pnpm start`；该命令会先构建 Web UI，再启动控制面。Windows 可复制 `start-voxmind.example.bat` 使用同一闭环。
+- 停止时按 `Ctrl+C` 并等待优雅退出。已提交到持久化层的检查点、记忆和统计可在重启后恢复；在途世界动作不承诺无损恢复。
+- 发布候选质量门禁已通过：58 个测试文件、889 项通过、1 项条件跳过；后端/Web 类型检查、ESLint、dependency-cruiser、Web 生产构建与差异检查均通过。
+- 源码与一般文档采用 MIT；`packages/knowledge/corpus/` 的策展知识语料采用 CC BY 4.0，边界见根目录 `NOTICE.md`。
+
+## 2026-08-10 历史收口
 
 - 当前质量门禁：57 个测试文件、855 项通过、1 项条件跳过；后端/Web 类型检查、ESLint、dependency-cruiser、Web 生产构建与差异检查通过。
 - 主 Agent 的技能目录改为 `skills.describe(name?)` 渐进披露；`kb.whatCanCraftFrom` 明确只筛选材料种类，不核对库存数量；床知识区分重生点与整夜跳过。
 - 模型网关支持原生 JSON、具名 `emit`、自动 `emit`/正文 JSON 三态；模型请求取消链路已贯通，Player Runtime 代理按路由重试与 fallback 计算完整等待预算。
-- OpenCode Zen Go `deepseek-v4-flash` 的真实 F-09 文本、工具、多轮与结构化调用通过。当前指定 Aternos 服务器离线，F-01 在登录前断开，尚无本轮 AI 世界行为证据。
+- 兼容 Chat Completions 的测试端点完成真实 F-09 文本、工具、多轮与结构化调用。该轮外部测试服务器离线，F-01 在登录前断开，未形成当轮 AI 世界行为证据。
 - 当前知识库为包内 28 篇自研策展语料构建的 Runtime 内存 BM25；没有联网 fallback、用户导入、共享索引或独立构建产物。
 
-> 下方带日期的 2026-07 章节按历史证据保留；其中测试数量、服务器状态和“当前”措辞均以各段日期为准，不覆盖本节最新状态。
+> 下方带日期的历史章节按当时证据保留；其中测试数量、服务器状态和“当前”措辞均以各段日期为准，不覆盖 2026-08-12 发布收口。
 
 ## 2026-07-28 外部 Minecraft 服务器持续迭代
 
@@ -92,7 +100,7 @@
 
 **真机试运行中发现并处理的问题**：
 1. `.env` 被 PowerShell 写成 UTF-8 BOM → `--env-file` 解析出带隐形前缀的变量名 → 网关 auth 失败。已改 LF 无 BOM 写法（教训：Windows 下生成 env 文件必须无 BOM）。
-2. DeepSeek-V4-Flash 首轮决策输出字段名不合 schema → prompts/main-brain.md 增补精确 JSON 示例与字段说明。
+2. 当时的测试模型首轮决策输出字段名不合 schema → prompts/main-brain.md 增补精确 JSON 示例与字段说明。
 3. runtime-host 启动时未主动发 handshake，曾导致控制面 `/ready` 在首个玩家事件前返回 503；后续已修复为启动即发送 handshake envelope。
 4. fastify 对无 Content-Type 的空 POST 返回 415（REST 客户端需始终带 `Content-Type: application/json`，web-ui 本来就带，curl 脚本注意）。
 
@@ -105,9 +113,9 @@
 | 时间 | 步骤 | 结果 |
 |---|---|---|
 | 23:5x | **控制台增强 + 玩家统计全链路**（3 子智能体并行）：断开/重连世界、暂停/恢复 AI 四个控制端点贯穿 协议→AI进程→控制面→网页；统计（死亡/成就/在线时长/移动距离/决策/技能成败/物品 top50）持久化跨重启续算 + WS 实时推送 + 网页统计面板；成就从服务器广播中英双语解析；顺带修复 cognition stop 后不可重启缺陷 | ✅ 全仓 660 测试全绿，commit `ef4dd56` |
-| 00:0x | **成本实测校准**（docs/8.7.2 要求，数据源=今晚 19 分钟真机运行的 costs 计量表）：主决策 DeepSeek 84 次调用（含工具循环步）/输入 32.6 万 token 其中 **68% 命中提示缓存**/输出 4.6 万；判定层仅 7 次小模型调用（Tier0/1 规则挡掉绝大多数）。折算 ≈120 万 token/时；较文档假设（30 次决策/时）实际唤醒频率更高（夜战威胁风暴 + 每决策多轮工具调用），digest 合并窗口有效但生存高压期决策密度大——后续可调 `minDecisionIntervalMs`/快照预算控频。用户端点免费，预算硬顶无忧 | ✅ 数据入档本表 |
+| 00:0x | **成本实测校准**（docs/8.7.2 要求，数据源=当时 19 分钟真机运行的 costs 计量表）：主决策模型 84 次调用（含工具循环步）/输入 32.6 万 token，其中 **68% 命中提示缓存**/输出 4.6 万；判定层仅 7 次小模型调用（Tier0/1 规则挡掉绝大多数）。折算约 120 万 token/时；较文档假设（30 次决策/时）实际唤醒频率更高（夜战威胁风暴 + 每决策多轮工具调用），digest 合并窗口有效但生存高压期决策密度大——后续可调 `minDecisionIntervalMs`/快照预算控频 | ✅ 数据入档本表 |
 | 00:1x | **判定层规则补充**：`perception.advancement.made` 进 Tier1 确定性规则（BUFFER low 0.4），成就不再触发小模型判定 | ✅ cognition 62 测试全绿 |
-| 00:1x | **易用性**：新增根 `README.md`（项目门面+快速开始）与可复制的 **`start-voxmind.example.bat`**（自动开浏览器/缺 .env 提示/关窗即停） | ✅ |
+| 00:1x | **易用性**：新增根 `README.md`（项目门面+快速开始）与可复制的 **`start-voxmind.example.bat`**（后续版本已补依赖安装、Web 构建和 `Ctrl+C` 优雅退出说明） | ✅ |
 | 00:2x | **历史 three.js 3D 视觉**：曾实现体素悬浮岛、星野横幅和装饰性粒子；该视觉在 2026-07-28 已由真实局部态势替换，不再作为当前功能说明 | ✅ 历史 commit `7db6e2c` |
 | 00:3x | **新版本上线实测**：重启整套系统——`/ready` 立即翻绿（握手修复生效）✅；统计管线上报 ✅；**检查点恢复实证：重启后 AI 记得"还差 7 个云杉原木"精确续上** ✅；3D 资源正常服务 ✅ | ✅ |
 | 00:4x | **发现外部 MC 服务器已停**（25565 拒绝连接）：示例 AI 玩家按设计重试后保持存活等指令未崩溃。鉴于无世界可玩且电脑将自动关机 → 执行优雅收尾：停止玩家（检查点在库）→ 停控制面。全链干净落地 | ✅ |
@@ -115,7 +123,7 @@
 ### 后续启动指南
 
 1. 先启动目标 Minecraft 服务器；真实地址仅保存在本机 `config/local.json`，无需写入仓库。
-2. 将仓库根的 `start-voxmind.example.bat` 复制为本机忽略的 `start-voxmind.bat`，再双击启动控制面。
+2. 执行 `pnpm install --frozen-lockfile`。Windows 可将根目录 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击；命令行使用 `pnpm start`。
 3. 网页上启动示例 AI 玩家；它会带着记忆回到世界（当前已完成木斧与木剑，正在推进木镐、庇护所与后续工具链）。
 4. 新功能都在详情页：**真实局部态势**、**统计面板**（死亡/成就/时长/距离/物品）、**暂停 AI / 断开世界**等控制按钮。
 
@@ -179,7 +187,7 @@
 ## 三、运行手册与剩余细节（给下一个会话）
 
 1. **已完成的收尾**（2026-07-26 深夜）：scripts/*/test 已并入根 vitest/tsconfig；lint 全仓清零；三进程真实 fork 链 e2e 已入 `test/e2e/`（5 用例，含模型代理往返）；M0 真机全过、support-matrix 晋升 verified。
-2. **运行整套系统**：`node --env-file=.env --import tsx apps/control-plane/src/main.ts` → 浏览器 `http://127.0.0.1:7860`（web-ui 已构建于 apps/web-ui/dist，控制面自动托管）→ 创建/启动玩家。REST 调试注意始终带 `Content-Type: application/json`。
+2. **运行整套系统**：`pnpm install --frozen-lockfile` → `pnpm start`（自动构建 Web UI）→ 浏览器 `http://127.0.0.1:7860` → 创建/启动玩家。停止时按 `Ctrl+C` 并等待优雅退出。REST 调试注意始终带 `Content-Type: application/json`。
 3. **重跑探针**：`TEST_MC_HOST=127.0.0.1` + `tsx scripts/test-mc-client/src/main.ts --probe all [--full]`；模型金丝雀加 `VOXMIND_E2E_LLM=1`（.env 必须无 BOM）。
 4. **公开模型路由**：示例使用官方 OpenAI Chat Completions 端点；主 Agent 与子 Agent均为 `gpt-4.1-mini`。部署前应对自己的账户完成文本、工具调用、工具结果多轮与结构化输出验证；工具循环必须保留步数上限与强制最终输出兜底。
 5. **已知边界**（诚实清单）：F-04 的 attack/useItem 与跨水域/挖掘搭路地形族需真机剧本补测（探针 notCovered 已标注）；Gemini/Responses/Anthropic 适配器 `[CANARY-VERIFY]` 待对应真实端点；流式/Prompt 缓存/向量/PostgreSQL/Docker/一键包按路线图后置。
@@ -189,4 +197,4 @@
 1. `ENGINEERING.md` —— 公开工具链、严格 TS 陷阱、架构铁律。
 2. `docs/README.md` 决策速查表 —— 产品硬约束。
 3. 本文件第三节 —— 从哪继续。
-4. 验证命令：`pnpm typecheck && pnpm test`（另加探针套件 `vitest run --config scripts/test-mc-client/vitest.config.ts`）。
+4. 源码发布验证命令：`pnpm run release:check`（真实 Minecraft 探针仍需另行准备测试服务器并显式执行）。

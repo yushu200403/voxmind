@@ -8,7 +8,7 @@
  * @doc docs/09-reliability.md#97-双层看门狗与健康
  */
 import process from "node:process";
-import { createIdGenerator, systemClock, systemRng } from "@voxmind/core";
+import { createIdGenerator, systemClock, systemRng, VOXMIND_VERSION } from "@voxmind/core";
 import type { Envelope } from "@voxmind/protocol";
 import { PROTOCOL_VERSION, makeEnvelope } from "@voxmind/protocol";
 import { createTelemetry } from "@voxmind/telemetry";
@@ -59,7 +59,7 @@ function main(): void {
   parentLink.send(
     makeEnvelope(
       "handshake",
-      { op: "handshake", v: PROTOCOL_VERSION, role: "runtime-host", appVersion: "0.1.0" },
+      { op: "handshake", v: PROTOCOL_VERSION, role: "runtime-host", appVersion: VOXMIND_VERSION },
       { clock, idGen },
     ),
   );

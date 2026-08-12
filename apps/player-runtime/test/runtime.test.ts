@@ -7,7 +7,7 @@
  * 非法消息丢弃。
  */
 import { describe, expect, it, vi } from "vitest";
-import { domainError, err, type VoxEvent } from "@voxmind/core";
+import { domainError, err, VOXMIND_VERSION, type VoxEvent } from "@voxmind/core";
 import type { McAdapter } from "@voxmind/mc-adapter";
 import { createInMemoryPlayerStores } from "@voxmind/persistence";
 import type { Handshake } from "@voxmind/protocol";
@@ -21,7 +21,13 @@ describe("player-runtime · 启动", () => {
     const first = rig.parent.sent[0];
     expect(first?.kind).toBe("handshake");
     const hs = first?.payload as Handshake;
-    expect(hs).toMatchObject({ op: "handshake", v: 1, role: "player-runtime", playerId: "p1" });
+    expect(hs).toMatchObject({
+      op: "handshake",
+      v: 1,
+      role: "player-runtime",
+      appVersion: VOXMIND_VERSION,
+      playerId: "p1",
+    });
     expect(rig.runtime.status()).toMatchObject({ started: true, connected: true });
   });
 

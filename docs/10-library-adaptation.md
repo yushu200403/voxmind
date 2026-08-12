@@ -40,8 +40,21 @@
 // 只读世界状态流（喂给感知层 04）
 interface IWorldSource {
   onState(cb: (batch: WorldStateBatch) => void): Unsub;   // 归一化状态批(位置/生命/背包/实体/方块…)
-  onRawEvent(cb: (e: NormalizedMcEvent) => void): Unsub;  // 归一化事件(掉血/聊天/死亡/掉线…)
-  querySnapshotSource(): WorldSourceView;                 // 供 perception.query 的底层只读视图
+  onEvent(cb: (e: NormalizedMcEvent) => void): Unsub;     // 归一化事件(掉血/聊天/死亡/掉线…)
+  view(): WorldSourceView;                                // 供 perception.query 的底层只读视图
+}
+
+interface WorldSourceView {
+  self(): SelfState | null;
+  inventory(): InventoryState | null;
+  env(): EnvState | null;
+  entities(): EntityObs[];
+  blockAt(pos: Vec3): BlockObs | null;
+  findBlocks(names: string[], opts: { maxDist: number; count: number }): BlockObs[];
+  isChunkLoaded(pos: Vec3): boolean;
+  pathProbe(to: Vec3, budgetMs: number): Promise<'reachable'|'unreachable'|'unknown'>;
+  spatialContext(radius?: number): SpatialContext | null;
+  inspectTarget(target: Vec3, kind: 'block'|'entity'|'position', entityId?: number): TargetInspection | null;
 }
 
 // 动作执行（供技能层 05）
@@ -109,6 +122,7 @@ pathfinder 的路径生成器可能在单次 tick 内阻塞事件循环（00 章
 
 - **分帧/预算参数 `[必须]`**：Adapter 注入 pathfinder 时必须配置其分帧参数（`thinkTimeout`/`tickTimeout` 一类的单 tick 计算预算），默认上限：**单 tick 寻路计算 ≤ 40ms、单次规划总预算 ≤ 2s**；最终数值以 F-06 实测校准后写入版本矩阵备注（10.4）。
 - **`pathProbe` 的落地机制**：04.5 的 `pathProbe(to, budgetMs)` 正是由上述预算机制落地——超预算立即返回 `unknown`，禁止为了填一个快照而同步计算完整长距离路径。
+- **局部观察预算**：`spatialContext` 把半径强制裁剪到 1–4 格，只采样脚边有限方块；`inspectTarget` 的视线检查限制在 64 格内。两者都不启动寻路、不复制区块，也不等待模型。真实方块碰撞与视线优先使用 Mineflayer 的状态化 `shapes` / `canSeeBlock`，实体/位置射线不足时返回 `unknown`。
 - **worker_threads 离线寻路 `[可选]`**：登记为候选方案；需先评估世界/区块数据传入 worker 的序列化成本，仅当分帧参数实测仍无法满足 F-06「事件循环延迟达标」时启用。
 - **F-06 不达标的降级路径 `[必须]`**：限制单次 `nav.goto` 目标距离；长途导航拆为短距分段（每段重算路径、段间让出事件循环）；必要时关闭挖掘/搭路等高成本寻路特性。00 章插件政策的回退清单中 pathfinder 条目即指向本节的分段/限距降级。
 - **与卡死检测的关系**：09.4 「事件循环延迟」信号是事后兜底，事前预防依赖本节的预算机制；两者共同保障反射通路的实时性（02.8）。
@@ -173,7 +187,7 @@ capabilities.mcVersion();           // 运行时实际版本
 
 ### 10.6.2 端到端冒烟（对下：真的能玩）
 - CI 或开发者提供 `TEST_MC_HOST/PORT` 指向一台预配置的真实 1.21.1 测试服务器，Adapter 只负责连接并跑关键路径冒烟：
-  - 连接/重连/断开；移动到点；安全水域上浮并恢复氧气；挖一个方块；合成一件物品；攻击一个实体；聊天收发；开箱存取。
+  - 连接/重连/断开；移动到点；安全水域上浮并恢复氧气；挖一个方块；合成一件物品；攻击一个实体；聊天收发；开箱存取；在栅栏/开放栅栏门等状态化碰撞场景复核 `spatialContext`；在有/无遮挡和范围内/外目标上复核 `inspectTarget`。
 - 断言这些**真实交互**成功。这能抓到「契约没变但上游行为漂移」的隐蔽回归。
 - `surface` 的 Fake/单元/契约路径已覆盖；真实服务器必须等待安全自然场景复验，不得为验收故意制造溺水，也不得在完成前标记为真服通过。
 - 录制真实状态流用于 04 的回放测试（离线回归，省去每次起服务器）。

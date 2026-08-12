@@ -45,7 +45,7 @@ function setup(selfUsername?: string): {
     bus,
     clock,
     logger: noopLogger,
-    owners: ["Yushu"],
+    owners: ["Owner"],
     ...(selfUsername !== undefined ? { selfUsername } : {}),
   });
   perception.start();

@@ -1,19 +1,24 @@
 {
   "name": "voxmind",
-  "version": "0.1.0",
+  "version": "0.1.18",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24 <25"
   },
-  "packageManager": "pnpm@11.17.0",
+  "packageManager": "pnpm@11.16.0",
   "scripts": {
+    "start": "pnpm run build:web && node --env-file=.env --import tsx apps/control-plane/src/main.ts",
+    "build:web": "pnpm --filter @voxmind/web-ui build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:web": "tsc -p apps/web-ui/tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint packages apps scripts test",
-    "depcruise": "depcruise packages apps --config dependency-cruiser.config.cjs"
+    "depcruise": "depcruise packages apps --config dependency-cruiser.config.cjs",
+    "verify:release-metadata": "node scripts/verify-release-metadata.mjs",
+    "verify:public-tree": "node scripts/verify-public-tree.mjs",
+    "release:check": "pnpm run verify:release-metadata && pnpm run verify:public-tree && pnpm run typecheck && pnpm run typecheck:web && pnpm test && pnpm run lint && pnpm run depcruise && pnpm run build:web"
   },
   "devDependencies": {
     "@types/node": "24.10.9",

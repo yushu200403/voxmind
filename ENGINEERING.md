@@ -9,13 +9,15 @@
 - pnpm 11：建议通过 Corepack 启用，必须可通过 `pnpm --version` 访问。
 - 常用命令（在仓库根执行；PowerShell 语法）：
   ```powershell
-  pnpm install                # 安装依赖
+  pnpm install --frozen-lockfile # 按锁文件安装依赖
+  pnpm start                  # 构建 Web UI 并启动本地控制面
+  pnpm run release:check      # 源码发布完整门禁
   pnpm typecheck              # 全仓类型检查（tsc --noEmit）
   pnpm typecheck:web          # Web UI 类型检查
   pnpm test                   # 全部测试（vitest run）
   pnpm lint                   # ESLint
   pnpm depcruise              # 依赖方向检查
-  pnpm --dir apps/web-ui build # Web UI 生产构建
+  pnpm run build:web          # Web UI 生产构建
   pnpm vitest run packages/core   # 只跑某个包的测试
   ```
 - 运行 TS 入口（开发期不编译，直接 tsx 运行）：
@@ -62,6 +64,7 @@
 - 存储：使用 **Node 内置 `node:sqlite`**（已在本机 Node 24.18.0 实测 FTS5 可用），非 better-sqlite3——零原生依赖，利于一键包（docs/12 选型原则允许）。
 - 中文分词：`Intl.Segmenter('zh')` 已实测可用（docs/07.4.1 首选方案成立）。
 - 构建：开发期无编译产物，tsx 直跑源码；tsc 仅做类型检查。生产打包（tsc+bundler）推迟到 M8，见 `docs/adr/0001-source-run-toolchain.md`。
+- 发布：`v0.1.18` 只提供 M1 源码预发布。`pnpm run release:check` 验证源码元数据、类型、测试、代码规范、依赖方向与 Web 构建，但不替代真实 Minecraft、Docker/PostgreSQL、备份恢复流程、便携包或 72 小时长稳验收。
 - TypeScript 锁 5.9.3（7.0 为原生新编译器首版，暂不冒险）。
 
 ## 7. 文档与变更记录

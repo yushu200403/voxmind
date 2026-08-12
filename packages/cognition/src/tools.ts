@@ -15,6 +15,7 @@ import { errMsg, preview, safeJsonStringify } from "./util";
 export type SkillCtxBase = Omit<SkillContext, "signal" | "reportProgress" | "checkpoint">;
 
 const PERCEPTION_RESULT_MAX = 800;
+const SPATIAL_RESULT_MAX = 1600;
 const DOC_READ_MAX = 4000;
 const SERVER_COMMAND_MAX = 256;
 
@@ -141,7 +142,7 @@ export function registerCognitionTools(deps: ToolDeps): void {
   const defs: CognitionToolDef[] = [
     tool(
       "perception.query",
-      "查询世界模型：自身、环境、背包、敌对生物、方块、实体、地标或路径可达性。方块/实体可传 names 与 radius；path_probe 需 target。",
+      "查询世界模型：自身、环境、背包、敌对生物、方块、实体、地标、局部空间、指定目标即时可交互性或路径可达性。空间与目标检查只读且有界。",
       z.object({
         what: z.enum([
           "self",
@@ -153,12 +154,16 @@ export function registerCognitionTools(deps: ToolDeps): void {
           "nearest_entity",
           "landmark",
           "path_probe",
+          "spatial_context",
+          "target_inspect",
         ]),
         names: z.array(z.string()).optional(),
         radius: z.number().positive().optional(),
         limit: z.number().int().positive().max(128).optional(),
         category: z.enum(["player", "hostile", "passive", "neutral", "other", "unknown"]).optional(),
         target: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+        targetKind: z.enum(["block", "entity", "position"]).optional(),
+        entityId: z.number().int().nonnegative().optional(),
         budgetMs: z.number().int().positive().max(200).optional(),
       }),
       async (a) => {
@@ -207,6 +212,38 @@ export function registerCognitionTools(deps: ToolDeps): void {
             if (a.target === undefined) return "参数缺失：path_probe 需要 target 坐标";
             result = await q.pathProbe(a.target, a.budgetMs ?? 40);
             break;
+          case "spatial_context":
+            if (
+              a.radius !== undefined &&
+              (!Number.isInteger(a.radius) || a.radius < 1 || a.radius > 4)
+            ) {
+              return "参数无效：spatial_context 的 radius 只能为 1–4 的整数";
+            }
+            return preview(
+              safeJsonStringify(q.spatialContext(a.radius ?? 2)),
+              SPATIAL_RESULT_MAX,
+            );
+          case "target_inspect": {
+            const kind = a.targetKind ?? (a.entityId !== undefined ? "entity" : "position");
+            if (kind === "entity" && a.entityId === undefined && a.target === undefined) {
+              return "参数缺失：实体 target_inspect 需要 entityId 或 target 坐标";
+            }
+            if (kind !== "entity" && a.target === undefined) {
+              return "参数缺失：target_inspect 需要 target 坐标";
+            }
+            result =
+              kind === "entity"
+                ? a.entityId !== undefined
+                  ? q.inspectTarget({
+                      kind,
+                      entityId: a.entityId,
+                      ...(a.target !== undefined ? { position: a.target } : {}),
+                    })
+                  : q.inspectTarget({ kind, position: a.target! })
+                : q.inspectTarget({ kind, position: a.target! });
+            if (result === null && kind === "entity") return "目标实体已不在当前观测中";
+            break;
+          }
         }
         return preview(safeJsonStringify(result), PERCEPTION_RESULT_MAX);
       },

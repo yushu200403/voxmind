@@ -30,9 +30,9 @@ node --import tsx scripts/test-mc-client/src/main.ts --full
 
 结果落盘：`scripts/test-mc-client/last-run.json`（含全部结构化证据）。
 
-## 当前真机边界（2026-08-10）
+## 最近一次真机边界（2026-08-10）
 
-早期 `mineflayer-pathfinder` 的 Node ESM 导入阻塞已修复，F-01 能正常装载 Adapter 并进入网络连接流程。本轮目标 Aternos 服务器三次循环均未完成登录，记录一次连接超时与两次登录前 `socketClosed`；公共状态探测也判为离线。服务器恢复在线后须重新执行 F-01，再继续 F-03 至 F-07，不能把当前失败归因于旧导入问题或视作真机能力已通过。
+早期 `mineflayer-pathfinder` 的 Node ESM 导入阻塞已修复，F-01 能正常装载 Adapter 并进入网络连接流程。该轮外部测试服务器三次循环均未完成登录，记录一次连接超时与两次登录前 `socketClosed`；状态探测也判为离线。测试服务器可用后须重新执行 F-01，再继续 F-03 至 F-07，不能把该轮失败归因于旧导入问题或视作真机能力已通过。`v0.1.18` 源码预发布不新增真机验收结论。
 
 ## 测试
 

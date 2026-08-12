@@ -1,6 +1,6 @@
 # 13 · 部署
 
-> 本章同时记录当前源码运行方式与后续部署目标。当前只交付 Windows 本地源码运行；
+> 本章同时记录当前源码运行方式与后续部署目标。`v0.1.18` 只交付 Windows 本地源码预发布；
 > **一键整合包**、**Docker/Compose** 与远程 **Web 部署**仍是 M8 目标，以下设计不能提前当作已发布制品。
 
 ---
@@ -15,7 +15,7 @@
 
 | 当前可用形态 | 状态 | 说明 |
 |---|---|---|
-| Windows 本地源码运行 | 已实现、M1 试运行 | 由 `start-voxmind.example.bat` 复制出的本机脚本，或 Node + tsx 启动控制面 |
+| Windows 本地源码运行 | 已实现、M1 源码预发布 | 由 `start-voxmind.example.bat` 复制出的本机脚本，或 pnpm 构建并启动控制面 |
 | 便携一键整合包 | 未交付 | 尚未自带 Node 运行时、首启向导或升级/回滚器 |
 | Docker / PostgreSQL | 未验收 | 当前仓库不能据设计章节宣称 Compose 已可用 |
 | 远程 Web 部署 | 部分实现 | 单管理员登录与游客只读已实现并自动化验证；HTTPS 反代、备份恢复和公网长稳仍待交付验收 |
@@ -28,21 +28,23 @@
 
 ### 13.1.1 当前本地源码运行
 
-1. 复制 `config/global.example.json` 为被 Git 忽略的 `config/local.json`；也可设置
+1. 安装 Node.js 24 与 pnpm 11，在仓库根执行 `pnpm install --frozen-lockfile`。
+2. 复制 `config/global.example.json` 为被 Git 忽略的 `config/local.json`；也可设置
    `VOXMIND_CONFIG` 指向另一份 JSON。
-2. 复制 `.env.example` 为 `.env`，设置 12–256 位 `VOXMIND_WEB_PASSWORD`，并写入
+3. 复制 `.env.example` 为 `.env`，设置 12–256 位 `VOXMIND_WEB_PASSWORD`，并写入
    `apiKeyEnv` 对应的真实模型密钥。不得把密码或密钥写入 JSON、日志或仓库。`.env.example`
    同时列出管理员会话时长、反代信任、模型小时 Token、主 Agent 往返/工具轮/整轮超时、
    输入预算和研究 Agent 上限；默认值偏保守，可按实测延迟与成本调整。
-3. Windows 可将根 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击；命令行入口是：
+4. Windows 可将根 `start-voxmind.example.bat` 复制为被 Git 忽略的 `start-voxmind.bat` 后双击。脚本会按锁文件检查依赖、构建 Web UI，再启动控制面；命令行入口是：
 
    ```powershell
-   node --env-file=.env --import tsx apps/control-plane/src/main.ts
+   pnpm start
    ```
 
-4. 控制面会 fork `runtime-host`，后者再 fork 各 `player-runtime`。`player-runtime` 需要父进程
+   `pnpm start` 会先执行 `pnpm run build:web`。停止时按 `Ctrl+C` 并等待优雅退出；不要直接关闭窗口来替代正常退出。
+5. 控制面会 fork `runtime-host`，后者再 fork 各 `player-runtime`。`player-runtime` 需要父进程
    注入玩家 ID、玩家目录和配置，不支持作为用户 CLI 单独运行。
-5. `control.dataDir` 下的 `control/control.db` 保存控制面数据，每玩家目录保存 SQLite、检查点、
+6. `control.dataDir` 下的 `control/control.db` 保存控制面数据，每玩家目录保存 SQLite、检查点、
    工作记忆、长期记忆、统计与 Microsoft 登录缓存。升级、重启或迁移时必须保留整个数据目录；
    不要只复制数据库主文件而漏掉 WAL/相关目录。
 
@@ -132,7 +134,8 @@ volumes: { postgres-data: {} }
 - **Monorepo 构建**：pnpm workspaces + TypeScript project references；只有实测构建时间需要时再引入 Turbo 缓存。
 - **镜像**：多阶段构建，优先使用与原生 Node 模块兼容性更稳的 Debian slim 基线，非 root 运行、只读根文件系统。首期不选 Alpine/musl 作为默认，避免 SQLite 原生二进制兼容问题。
 - **版本**：语义化版本 + 镜像 tag；制品包含 `support-matrix`、锁定的 game-data 版本与随代码维护的策展语料（07/10）。
-- **发布门禁**：单测 + 契约测试 + E2E 冒烟（10.6）+ 依赖方向检查（16）全绿方可发布。
+- **当前源码门禁**：在 Node.js 24 上执行 `pnpm run release:check`，覆盖发布元数据、根与 Web 类型检查、全量自动化测试、ESLint、依赖方向和 Web 生产构建。
+- **后续制品门禁**：便携包、镜像或稳定发布还必须补相应平台的真实 E2E 冒烟、安装/升级/回滚和运行环境验收；源码门禁通过不能替代这些证据。
 - **知识验证**：发布流水线运行 game-data 真值、策展文档数量、全文检索黄金集与科技图校验；当前没有独立 KB 构建流水线（07.9）。
 
 ---
@@ -144,20 +147,19 @@ volumes: { postgres-data: {} }
 - **指标**：存活时长、恢复/重启次数与分级、MTBF、每玩家/小时 Token 与 $、LLM 失败率/延迟、内存/事件循环延迟（09/08）。Prometheus 可抓。
 - **日志**：结构化 JSON + correlationId（16），可集中收集（Loki/ELK 等），按玩家/级别/追踪过滤。
 - **告警**：重启风暴熔断(L4，09.5)、成本超预算(08.7)、连续掉线、鉴权失败、磁盘将满 → 告警渠道（Webhook/邮件/IM，可配）。
-- **备份**：定期备份各玩家 `data/` 与控制面库（12.6）；演练恢复。
+- **备份目标**：定期备份各玩家 `data/` 与控制面库并演练恢复（12.6）。当前只有 SQLite 一致快照底层能力，尚无面向用户的完整备份/恢复 CLI、Runbook 或恢复演练，不能作为已交付能力宣传。
 - **运维手册（Runbook）`[建议]`**：常见故障（掉线/被踢/账号失效/Provider 宕机/KB 缺失/磁盘满）的标准处置写入 `docs` 运维附录。
 
 ---
 
 ## 13.7 环境需求与约束
 
-- **运行时**：Node LTS（版本在 `package.json` `engines` 锁定，见 16 章）。
-- **当前最低版本**：`package.json` 声明 Node.js ≥22（Mineflayer engines 要求 ≥22）；本仓库当前开发与回归使用 Node 24。Node 22 已进入 Maintenance（2027-04 EOL），开发/CI/镜像基线建议 Node 24；发布前再核验所选版本与支持矩阵。
+- **运行时**：`v0.1.18` 的 `package.json` 将支持范围锁定为 Node.js `>=24 <25`；本地源码运行与 CI 都使用 Node.js 24，不把依赖自身较低的最低版本等同于项目支持范围。
 - **原生依赖**：向量/SQLite 若含原生模块，镜像需相应构建链；一键包需预编译对应平台二进制（12 选型时优先纯 JS 或提供预编译）。
 - **网络**：默认需可达 MC 服务器 + LLM Provider；纯离线形态用本地模型 + 离线 KB（13.2）。
 - **资源建议**：单 Runtime 基线内存（含世界模型 + 记忆缓存，可配上限）由容量测量计划实测固化；控制面轻量。多玩家叠加是否线性由实测曲线验证（共享 Model Gateway 限流与宿主 CPU 争抢可能导致次线性），不预先断言。
 - **容量测量计划 `[必须]`**：M1 在参考宿主上实测单 Runtime 基线 RSS/CPU 并随发布记录（17）；**默认容量上限 = 宿主可用内存 × 0.7 ÷ 单 Runtime 基线 RSS**（向下取整），部署者可配置覆盖；该上限即 13.3「扩展边界」拒绝创建的判定依据。
-- **当前环境限制**：本地 SQLite、Node 质量门禁和历史真实 Minecraft 探针已有证据；Docker/PostgreSQL、Microsoft 登录、四类模型协议全量金丝雀与 72 小时长稳仍需在对应环境执行，不能跳过后宣称已支持。
+- **当前环境限制**：本地 SQLite、Node.js 24 质量门禁和历史真实 Minecraft 探针已有证据；Docker/PostgreSQL、Microsoft 登录、四类模型协议全量金丝雀、用户级备份恢复与 72 小时长稳仍需在对应环境执行，不能跳过后宣称已支持。
 
 ---
 

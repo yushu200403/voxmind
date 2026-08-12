@@ -26,7 +26,7 @@ import type {
   Sleeper,
   WorldStateBatch,
 } from "@voxmind/core";
-import { createEventBus, realSleeper, withRetryResult } from "@voxmind/core";
+import { createEventBus, realSleeper, VOXMIND_VERSION, withRetryResult } from "@voxmind/core";
 import type { AppConfig, IConfigStore } from "@voxmind/config";
 import {
   createCognition,
@@ -68,7 +68,6 @@ const CONNECT_MAX_ATTEMPTS = 3;
 const CONNECT_MAX_BACKOFF_MS = 8000;
 const CONNECTION_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000] as const;
 const CONNECTION_ERROR_LIMIT = 512;
-const APP_VERSION = "0.1.0";
 const WORLD_VIEW_ENTITY_LIMIT = 32;
 const PENDING_OWNER_COMMAND_LIMIT = 32;
 
@@ -1187,7 +1186,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
         op: "handshake",
         v: PROTOCOL_VERSION,
         role: "player-runtime",
-        appVersion: APP_VERSION,
+        appVersion: VOXMIND_VERSION,
         playerId,
       });
       startConnectionLifecycleCapture();

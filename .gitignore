@@ -12,8 +12,7 @@ coverage/
 .env.*
 !.env.example
 !.env.*.example
-data/players/
-data/control/
+data/
 config/local.json
 config/local.*.json
 start-voxmind.bat
@@ -31,6 +30,8 @@ scripts/test-mc-client/last-run.json
 .DS_Store
 Thumbs.db
 .claude/
+.agents/
+.codex/
 .tools/
 
 # 本地工作记录

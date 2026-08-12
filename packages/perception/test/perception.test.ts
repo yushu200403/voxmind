@@ -77,7 +77,7 @@ function setup(world?: FakeWorldSetup, opts?: { owners?: string[]; tuning?: Perc
     bus,
     clock,
     logger: noopLogger,
-    owners: opts?.owners ?? ["Yushu"],
+    owners: opts?.owners ?? ["Owner"],
     ...(opts?.tuning !== undefined ? { tuning: opts.tuning } : {}),
   });
   perception.start();
@@ -659,13 +659,60 @@ describe("感知查询", () => {
     await expect(perception.query.pathProbe({ x: 5, y: 64, z: 5 }, 50)).resolves.toBe("reachable");
     await expect(perception.query.pathProbe({ x: 500, y: 64, z: 500 }, 50)).resolves.toBe("unknown");
   });
+
+  it("spatialContext 返回局部立足、出口与危险，半径由 Adapter 有界裁剪", () => {
+    const { perception, step } = setup({
+      blocks: [
+        block("stone", 0, 63, 0),
+        block("stone", 0, 63, -1),
+        block("stone", 1, 63, 0),
+        block("stone", -1, 63, 0),
+        block("stone", 0, 63, 1),
+        block("fire", 0, 64, 1),
+      ],
+    });
+    step();
+    const spatial = perception.query.spatialContext(99);
+    expect(spatial).not.toBeNull();
+    expect(spatial?.radius).toBe(4);
+    expect(spatial?.supportBlock?.name).toBe("stone");
+    expect(spatial?.exits.find((exit) => exit.direction === "north")?.safe).toBe("yes");
+    expect(spatial?.exits.find((exit) => exit.direction === "south")).toMatchObject({
+      safe: "no",
+      hazard: { kind: "fire" },
+    });
+  });
+
+  it("inspectTarget 可按实体 ID 解析实时位置，并诚实报告实体消失", () => {
+    const { perception, ctl, step } = setup();
+    ctl.spawnEntity(cow(77, 2));
+    step();
+    expect(perception.query.inspectTarget({ kind: "entity", entityId: 77 })).toMatchObject({
+      kind: "entity",
+      targetExists: "yes",
+      withinReach: "yes",
+      lineOfSight: "clear",
+      interactableNow: "yes",
+    });
+    ctl.despawnEntity(77);
+    step();
+    expect(perception.query.inspectTarget({ kind: "entity", entityId: 77 })).toBeNull();
+  });
 });
 
 // ── 快照投影 ──────────────────────────────────────────
 
 function richSetup(): Ctx {
   const ctx = setup({
-    blocks: [block("iron_ore", 6, 64, 0), block("crafting_table", 2, 64, 0)],
+    blocks: [
+      block("iron_ore", 6, 64, 0),
+      block("crafting_table", 2, 64, 0),
+      block("stone", 0, 63, 0),
+      block("stone", 0, 63, -1),
+      block("stone", 1, 63, 0),
+      block("stone", -1, 63, 0),
+      block("stone", 0, 63, 1),
+    ],
     self: { saturation: 7.5, effects: [{ name: "speed", amplifier: 0, durationTicks: 200 }] },
     env: { biome: "plains", lightLevel: 15 },
     inventory: [
@@ -682,12 +729,33 @@ function richSetup(): Ctx {
 }
 
 describe("快照投影", () => {
+  it("只为生存、战斗和导航快照采样空间", () => {
+    const { adapter, perception, step } = setup();
+    const view = adapter.world.view();
+    const original = view.spatialContext;
+    let calls = 0;
+    view.spatialContext = (radius) => {
+      calls += 1;
+      return original(radius);
+    };
+    step();
+
+    for (const profile of ["chat", "crafting", "gatekeeper-brief"] as const) {
+      const snap = perception.query.snapshot(profile);
+      expect(snap.data).not.toHaveProperty("spatialContext");
+    }
+    expect(calls).toBe(0);
+
+    expect(perception.query.snapshot("navigation").data).toHaveProperty("spatialContext");
+    expect(calls).toBe(1);
+  });
+
   it("survival-decision 必含 自身/时间/威胁/附近资源/背包摘要/地标", () => {
     const { perception } = richSetup();
     const snap = perception.query.snapshot("survival-decision");
     expect(snap.profile).toBe("survival-decision");
     expect(snap.worldVersion).toBe(perception.worldModel.version());
-    for (const seg of ["自身:", "时间:", "威胁:", "资源:", "背包:", "地标:"]) {
+    for (const seg of ["自身:", "空间:", "时间:", "威胁:", "资源:", "背包:", "地标:"]) {
       expect(snap.text).toContain(seg);
     }
     expect(snap.text).toContain("zombie");
@@ -701,6 +769,11 @@ describe("快照投影", () => {
     expect(snap.text).toContain("盔甲[无]");
     expect(snap.data["self"]).toMatchObject({ saturation: 7.5, gameMode: "survival" });
     expect(snap.data["env"]).toMatchObject({ biome: "plains", lightLevel: 15 });
+    expect(snap.data["spatialContext"]).toMatchObject({
+      stance: "grounded",
+      bodyClearance: "yes",
+      supportBlock: { name: "stone" },
+    });
     expect(snap.data["threats"]).toEqual([
       { id: 1, kind: "zombie", distance: 10, position: { x: 10, y: 64, z: 0 } },
     ]);

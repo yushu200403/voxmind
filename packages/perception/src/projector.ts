@@ -6,6 +6,7 @@
  */
 import type { BlockObs, Clock, EntityObs } from "@voxmind/core";
 import { fmtVec } from "@voxmind/core";
+import type { WorldSourceView } from "@voxmind/mc-adapter";
 import type {
   Belief,
   ISnapshotProjector,
@@ -32,6 +33,7 @@ export function estimateTokens(text: string): number {
 const P_CONNECTION = 0;
 const P_THREATS = 10;
 const P_SELF = 20;
+const P_SPATIAL = 25;
 const P_RESOURCES = 30;
 const P_INVENTORY = 35;
 const P_LANDMARKS = 40;
@@ -50,10 +52,11 @@ const SNAPSHOT_CACHE_CAP = 16;
 
 export function createProjector(deps: {
   model: WorldModelStore;
+  view: WorldSourceView;
   clock: Clock;
   tuning?: PerceptionTuning;
 }): ISnapshotProjector {
-  const { model, clock } = deps;
+  const { model, view, clock } = deps;
   const tun = resolveTuning(deps.tuning);
   const cache = new Map<string, Snapshot>();
 
@@ -72,6 +75,9 @@ export function createProjector(deps: {
     const poi = model.pointsOfInterest();
     const lms = model.landmarks();
     const connStale = model.connectionStale();
+    const includesSpatial =
+      profile === "survival-decision" || profile === "combat" || profile === "navigation";
+    const spatial = !includesSpatial || connStale ? null : view.spatialContext(2);
 
     const isStale = (b: Belief<unknown>): boolean => now - b.observedAt > b.staleAfterMs;
     const staleMark = (b: Belief<unknown> | null): string =>
@@ -204,6 +210,47 @@ export function createProjector(deps: {
       return t;
     };
 
+    const spatialLine = (): string => {
+      if (spatial === null) return "空间: 未知";
+      const directionNames = {
+        north: "北",
+        south: "南",
+        east: "东",
+        west: "西",
+      } as const;
+      const stepNames = { level: "平", up: "上1", down: "下1" } as const;
+      const safe = spatial.exits
+        .filter((exit) => exit.safe === "yes")
+        .map((exit) => `${directionNames[exit.direction]}${stepNames[exit.step]}`);
+      const uncertain = spatial.exits
+        .filter((exit) => exit.safe === "unknown")
+        .map((exit) => directionNames[exit.direction]);
+      const blocked = spatial.exits
+        .filter((exit) => exit.safe === "no")
+        .map((exit) =>
+          `${directionNames[exit.direction]}${
+            exit.hazard !== undefined
+              ? `危:${exit.hazard.kind}`
+              : exit.obstacle !== undefined
+                ? `挡:${exit.obstacle.name}`
+                : "不可走"
+          }`,
+        );
+      const hazards = spatial.hazards
+        .slice(0, 4)
+        .map((hazard) => `${hazard.kind}距${hazard.distance}${fmtVec(hazard.block.position)}`);
+      const support = spatial.supportBlock?.name ?? (spatial.complete ? "无" : "未知");
+      const parts = [
+        `空间: 姿态${spatial.stance} 立足${support} 净空${spatial.bodyClearance}`,
+        `可走[${safe.join(",") || "无"}]`,
+      ];
+      if (uncertain.length > 0) parts.push(`待确认[${uncertain.join(",")}]`);
+      if (blocked.length > 0) parts.push(`受限[${blocked.join(",")}]`);
+      if (hazards.length > 0) parts.push(`近危[${hazards.join(";")}]`);
+      if (!spatial.complete) parts.push("局部观测不完整");
+      return parts.join(" ");
+    };
+
     const connSection: Section[] = connStale
       ? [{ id: "connection", priority: P_CONNECTION, text: "连接: 已断开(以下为断线前信念)" }]
       : [];
@@ -216,6 +263,7 @@ export function createProjector(deps: {
         sections = [
           ...connSection,
           { id: "self", priority: P_SELF, text: selfLine() },
+          { id: "spatial", priority: P_SPATIAL, text: spatialLine() },
           { id: "time", priority: P_ENV, text: envLine() },
           { id: "threats", priority: P_THREATS, text: threatLine(false) },
           { id: "resources", priority: P_RESOURCES, text: resourceLine() },
@@ -230,6 +278,7 @@ export function createProjector(deps: {
           ...connSection,
           { id: "threats", priority: P_THREATS, text: threatLine(true) },
           { id: "self", priority: P_SELF, text: selfLine({ detail: true }) },
+          { id: "spatial", priority: P_SPATIAL, text: spatialLine() },
           { id: "landmarks", priority: P_RESOURCES, text: landmarkLine() },
           { id: "time", priority: P_ENV, text: envLine() },
         ];
@@ -239,6 +288,7 @@ export function createProjector(deps: {
           ...connSection,
           { id: "threats", priority: P_THREATS, text: threatLine(false) },
           { id: "self", priority: P_SELF, text: selfLine() },
+          { id: "spatial", priority: P_SPATIAL, text: spatialLine() },
           { id: "landmarks", priority: P_RESOURCES, text: landmarkLine() },
           { id: "poi", priority: P_INVENTORY, text: resourceLine() },
           { id: "time", priority: P_ENV, text: envLine() },
@@ -339,6 +389,7 @@ export function createProjector(deps: {
             }
           : null,
       landmarks: lms,
+      ...(includesSpatial ? { spatialContext: spatial } : {}),
       droppedSections: dropped,
     };
 

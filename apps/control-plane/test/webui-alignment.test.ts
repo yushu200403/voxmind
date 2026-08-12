@@ -45,7 +45,7 @@ async function createViaWebUiShape(name = "Alice"): Promise<{ id: string }> {
       name,
       serverHost: "127.0.0.1",
       serverPort: 25565,
-      owners: ["Yushu"],
+      owners: ["Owner"],
       lang: "zh-CN",
     }),
   });

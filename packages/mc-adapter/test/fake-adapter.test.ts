@@ -166,6 +166,134 @@ describe("动作副作用与 actionLog", () => {
   });
 });
 
+describe("有界空间观察", () => {
+  it("报告立足面、四向出口与近邻危险，不把一步上坡误判为阻塞", () => {
+    const { adapter } = createFakeAdapter({
+      self: { position: { x: 0, y: 64, z: 0 }, onGround: true },
+      blocks: [
+        { name: "stone", position: { x: 0, y: 63, z: 0 } },
+        { name: "stone", position: { x: 0, y: 63, z: -1 } },
+        { name: "stone", position: { x: -1, y: 64, z: 0 } },
+        { name: "stone", position: { x: 1, y: 63, z: 0 } },
+        { name: "stone", position: { x: 1, y: 64, z: 0 } },
+        { name: "stone", position: { x: 1, y: 65, z: 0 } },
+        { name: "stone", position: { x: 1, y: 66, z: 0 } },
+        { name: "stone", position: { x: 0, y: 63, z: 1 } },
+        { name: "lava", position: { x: 0, y: 64, z: 1 } },
+      ],
+    });
+
+    const observed = adapter.world.view().spatialContext(2);
+    expect(observed).not.toBeNull();
+    expect(adapter.world.view().spatialContext(0)?.radius).toBe(1);
+    expect(adapter.world.view().spatialContext(99)?.radius).toBe(4);
+    expect(adapter.world.view().spatialContext(Number.NaN)?.radius).toBe(2);
+    expect(adapter.world.view().spatialContext(Number.POSITIVE_INFINITY)?.radius).toBe(2);
+    expect(observed?.bodyClearance).toBe("yes");
+    expect(observed?.supportBlock?.name).toBe("stone");
+    expect(observed?.exits.find((exit) => exit.direction === "north")).toMatchObject({
+      step: "level",
+      safe: "yes",
+    });
+    expect(observed?.exits.find((exit) => exit.direction === "west")).toMatchObject({
+      step: "up",
+      safe: "yes",
+    });
+    expect(observed?.exits.find((exit) => exit.direction === "east")?.safe).toBe("no");
+    expect(observed?.exits.find((exit) => exit.direction === "south")).toMatchObject({
+      safe: "no",
+      hazard: { kind: "lava" },
+    });
+    expect(observed?.hazards[0]).toMatchObject({ kind: "lava" });
+  });
+
+  it("不会把栅栏或墙等高碰撞方块误判为普通台阶", () => {
+    const { adapter } = createFakeAdapter({
+      self: { position: { x: 0, y: 64, z: 0 }, onGround: true },
+      blocks: [
+        { name: "stone", position: { x: 0, y: 63, z: 0 } },
+        { name: "oak_fence", position: { x: -1, y: 64, z: 0 } },
+      ],
+    });
+
+    const west = adapter
+      .world.view()
+      .spatialContext(1)
+      ?.exits.find((exit) => exit.direction === "west");
+    expect(west?.safe).toBe("no");
+  });
+
+  it("目标检查区分遮挡、超距和目标不存在", () => {
+    const { adapter, ctl } = createFakeAdapter({
+      self: { position: { x: 0, y: 64, z: 0 } },
+      blocks: [
+        { name: "stone", position: { x: 0, y: 64, z: 3 } },
+        { name: "cobblestone", position: { x: 0, y: 65, z: 1 } },
+        { name: "iron_ore", position: { x: 0, y: 64, z: 8 } },
+      ],
+    });
+    const view = adapter.world.view();
+
+    expect(view.inspectTarget({ x: 0, y: 64, z: 3 }, "block")).toMatchObject({
+      targetExists: "yes",
+      withinReach: "yes",
+      lineOfSight: "blocked",
+      interactableNow: "no",
+      blocker: { name: "cobblestone" },
+    });
+
+    ctl.removeBlock({ x: 0, y: 65, z: 1 });
+    expect(view.inspectTarget({ x: 0, y: 64, z: 3 }, "block")).toMatchObject({
+      lineOfSight: "clear",
+      interactableNow: "yes",
+    });
+    expect(view.inspectTarget({ x: 0, y: 64, z: 8 }, "block")).toMatchObject({
+      targetExists: "yes",
+      withinReach: "no",
+      interactableNow: "no",
+    });
+    expect(view.inspectTarget({ x: 4, y: 64, z: 0 }, "block")).toMatchObject({
+      targetExists: "no",
+      interactableNow: "no",
+    });
+
+    ctl.forceDisconnect("测试断线");
+    expect(view.spatialContext()).toBeNull();
+    expect(view.inspectTarget({ x: 0, y: 64, z: 3 }, "block")).toBeNull();
+  });
+
+  it("纯坐标实体保持未知，带实体 ID 时核验存在与消失", () => {
+    const { adapter, ctl } = createFakeAdapter({
+      self: { position: { x: 0, y: 64, z: 0 } },
+      entities: [
+        {
+          id: 7,
+          kind: "cow",
+          category: "passive",
+          position: { x: 1, y: 64, z: 0 },
+          distance: 1,
+        },
+      ],
+    });
+
+    expect(adapter.world.view().inspectTarget({ x: 1, y: 64, z: 0 }, "entity")).toMatchObject({
+      targetExists: "unknown",
+      withinReach: "yes",
+      interactableNow: "unknown",
+    });
+    expect(adapter.world.view().inspectTarget({ x: 1, y: 64, z: 0 }, "entity", 7)).toMatchObject({
+      targetExists: "yes",
+      withinReach: "yes",
+      interactableNow: "yes",
+    });
+    ctl.despawnEntity(7);
+    expect(adapter.world.view().inspectTarget({ x: 1, y: 64, z: 0 }, "entity", 7)).toMatchObject({
+      targetExists: "no",
+      interactableNow: "no",
+    });
+  });
+});
+
 describe("craft / smelt", () => {
   it("未注入配方表：每次模拟合成增加一个产物且不扣材料（聚焦流程模式）", async () => {
     const { adapter } = createFakeAdapter();

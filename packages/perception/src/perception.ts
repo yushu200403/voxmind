@@ -40,6 +40,7 @@ export function createPerception(deps: {
   });
   const projector = createProjector({
     model,
+    view,
     clock,
     ...(deps.tuning !== undefined ? { tuning: deps.tuning } : {}),
   });

@@ -37,7 +37,7 @@ describe("玩家 CRUD", () => {
       name: "Bob",
       serverHost: "mc.example",
       serverPort: 25566,
-      owners: ["Yushu"],
+      owners: ["Owner"],
       lang: "zh-CN",
       personaStyle: "谨慎",
     });
@@ -53,7 +53,7 @@ describe("玩家 CRUD", () => {
       player: { owners: string[]; persona: { name: string; style: string } };
     };
     expect(overrides.server).toEqual({ host: "mc.example", port: 25566, username: "Bob" });
-    expect(overrides.player.owners).toEqual(["Yushu"]);
+    expect(overrides.player.owners).toEqual(["Owner"]);
     expect(overrides.player.persona.style).toBe("谨慎");
 
     // 玩家数据目录已建（假文件系统）
@@ -121,7 +121,7 @@ describe("玩家 CRUD", () => {
       payload: {
         serverHost: "new.example",
         serverPort: 25570,
-        owners: ["Yushu"],
+        owners: ["Owner"],
         lang: "en-US",
         personaStyle: "沉稳",
       },
@@ -148,7 +148,7 @@ describe("玩家 CRUD", () => {
     expect(JSON.parse(stored?.configOverridesJson ?? "{}")).toMatchObject({
       server: { host: "new.example", port: 25570, username: "Mover" },
       player: {
-        owners: ["Yushu"],
+        owners: ["Owner"],
         lang: "en-US",
         persona: { name: "Mover", style: "沉稳" },
       },

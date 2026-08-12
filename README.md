@@ -6,16 +6,16 @@
 </p>
 
 <p align="center">
-  <a href="#部署与运行"><img src="https://img.shields.io/badge/运行方式-本地开发版-4C8BF5" alt="运行方式：本地开发版" /></a>
+  <a href="#部署与运行"><img src="https://img.shields.io/badge/Release-v0.1.18%20预发布-4C8BF5" alt="v0.1.18 源码预发布" /></a>
   <img src="https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24" />
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-881%20通过-2EA44F" alt="881 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-889%20通过-2EA44F" alt="889 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
-> 当前处于 M1 最小闭环试运行阶段：可创建并管理 AI 玩家，已完成真实服务器上的基础闭环验证；72 小时无人值守、完整通关与正式发布能力仍在后续里程碑中。
+> **v0.1.18 是 M1 源码预发布版。** 当前可创建并管理 AI 玩家，且已有真实服务器上的基础闭环验证；它不是稳定生产版，也不包含 Docker/Compose、便携整合包或 72 小时无人值守验收结论。
 
 ## 部署与运行
 
@@ -25,12 +25,18 @@
 - 已加入 PATH 的 Node.js 24 与 pnpm 11。
 - OpenAI API 密钥；公开示例使用官方 OpenAI Chat Completions 端点。
 - 一个仅供部署者使用的 Web 管理员密码（12–256 位）。
-- Windows 本地运行环境；Docker、便携整合包和远程部署属于后续发布工作。
+- Windows 本地源码运行环境；本版本没有 Docker、便携整合包或已验收的远程部署方案。
 
 ### 首次配置
 
-1. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。公开示例使用官方 OpenAI Chat Completions 端点，所有路由默认使用 `gpt-4.1-mini`。
-2. 复制 [`.env.example`](./.env.example) 为 `.env`，设置 Web 管理员密码，并写入配置中
+1. 在仓库根目录安装锁定版本的依赖：
+
+   ```powershell
+   pnpm install --frozen-lockfile
+   ```
+
+2. 复制 [`config/global.example.json`](./config/global.example.json) 为 `config/local.json`，按实际情况修改 Minecraft 地址、模型端点、路由和预算。公开示例使用官方 OpenAI Chat Completions 端点，所有路由默认使用 `gpt-4.1-mini`。
+3. 复制 [`.env.example`](./.env.example) 为 `.env`，设置 Web 管理员密码，并写入配置中
    `apiKeyEnv` 对应的模型密钥。例如：
 
    ```dotenv
@@ -38,7 +44,7 @@
    OPENAI_API_KEY=你的 OpenAI API 密钥
    ```
 
-3. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
+4. 启动 Minecraft 服务器。默认连接地址为 `127.0.0.1:25565`，示例配置默认使用 `offline` 登录。
 
 > `.env` 与 `config/local.json` 已被 Git 忽略，请勿提交真实密码或密钥。缺少
 > `VOXMIND_WEB_PASSWORD`、密码短于 12 位或包含首尾空白时，控制面会在启动 Runtime Host
@@ -74,30 +80,31 @@ Completions 的 `reasoning_effort`。
 
 ### Windows 一键启动
 
-先将 [`start-voxmind.example.bat`](./start-voxmind.example.bat) 复制为 `start-voxmind.bat`，再双击该本机文件。它会启动控制面，并在几秒后打开：<http://127.0.0.1:7860>
+先将 [`start-voxmind.example.bat`](./start-voxmind.example.bat) 复制为 `start-voxmind.bat`，再双击该本机文件。脚本会校验 Node.js 与 pnpm；缺少 `.env` 时会从公开模板创建并退出，填写密码和密钥后需重新运行；缺少本地配置时会自动创建。配置齐全后，脚本会按锁文件安装依赖、构建 Web UI、启动控制面并打开：<http://127.0.0.1:7860>
 
 浏览器打开后可输入管理员密码，或选择游客只读模式。管理员随后可完成：
 **创建玩家 → 启动 → 观察状态与决策追踪**。
 
-关闭启动窗口会停止当前整套系统；AI 的检查点、记忆和统计会保存到 `data/`，下次启动可继续恢复。
+停止时请在启动窗口按 `Ctrl+C`，并等待控制面完成优雅退出。已经提交到持久化层的检查点、记忆和统计保存在 `data/`；尚在执行中的世界动作不承诺无损恢复。不要直接关闭窗口来替代正常退出。
 
 ### 命令行启动
 
 在仓库根目录执行：
 
 ```powershell
-node --env-file=.env --import tsx apps/control-plane/src/main.ts
+pnpm install --frozen-lockfile
+pnpm start
 ```
 
-启动成功后访问 <http://127.0.0.1:7860>。
+`pnpm start` 会先执行 `pnpm run build:web`，再启动控制面。启动成功后访问 <http://127.0.0.1:7860>；停止时按 `Ctrl+C` 并等待退出。
 
 ### 常见启动问题
 
 | 现象 | 优先检查 |
 |---|---|
-| 启动脚本提示缺少 `.env` | 在根目录创建 `.env`，并填入 Web 管理员密码和模型密钥 |
+| 启动脚本创建 `.env` 后退出 | 编辑根目录 `.env`，填入 Web 管理员密码和模型密钥，再重新运行脚本 |
 | 控制面提示缺少或拒绝 Web 密码 | 设置 12–256 位且无首尾空白的 `VOXMIND_WEB_PASSWORD` |
-| 控制面无法启动 | 确认 Node.js 24 路径存在、依赖已安装，并查看安全配置错误 |
+| 控制面无法启动 | 确认 `node --version` 为 24.x、依赖按锁文件安装，并查看安全配置错误 |
 | AI 无法进入世界 | 检查 Minecraft 服务器是否已启动、地址端口、版本与登录模式是否匹配 |
 | 模型调用失败 | 检查 `.env` 是否为无 BOM UTF-8，环境变量名与 `apiKeyEnv` 是否一致 |
 | 网页无法访问 | 检查 `7860` 端口占用，以及控制面控制台的错误日志 |
@@ -108,6 +115,7 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 - 使用以黑白灰线框为主、适中状态色与实体色为辅的紧凑表格式界面管理玩家，并在亮色、
   暗色、跟随系统三种主题间切换。
 - 实时查看生命、饥饿、坐标、维度、当前目标、当前技能和连接状态。
+- 主 Agent 的生存、战斗与导航快照包含有界脚边空间摘要；目标交互失败时可按需区分目标消失、超距和视线遮挡，再自主选择接近、换角度或换目标。
 - 在玩家列表里按名称或 ID 搜索、按状态筛选、按任意列排序；崩溃与隔离的玩家带状态色标。
 - 在玩家详情查看真实局部态势：坐标与朝向、本页会话轨迹、48 格内最多 32 个附近实体、环境、昼夜阶段和天气。
 - 把详情页四个面板中任意一个放大铺满工作区；决策追踪可暂停自动更新以便翻看历史。
@@ -124,13 +132,13 @@ node --env-file=.env --import tsx apps/control-plane/src/main.ts
 | Minecraft Java 1.21.1 连接、基础动作、寻路与进程监督 | 72 小时长稳与无人值守验收 |
 | 感知 → 模型决策 → 知识接地 → 技能执行的真机闭环 | 从木石阶段稳定发展到铁器阶段 |
 | 多个独立 AI 的控制面、管理员登录、游客只读与实时 Web 管理 | 下界、末地与末影龙通关能力 |
-| 检查点、重启恢复、结构化日志、成本记录 | Docker、远程部署、备份恢复和正式发行包 |
+| 检查点、重启恢复、结构化日志、成本记录 | Docker、远程部署、面向用户的备份恢复流程和正式发行包 |
 
 普通态势、周期检查和恢复建议不会取消正在执行的主技能；新动作会等当前技能进入终态后再提交。
 只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
 任一项非法时，目标变更与动作均不落地。
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本轮已完成类型检查、881 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和生产构建，并已在真实 Minecraft 服务器收到坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本次发布候选已通过 `pnpm run release:check`：类型检查、889 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和 Web 生产构建均成功；历史真机试运行也收到过坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 
@@ -184,6 +192,7 @@ packages/
 项目使用 pnpm workspace、TypeScript 严格模式、ESLint、Vitest 与 dependency-cruiser。
 
 ```powershell
+pnpm run release:check  # 完整源码发布门禁
 pnpm typecheck       # 后端与包的类型检查
 pnpm typecheck:web   # Web UI 类型检查
 pnpm test            # 自动化测试
@@ -196,7 +205,7 @@ pnpm --dir apps/web-ui build  # 构建 Web UI
 
 ```powershell
 $env:TEST_MC_HOST = "127.0.0.1"
-& $node node_modules/tsx/dist/cli.mjs scripts/test-mc-client/src/main.ts --probe all
+node node_modules/tsx/dist/cli.mjs scripts/test-mc-client/src/main.ts --probe all
 ```
 
 ## 文档
@@ -221,4 +230,4 @@ $env:TEST_MC_HOST = "127.0.0.1"
 
 ## 许可证
 
-本项目采用 [MIT License](./LICENSE)。
+项目源码与一般文档采用 [MIT License](./LICENSE)。`packages/knowledge/corpus/` 中的策展知识语料采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)；再分发或改编该目录内容时须保留署名与许可说明。完整边界见 [`NOTICE.md`](./NOTICE.md)。第三方依赖仍分别遵循各自许可证。

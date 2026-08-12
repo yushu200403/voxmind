@@ -284,6 +284,8 @@ export function createPerceptionStub(init?: {
     },
     landmark: () => null,
     pathProbe: async () => "unknown",
+    spatialContext: () => null,
+    inspectTarget: () => null,
     snapshot: (profile) => snap(profile),
   };
 

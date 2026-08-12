@@ -202,7 +202,7 @@ export const probeF09: ProbeDef = {
         (textOutcome.response.text ?? "").trim() === "" &&
         textOutcome.response.finishReason === "length"
       ) {
-        tests.pop(); // 丢弃首次记录，用加倍预算重试（真机校准：thinking 模型现象）
+        tests.pop(); // 丢弃首次记录，用加倍预算重试（真机校准：思考型模型现象）
         textOutcome = await call("text", {
           messages: [{ role: "user", content: "Reply with exactly the single word: PONG" }],
           maxTokens: 2048,
@@ -214,9 +214,8 @@ export const probeF09: ProbeDef = {
         amend("text", hit, hit ? `回复含 PONG（${text.trim().slice(0, 40)}）` : `未含 PONG：${text.slice(0, 80)}`);
       }
 
-      // 2) 单工具调用（echo）。真机校准（2026-07-26）：thinking 类模型（DeepSeek-V4-Flash）
-      // 上游明确不支持强制 tool_choice（object/required 报 400），生产路径（cognition 主决策）
-      // 一律 'auto'——探针与生产口径对齐用 auto + 强指令提示词。
+      // 2) 单工具调用（echo）。部分思考型兼容端点不支持强制 tool_choice，
+      // 生产路径一律使用 auto；探针沿用相同口径并通过明确提示请求工具调用。
       // 协议往返正常但模型不产出工具调用 = 能力事实。承载 main-brain 时必须 FAIL；
       // 仅用于不要求工具调用的路由时保留为能力警告。
       const toolReq: ChatRequest = {
@@ -300,7 +299,7 @@ export const probeF09: ProbeDef = {
       }
 
       // 4) 结构化输出（简单 schema，手动校验避免额外依赖）
-      // 真机校准：thinking 模型的思考 token 会占预算，64 会偶发空输出——预算放宽 + 空输出重试一次
+      // 真机校准：思考型模型的思考 token 会占预算，64 会偶发空输出——预算放宽 + 空输出重试一次
       const structuredReq: ChatRequest = {
         messages: [
           {

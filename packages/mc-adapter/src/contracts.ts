@@ -10,10 +10,13 @@ import type {
   EntityObs,
   EnvState,
   InventoryState,
+  InspectionTargetKind,
   ItemStack,
   NormalizedMcEvent,
   Result,
   SelfState,
+  SpatialContext,
+  TargetInspection,
   Unsub,
   Vec3,
   WorldStateBatch,
@@ -47,6 +50,14 @@ export interface WorldSourceView {
    * 不得为填充快照同步计算完整长距离路径。
    */
   pathProbe(to: Vec3, budgetMs: number): Promise<"reachable" | "unreachable" | "unknown">;
+  /** 玩家脚边的有界几何摘要；断线或自身状态未知时返回 null。 */
+  spatialContext(radius?: number): SpatialContext | null;
+  /** 指定目标的即时距离/视线/交互可供性；实体 ID 可用于实时核验，不替代 pathProbe。 */
+  inspectTarget(
+    target: Vec3,
+    kind: InspectionTargetKind,
+    entityId?: number,
+  ): TargetInspection | null;
 }
 
 export interface IWorldSource {

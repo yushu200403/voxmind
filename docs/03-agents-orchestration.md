@@ -171,7 +171,7 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 ```
 
 - **事实优先于臆断**：物品、配方或机制不确定且现有上下文不足时，调用 `kb.*` 或委派研究 Agent；知识返回事实、候选方法与例外，不替主决策确定所谓“最优路径”。这是**反幻觉**的第一道闸（见 07）。
-- **按需查询**：新鲜快照已覆盖的世界状态不重复查询；不知道可用能力时用 `skills.describe({})` 查看目录，参数结构不明确时用 `skills.describe({ name })` 读取单项完整 Schema。固定动作前置由技能 `preconditions` 作为单一事实源，仅在观测缺失或最近执行失败时调用 `skills.precheck` / `perception.query` 复核。
+- **按需查询**：新鲜快照已覆盖的世界状态和脚边空间不重复查询；不知道可用能力时用 `skills.describe({})` 查看目录，参数结构不明确时用 `skills.describe({ name })` 读取单项完整 Schema。固定动作前置由技能 `preconditions` 作为单一事实源，仅在观测缺失或最近执行失败时调用 `skills.precheck` / `perception.query` 复核。需要复核指定目标时可用 `target_inspect` 区分消失、超距和遮挡，远距离路线再用 `path_probe`；两者都只返回事实，不替 Agent 选路。
 - **迭代上限与预算**：默认最多 4 次模型往返，其中最多 3 次工具轮，并强制为最终决策保留一轮；整轮默认 40 秒。Token 与上述阈值均可配置，达到上限后停止继续调用并记 warning（防止无限循环烧钱，见 09/12）。
 - **失败后的自主续跑**：模型、结构化输出或整轮时限导致决策失败时，即使当轮没有可放回的
   digest 事件，也会安排恢复触发。重试间隔以 `gatekeeper.bufferMaxSec` 为基准指数退避，默认
@@ -183,7 +183,7 @@ Gatekeeper 后增加每玩家独立的态势调度器。它把同一游戏问题
 
 | 工具 | 说明 | 读/写 |
 |------|------|-------|
-| `perception.query(q)` | 查询世界模型细节（附近方块/实体/自身状态/背包…） | 只读 |
+| `perception.query(q)` | 查询世界模型细节（附近方块/实体/自身状态/背包、半径 1–4 格局部空间、指定目标即时可供性、有预算的路径探测） | 只读 |
 | `kb.search(keywords)` / `kb.read(docId, section?)` / `kb.suggestKeywords(topic)`（B 层）；`kb.exists/getItem/getBlock/getRecipe/getSmelting/requirementsFor/getMob/getFood/getBiome/whatCanCraftFrom`（A 层）；`kb.techPathTo(goal)` / `kb.nextAchievable()` / `kb.validateGoal(goal)`（C 层） | 主动检索事实、机制、候选方法与常见进度参考；C 层不是唯一路线（工具名单一事实源见 07.10） | 只读 |
 | `memory.recall({ text?, keywords?, k? })` | 按文本或关键词召回相关长期记忆，并限制 top-k | 只读 |
 | `goal.view()` | 查看当前目标/任务栈 | 只读 |

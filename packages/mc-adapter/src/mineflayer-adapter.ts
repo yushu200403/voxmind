@@ -58,8 +58,10 @@ import type {
   EnvState,
   ILogger,
   InventoryState,
+  InspectionTargetKind,
   ItemStack,
   NormalizedMcEvent,
+  ObservationCertainty,
   Result,
   Rng,
   SelfState,
@@ -79,6 +81,11 @@ import type {
   NavGoal,
   WorldSourceView,
 } from "./contracts";
+import {
+  inspectTargetWithSampler,
+  observeSpatialContext,
+  type SpatialCell,
+} from "./spatial-observation";
 import supportMatrix from "../support-matrix.json";
 
 // ── 选项 ─────────────────────────────────────────────
@@ -1014,6 +1021,122 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
 
   // —— IWorldSource ——
 
+  const toBlockObs = (block: MfBlock): BlockObs => ({
+    name: block.name,
+    position: {
+      x: block.position.x,
+      y: block.position.y,
+      z: block.position.z,
+    },
+  });
+
+  const sampleSpatialCell = (b: Bot, position: Vec3): SpatialCell => {
+    const block = b.blockAt(
+      new MfVec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)),
+    );
+    if (block === null) return { loaded: false, block: null, passable: false };
+    const name = block.name;
+    const liquid = name.includes("lava")
+      ? ("lava" as const)
+      : name.includes("water")
+        ? ("water" as const)
+        : undefined;
+    return {
+      loaded: true,
+      block: toBlockObs(block),
+      passable: block.shapes.length === 0,
+      ...(block.shapes.length > 0
+        ? { collisionTop: Math.max(...block.shapes.map((shape) => shape[4] ?? 0)) }
+        : {}),
+      ...(liquid !== undefined ? { liquid } : {}),
+    };
+  };
+
+  const inspectLiveTarget = (
+    b: Bot,
+    target: Vec3,
+    kind: InspectionTargetKind,
+    entityId?: number,
+  ): ReturnType<WorldSourceView["inspectTarget"]> => {
+    const self = sampleSelf(b);
+    if (self === null) return null;
+    const targetEntity = kind === "entity" && entityId !== undefined
+      ? b.entities[entityId]
+      : undefined;
+    const resolvedTarget = targetEntity === undefined
+      ? target
+      : {
+          x: targetEntity.position.x,
+          y: targetEntity.position.y,
+          z: targetEntity.position.z,
+        };
+    const targetPos = new MfVec3(
+      Math.floor(resolvedTarget.x),
+      Math.floor(resolvedTarget.y),
+      Math.floor(resolvedTarget.z),
+    );
+    const rawTargetBlock = b.blockAt(targetPos);
+    const loaded = rawTargetBlock !== null;
+    const blockExists =
+      rawTargetBlock !== null &&
+      rawTargetBlock.name !== "air" &&
+      !rawTargetBlock.name.endsWith("_air");
+    const targetExists: ObservationCertainty =
+      kind === "entity"
+        ? entityId === undefined
+          ? "unknown"
+          : targetEntity === undefined
+            ? loaded
+              ? "no"
+              : "unknown"
+            : "yes"
+        : !loaded
+          ? "unknown"
+          : kind === "block"
+          ? blockExists
+            ? "yes"
+            : "no"
+          : "unknown";
+    const eyeHeight = Math.max(0.4, Math.min(1.62, b.entity.height * 0.9));
+    const inspected = inspectTargetWithSampler({
+      self,
+      target: resolvedTarget,
+      kind,
+      targetExists,
+      ...(kind === "block" && blockExists && rawTargetBlock !== null
+        ? { targetBlock: toBlockObs(rawTargetBlock) }
+        : {}),
+      sample: (position) => sampleSpatialCell(b, position),
+      eyeHeight,
+    });
+    if (!loaded || inspected.distance > 64) return inspected;
+
+    try {
+      const lineOfSight: "clear" | "blocked" | "unknown" =
+        kind === "block" && rawTargetBlock !== null && blockExists
+          ? b.canSeeBlock(rawTargetBlock)
+            ? "clear"
+            : "blocked"
+          : inspected.lineOfSight;
+      const interactableNow: ObservationCertainty =
+        inspected.targetExists === "no" ||
+        inspected.withinReach === "no" ||
+        lineOfSight === "blocked"
+          ? "no"
+          : inspected.targetExists === "unknown" || lineOfSight === "unknown"
+            ? "unknown"
+            : "yes";
+      return {
+        ...inspected,
+        lineOfSight,
+        interactableNow,
+      };
+    } catch (e) {
+      log.warn("mc.target_inspection_error", { error: String(e) });
+      return { ...inspected, lineOfSight: "unknown", interactableNow: "unknown" };
+    }
+  };
+
   const view: WorldSourceView = {
     self: () => {
       const b = bot;
@@ -1080,6 +1203,20 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
         log.warn("mc.path_probe_error", { error: String(e) });
         return Promise.resolve("unknown" as const);
       }
+    },
+    spatialContext: (radius = 2) => {
+      const b = bot;
+      if (b == null || status !== "connected") return null;
+      const self = sampleSelf(b);
+      return self === null
+        ? null
+        : observeSpatialContext(self, (position) => sampleSpatialCell(b, position), radius);
+    },
+    inspectTarget: (target, kind, entityId) => {
+      const b = bot;
+      return b == null || status !== "connected"
+        ? null
+        : inspectLiveTarget(b, target, kind, entityId);
     },
   };
 

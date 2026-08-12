@@ -44,7 +44,12 @@ import type {
   McFeature,
   NavGoal,
 } from "./contracts";
-import { dist, err, ok } from "@voxmind/core";
+import { dist, err, ok, VOXMIND_VERSION } from "@voxmind/core";
+import {
+  inspectTargetWithSampler,
+  observeSpatialContext,
+  type SpatialCell,
+} from "./spatial-observation";
 
 // ── 新增导出（契约补充提案：不改动已有签名，只做扩展）────────────────
 
@@ -577,6 +582,43 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
   };
 
   // —— IWorldSource ——
+  const fakeSpatialCell = (position: Vec3): SpatialCell => {
+    const normalized = {
+      x: Math.floor(position.x),
+      y: Math.floor(position.y),
+      z: Math.floor(position.z),
+    };
+    const block = blocks.get(posKey(normalized));
+    if (block === undefined) return { loaded: true, block: null, passable: true };
+    const name = block.name;
+    const passable =
+      name === "air" ||
+      name.endsWith("_air") ||
+      name.includes("water") ||
+      name.includes("lava") ||
+      name === "fire" ||
+      name === "soul_fire" ||
+      name === "grass" ||
+      name === "tall_grass" ||
+      name.endsWith("_torch");
+    const liquid = name.includes("lava")
+      ? ("lava" as const)
+      : name.includes("water")
+        ? ("water" as const)
+        : undefined;
+    const collisionTop =
+      name.endsWith("_fence") || name.endsWith("_wall") || name.includes("fence_gate")
+        ? 1.5
+        : 1;
+    return {
+      loaded: true,
+      block: { name, position: { ...block.position } },
+      passable,
+      ...(!passable ? { collisionTop } : {}),
+      ...(liquid !== undefined ? { liquid } : {}),
+    };
+  };
+
   const view: ReturnType<McAdapter["world"]["view"]> = {
     self: () => selfSnap(),
     inventory: () => invSnap(),
@@ -595,6 +637,43 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
     isChunkLoaded: () => true, // Fake 世界全量加载
     pathProbe: (to) =>
       Promise.resolve(dist(self.position, to) < 200 ? ("reachable" as const) : ("unknown" as const)),
+    spatialContext: (radius = 2) =>
+      status === "connected" ? observeSpatialContext(selfSnap(), fakeSpatialCell, radius) : null,
+    inspectTarget: (target, kind, entityId) => {
+      if (status !== "connected") return null;
+      const targetEntity = kind === "entity" && entityId !== undefined
+        ? entities.get(entityId)
+        : undefined;
+      const resolvedTarget = targetEntity?.position ?? target;
+      const targetBlock = blocks.get(
+        posKey({
+          x: Math.floor(resolvedTarget.x),
+          y: Math.floor(resolvedTarget.y),
+          z: Math.floor(resolvedTarget.z),
+        }),
+      );
+      return inspectTargetWithSampler({
+        self: selfSnap(),
+        target: resolvedTarget,
+        kind,
+        targetExists:
+          kind === "block"
+            ? targetBlock === undefined
+              ? "no"
+              : "yes"
+            : kind === "entity"
+              ? entityId === undefined
+                ? "unknown"
+                : targetEntity === undefined
+                  ? "no"
+                  : "yes"
+              : "unknown",
+        ...(kind === "block" && targetBlock !== undefined
+          ? { targetBlock: { name: targetBlock.name, position: { ...targetBlock.position } } }
+          : {}),
+        sample: fakeSpatialCell,
+      });
+    },
   };
 
   const world: McAdapter["world"] = {
@@ -653,7 +732,7 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
   const caps: McAdapter["caps"] = {
     has: (feature) => enabledFeatures.has(feature),
     mcVersion: () => "1.21.1",
-    libVersions: () => ({ "fake-adapter": "0.1.0" }),
+    libVersions: () => ({ "fake-adapter": VOXMIND_VERSION }),
   };
 
   const adapter: McAdapter = { world, act, chat, lifecycle, caps };

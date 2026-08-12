@@ -69,6 +69,16 @@ export function createTestPerception(handle: FakeAdapterHandleEx): TestPerceptio
     },
     landmark: (kind) => landmarks.get(kind) ?? null,
     pathProbe: (to, budgetMs) => view.pathProbe(to, budgetMs),
+    spatialContext: (radius) => view.spatialContext(radius),
+    inspectTarget: (target) => {
+      let position = target.position;
+      if (target.kind === "entity" && target.entityId !== undefined) {
+        position = view.entities().find((entity) => entity.id === target.entityId)?.position;
+      }
+      return position === undefined
+        ? null
+        : view.inspectTarget(position, target.kind, target.entityId);
+    },
     snapshot: (profile) => ({
       profile,
       text: "fake snapshot",

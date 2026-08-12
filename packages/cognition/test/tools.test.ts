@@ -126,6 +126,49 @@ describe("只读工具行为", () => {
     expect(path).toContain("unknown");
   });
 
+  it("perception.query 暴露有界空间与目标检查，并对缺失/超限参数明确报错", async () => {
+    const { registry } = setupTools();
+    const spatial = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "spatial_context", radius: 2 },
+      CTX,
+    );
+    expect(spatial).toBe("null");
+
+    const tooWide = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "spatial_context", radius: 5 },
+      CTX,
+    );
+    expect(tooWide).toContain("1–4");
+
+    const fractionalRadius = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "spatial_context", radius: 1.5 },
+      CTX,
+    );
+    expect(fractionalRadius).toContain("1–4");
+
+    const missingEntity = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "target_inspect", targetKind: "entity", entityId: 404 },
+      CTX,
+    );
+    expect(missingEntity).toContain("已不在当前观测");
+
+    const missingPosition = await registry.invoke(
+      "main-brain",
+      "perception.query",
+      { what: "target_inspect", targetKind: "block" },
+      CTX,
+    );
+    expect(missingPosition).toContain("需要 target 坐标");
+  });
+
   it("perception.query 结果截断到 800 字符", async () => {
     const { registry, perception } = setupTools();
     perception.setHostiles(

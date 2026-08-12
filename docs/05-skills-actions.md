@@ -228,8 +228,8 @@ type FailureReason =
 - `craft.item` **不**内置配方常量，而是运行时 `kb.getRecipe(item)` 取**真实配方**；物品不存在 → 直接失败 `precondition/unknown-item`，从源头阻断「造发电机」类幻觉。技能层负责把目标产物数换算为配方执行次数，底层 `IActuator.craft` 不再重复换算。
 - `gather.wood` 与 `mine.block` 的原生路径以 4 格交互范围接近目标，最终仍由 Adapter 校验能否挖掘；`mine.block` 先按方块真实 `harvestTools` 校验。非创造模式、`collect-block` 能力就绪且合格工具只有一种时，交给 collectblock 完成单方块的寻路、装备、挖掘和拾取；存在多种合格工具时继续使用原生路径，优先装备成本较低的工具，避免上游按挖掘速度消耗钻石或下界合金工具。collectblock 报告 `unsupported` 时自动回退 `moveTo + dig`，两条路径都以背包增量核验成功。掉落物、合成结果和上浮后的氧气快照允许最多 2 秒的可中断状态同步窗口，避免动作已成功却因感知更新稍晚而误报失败。
 - `place.block` 先校验物品存在与背包数量，再在玩家附近选择地面支撑面；放置后必须同时观察到背包减少和目标方块出现。
-- `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。`combat.engage` 是独立的有界宏技能，不改变这些原子动作的语义。
-- `skills.precheck`/`preconditions` 让决策**先核实再承诺**：`hasItems`、带预算且允许 `unknown` 的 `pathProbe`、配方可得性；可选 `estimateCost` 仍只供技能内部使用。
+- `block.interact` / `entity.interact` / `combat.attack` / `item.use` 只执行指定的单次原子动作。目标不存在返回 `target-missing`，超距返回 `out-of-range`；技能不会把这些事实自动转换成寻路或替代目标。主决策可在失败后按需用 `target_inspect` 区分目标消失、超距和视线遮挡，再自主决定接近、换角度、换目标或放弃。`combat.engage` 是独立的有界宏技能，不改变这些原子动作的语义。
+- `skills.precheck`/`preconditions` 让决策在固定动作前核实物品、配方及技能声明的其他前置；`perception.query` 则按需提供半径 1–4 格的 `spatialContext`、指定目标即时可供性和带预算且允许 `unknown` 的 `pathProbe`。局部观察不等于路线可达，任何只读查询也不能替代 Adapter 的执行时最终校验。可选 `estimateCost` 仍只供技能内部使用。
 - 固定动作前置以技能 `preconditions` 为单一事实源；主决策先用 `skills.describe({})` 查看目录，仅在参数不明确时用 `skills.describe({ name })` 读取完整 Schema，在前置状态不明确时调用 `skills.precheck`。这些只读查询都不能绕过技能运行时的最终校验。
 
 ---

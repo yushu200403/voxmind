@@ -1,6 +1,6 @@
 {
   "name": "@voxmind/player-runtime",
-  "version": "0.1.0",
+  "version": "0.1.18",
   "private": true,
   "type": "module",
   "exports": {

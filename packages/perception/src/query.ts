@@ -87,6 +87,21 @@ export function createQuery(deps: {
 
     pathProbe: (to: Vec3, budgetMs: number) => view.pathProbe(to, budgetMs),
 
+    spatialContext: (radius = 2) => view.spatialContext(radius),
+
+    inspectTarget: (target) => {
+      let position = target.position;
+      if (target.kind === "entity" && target.entityId !== undefined) {
+        const live = view.entities().find((entity) => entity.id === target.entityId);
+        const known = live ?? model.entities().find((entity) => entity.id === target.entityId);
+        if (known === undefined) return null;
+        position = known.position;
+      }
+      return position === undefined
+        ? null
+        : view.inspectTarget(position, target.kind, target.entityId);
+    },
+
     snapshot: (profile, tokenBudget) => projector.snapshot(profile, tokenBudget),
   };
 }
