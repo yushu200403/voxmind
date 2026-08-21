@@ -7,6 +7,7 @@ export * from "./contracts";
 export { createCognition, type CognitionHandle, type CognitionDeps } from "./cognition";
 // 装配与测试可复用的认知基础组件。
 export { createGoalStack } from "./goal-stack";
+export { evaluateGoalSuccess, type GoalSuccessEvaluation } from "./goal-success";
 export { createDigestBuffer, summarizeEvent } from "./digest";
 export { createGatekeeper } from "./gatekeeper";
 export {

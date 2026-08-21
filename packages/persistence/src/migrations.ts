@@ -109,6 +109,12 @@ CREATE TABLE inventory_snaps (
 CREATE INDEX idx_inventory_snaps_ts ON inventory_snaps (ts);
 `,
   },
+  {
+    version: 2,
+    sql: `
+ALTER TABLE goal_nodes ADD COLUMN success_predicate_json TEXT;
+`,
+  },
 ];
 
 /** 控制面库 v1：players / audit / costs / decision_traces / kv。 */

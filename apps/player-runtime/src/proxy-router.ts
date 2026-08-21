@@ -9,12 +9,14 @@
  *    每轮都携带 responseSchema，由控制面按实际 Provider 能力选择原生 JSON、强制工具或
  *    auto 工具；本地从正文 JSON / emit 参数提取候选并执行 zod 校验；
  *    zod safeParse 失败带错误文本重试（默认 ≤2 次）；
- *  - resolve() 返回 null、updateRoutes() no-op：路由表在控制面，Runtime 无从解析。
+ *  - resolve() 只读查询 Runtime 已持有的非密钥路由元数据，供反射策略等模块做能力发现；
+ *    updateRoutes() 仍为 no-op，真正的路由执行与热更权威保持在控制面。
  * @doc docs/08-model-layer.md#85-结构化输出可靠性关键
  */
 import { z, type ZodType } from "zod";
 import type { Clock, IdGenerator, ILogger, Result } from "@voxmind/core";
 import { err, ok } from "@voxmind/core";
+import type { RouteEntry } from "@voxmind/config";
 import type {
   ChatOutcome,
   ChatRequest,
@@ -155,6 +157,8 @@ export interface ProxyRouterDeps {
   clock: Clock;
   idGen: IdGenerator;
   logger: ILogger;
+  /** Runtime 配置中的非密钥路由视图；仅用于能力发现，不在本地执行模型调用。 */
+  resolveRoute: (key: RouteKey) => RouteEntry | null;
   /** 整条路由请求预算 ms（每次调用按 routeKey 实读热配置）。 */
   requestBudgetMs: (key: RouteKey) => number;
 }
@@ -282,13 +286,20 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
     }
     const maxRetries = opts?.maxValidateRetries ?? DEFAULT_VALIDATE_RETRIES;
     let messages: Msg[] = [...req.messages];
+    let routeAffinity = req.routeAffinity;
     let attempts = 0;
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       attempts = attempt;
       // 每轮保留结构化意图，让控制面针对实际主路由/fallback Provider 独立适配。
-      const attemptReq: ChatRequest = { ...req, messages, responseSchema: jsonSchema };
+      const attemptReq: ChatRequest = {
+        ...req,
+        messages,
+        responseSchema: jsonSchema,
+        ...(routeAffinity !== undefined ? { routeAffinity } : {}),
+      };
       const r = await chat(key, attemptReq, opts?.signal !== undefined ? { signal: opts.signal } : undefined);
       if (!r.ok) return r; // 传输层错误原样上抛
+      routeAffinity = r.value.used;
 
       const candidate = extractStructured(r.value.response);
       let failText: string;
@@ -319,8 +330,8 @@ export function createProxyRouter(deps: ProxyRouterDeps): IpcProxyRouter {
   }
 
   return {
-    // 路由表在控制面：Runtime 侧无从解析（契约允许 null）。
-    resolve: () => null,
+    // 只暴露 Runtime 已收到的非密钥路由元数据；调用仍始终经 IPC 交给控制面。
+    resolve: deps.resolveRoute,
     chat,
     chatStructured,
     updateRoutes(): void {

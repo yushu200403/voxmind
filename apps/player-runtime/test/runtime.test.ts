@@ -68,6 +68,44 @@ describe("player-runtime · 启动", () => {
     });
   });
 
+  it("恢复决策读取连接首批真实背包，并按父级结果收束过时子步骤", async () => {
+    const rig = createRig();
+    rig.fake.ctl.setInventory([{ name: "cobblestone", count: 8 }]);
+    await rig.runtime.cognition.goalStack.apply(
+      [
+        {
+          op: "push",
+          node: {
+            id: "mine-cobblestone",
+            kind: "task",
+            desc: "采集圆石",
+            successPredicate: {
+              allOf: [{ kind: "inventory_at_least", item: "cobblestone", count: 8 }],
+            },
+          },
+        },
+        {
+          op: "push",
+          node: {
+            id: "mine-one-more",
+            parentId: "mine-cobblestone",
+            kind: "step",
+            desc: "再挖一个石头",
+          },
+        },
+      ],
+      1,
+    );
+
+    await rig.runtime.start();
+    await flush();
+
+    const tree = await rig.runtime.cognition.goalStack.tree();
+    expect(tree.find((node) => node.id === "mine-cobblestone")?.status).toBe("completed");
+    expect(tree.find((node) => node.id === "mine-one-more")?.status).toBe("abandoned");
+    expect(rig.logs.some((entry) => entry.event === "goal.auto-completed")).toBe(true);
+  });
+
   it("服务器命令默认禁用，显式配置后才会触达适配器", async () => {
     const commandDecision = decision({
       nextAction: { kind: "server_command", serverCommand: { text: "/time set day" } },
@@ -379,7 +417,7 @@ describe("player-runtime · 周期遥测与检查点", () => {
     expect(snap?.currentGoal).toBe("建立基地");
     expect(snap?.worldView).toMatchObject({
       observedAt: 0,
-      worldVersion: 1,
+      worldVersion: 2,
       self: {
         yaw: 0,
         pitch: 0,
@@ -441,7 +479,7 @@ describe("player-runtime · 周期遥测与检查点", () => {
     const worldView = rig.parent.telemetry("state").at(-1)?.snapshot.worldView;
     expect(worldView).toMatchObject({
       observedAt: 1234,
-      worldVersion: 1,
+      worldVersion: 2,
       self: {
         yaw: 1.25,
         pitch: -0.5,

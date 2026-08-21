@@ -300,7 +300,13 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
     const delayMs = shiftQueue(delayQueues, action);
     const finalEffect = (): Result<T, ActFailure> =>
       injectedFailure !== undefined ? err(injectedFailure) : effect();
-    if (delayMs === undefined) return Promise.resolve(finalEffect());
+    if (delayMs === undefined) {
+      const result = finalEffect();
+      // 生产适配器会在动作期间持续采样；Fake 的同步动作也必须让副作用立即进入
+      // onState，否则下游执行后核验会被测试替身锁在动作前快照。
+      if (result.ok) publishBatch();
+      return Promise.resolve(result);
+    }
 
     return new Promise((resolve) => {
       const due = now + delayMs;
@@ -348,7 +354,7 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
   const act: McAdapter["act"] = {
     moveTo: (goal: NavGoal, o?: ActOpts) =>
       runAction("moveTo", { goal }, o, (): ActResult => {
-        if (goal.kind === "pos") {
+        if (goal.kind === "pos" || goal.kind === "block-reach") {
           self.position = { ...goal.pos };
           return okAct();
         }
@@ -702,6 +708,8 @@ export function createFakeAdapter(setup?: FakeWorldSetup, opts?: FakeAdapterOpts
   const lifecycle: McAdapter["lifecycle"] = {
     connect: () => {
       status = "connected";
+      // 与 MineflayerAdapter 保持连接可见性契约：首个完整状态批先于 connected。
+      publishBatch();
       for (const cb of [...connectedCbs]) cb();
       emitEvent({ kind: "connected", ts: now });
       return Promise.resolve(ok(undefined));

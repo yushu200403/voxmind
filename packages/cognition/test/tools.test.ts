@@ -256,6 +256,9 @@ describe("只读工具行为", () => {
     const unknown = await registry.invoke("main-brain", "skills.describe", { name: "no.such.skill" }, CTX);
     expect(unknown).toContain("技能不存在");
     expect(unknown).toContain("省略 name");
+    const reversed = await registry.invoke("main-brain", "skills.describe", { name: "block.place" }, CTX);
+    expect(reversed).toContain("名称顺序写反");
+    expect(reversed).toContain("place.block");
     const missing = await registry.invoke("main-brain", "skills.precheck", { name: "no.such.skill", args: {} }, CTX);
     expect(missing).toContain("技能不存在");
     // survive.eat 前置：背包无食物 → 预检未通过

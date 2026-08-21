@@ -126,6 +126,33 @@ export const probeF04: ProbeDef = {
         }
       }
 
+      // 6) 复位：探针不得把测试玩家永久留在移动终点，避免污染后续长距寻路基准。
+      {
+        const t0 = performance.now();
+        const r = await adapter.act.moveTo(
+          { kind: "pos", pos: home, range: 0 },
+          { timeoutMs: 20_000 },
+        );
+        await adapter.act.stopAll();
+        await sleep(250);
+        const restored = view.self();
+        const sameBlock =
+          restored !== null &&
+          Math.floor(restored.position.x) === Math.floor(home.x) &&
+          Math.floor(restored.position.y) === Math.floor(home.y) &&
+          Math.floor(restored.position.z) === Math.floor(home.z);
+        const recorded = recordAct("restorePosition", t0, r);
+        steps.push(
+          r.ok && !sameBlock
+            ? {
+                ...recorded,
+                status: "FAIL",
+                detail: `动作成功但停稳后未回到起点方块；home=${JSON.stringify(home)} actual=${JSON.stringify(restored?.position)}`,
+              }
+            : recorded,
+        );
+      }
+
       const anyFail = steps.some((s) => s.status === "FAIL");
       return {
         status: anyFail ? ("FAIL" as const) : ("PASS" as const),

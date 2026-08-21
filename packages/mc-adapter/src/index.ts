@@ -4,7 +4,11 @@
  * @doc docs/10-library-adaptation.md
  */
 export * from "./contracts";
-export { createMineflayerAdapter, type MineflayerAdapterOpts } from "./mineflayer-adapter";
+export {
+  createMineflayerAdapter,
+  stopPathfinderNow,
+  type MineflayerAdapterOpts,
+} from "./mineflayer-adapter";
 export {
   createFakeAdapter,
   type FakeAdapterHandleEx,

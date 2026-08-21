@@ -3,8 +3,8 @@
  *  - 唤醒源：态势调度 / 防饿死周期检查 / 技能收尾 / 显式 wake；
  *  - 态势调度已处理主合并窗口；minDecisionIntervalMs 仅治理兼容唤醒路径；
  *    玩家指令与反射后续不受窗口约束；单决策在途，deciding 期间新唤醒置 pending 续跑；
- *  - 持续会话：事件/执行结果/assistant/tool 消息进入工作记忆并跨轮复用；最近 40 条保真，
- *    超过 50 条由小模型压缩旧段，KV 快照跨重启恢复；
+ *  - 持续会话：只提交事件、确定性执行结果与验收通过的动作摘要；本轮 assistant/tool 草稿
+ *    仅在本轮工具循环内暂存，避免未通过预检的方案污染跨轮记忆；历史由 KV 快照跨重启恢复；
  *  - 每轮：memory.assemble 装配新鲜上下文 → ≤maxToolSteps 工具循环（只读工具，串行）→
  *    DecisionOutput 结构化校验（失败一次重试机会）→ goalOps 原子应用（被抢占则整体作废）→
  *    nextAction 分发（skill 过接地闸 / server_command 审计 / delegate 研究循环 / wait 定时+事件）；
@@ -15,14 +15,16 @@ import type { Clock, IEventBus, ILogger } from "@voxmind/core";
 import type { AppConfig } from "@voxmind/config";
 import type { IKnowledgeBase } from "@voxmind/knowledge";
 import { estimateTokens, type IWorkingMemory } from "@voxmind/memory";
-import type { IModelRouter, Msg, ToolDef } from "@voxmind/model-gateway";
-import type { ISnapshotProjector } from "@voxmind/perception";
+import type { ChatRequest, IModelRouter, Msg, ToolDef } from "@voxmind/model-gateway";
+import type { IPerceptionQuery, ISnapshotProjector } from "@voxmind/perception";
+import type { GoalNodeRow } from "@voxmind/persistence";
 import type { ISkillEngine, ISkillRegistry } from "@voxmind/skills";
 import {
   DecisionOutputSchema,
   GoalStackValidationError,
   type DecisionOutput,
   type DecisionTrace,
+  type GoalOp,
   type IDigestBuffer,
   type IGoalStack,
   type IToolRegistry,
@@ -31,6 +33,7 @@ import {
 } from "./contracts";
 import { reviewDecisionPolicy } from "./decision-policy";
 import { runResearchDelegation } from "./delegation";
+import { evaluateGoalSuccess } from "./goal-success";
 import { TraceCollector } from "./traces";
 import { errMsg, parseJsonWithSchema, preview, safeJsonStringify, splitKeywords } from "./util";
 
@@ -60,6 +63,7 @@ export interface MainBrainDeps {
   toolRegistry: IToolRegistry;
   skillEngine: ISkillEngine;
   skillRegistry: ISkillRegistry;
+  perceptionQuery: IPerceptionQuery;
   projector: ISnapshotProjector;
   workingMemory: IWorkingMemory;
   knowledge: IKnowledgeBase;
@@ -192,6 +196,129 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
   const resetPolicyVetoStreak = (): void => {
     policyVetoStreak = 0;
     lastPolicyVetoCode = null;
+  };
+
+  const reconcileSatisfiedGoals = async (correlationId: string): Promise<void> => {
+    const nodes = await deps.goalStack.tree();
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const depthOf = (nodeId: string): number => {
+      let depth = 0;
+      let current = byId.get(nodeId);
+      const seen = new Set<string>();
+      while (current?.parentId !== null && current?.parentId !== undefined && !seen.has(current.id)) {
+        seen.add(current.id);
+        depth += 1;
+        current = byId.get(current.parentId);
+      }
+      return depth;
+    };
+    const isDescendantOf = (node: GoalNodeRow, ancestorId: string): boolean => {
+      let parentId = node.parentId;
+      const seen = new Set<string>();
+      while (parentId !== null && !seen.has(parentId)) {
+        if (parentId === ancestorId) return true;
+        seen.add(parentId);
+        parentId = byId.get(parentId)?.parentId ?? null;
+      }
+      return false;
+    };
+    const satisfied = nodes
+      // 显式终态事实证明的是结果，不是路线。父节点已经满足时，继续保留其未完成
+      // 子步骤只会让旧计划反过来否定世界真值；GoalStack 会原子收束这些后代。
+      .filter(
+        (node) =>
+          node.status === "active" &&
+          node.successPredicate !== undefined,
+      )
+      .map((node) => ({
+        node,
+        evaluation: evaluateGoalSuccess(node.successPredicate!, deps.perceptionQuery),
+      }))
+      .filter((candidate) => candidate.evaluation.satisfied)
+      .sort((a, b) => depthOf(b.node.id) - depthOf(a.node.id));
+
+    for (const candidate of satisfied) {
+      const current = (await deps.goalStack.tree()).find((node) => node.id === candidate.node.id);
+      if (current?.status !== "active") continue;
+      const unsettledDescendants = nodes.filter(
+        (node) =>
+          (node.status === "active" || node.status === "pending") &&
+          isDescendantOf(node, current.id),
+      );
+      await deps.goalStack.markStatus(current.id, "completed");
+      const summary =
+        `目标 ${current.id} 已由结构化成功判据自动完成：${candidate.evaluation.evidence}` +
+        (unsettledDescendants.length > 0
+          ? `；其 ${unsettledDescendants.length} 个未完成子节点已随结果收束`
+          : "");
+      deps.workingMemory.appendExecution(summary, deps.clock.now());
+      digest.add({
+        eventType: "goal.auto-completed",
+        summary,
+        importance: 0.85,
+        ts: deps.clock.now(),
+        count: 1,
+      });
+      logger.info("goal.auto-completed", {
+        correlationId,
+        goalId: current.id,
+        evidence: candidate.evaluation.evidence,
+      });
+    }
+  };
+
+  const normalizeNewGoalPredicates = async (
+    ops: GoalOp[],
+    correlationId: string,
+  ): Promise<GoalOp[]> => {
+    if (!ops.some((op) => (op.op === "push" || op.op === "update") && op.node.successPredicate !== undefined)) {
+      return ops;
+    }
+    const existing = new Map((await deps.goalStack.tree()).map((node) => [node.id, node]));
+    return ops.map((op) => {
+      if ((op.op !== "push" && op.op !== "update") || op.node.successPredicate === undefined) return op;
+      const evaluation = evaluateGoalSuccess(op.node.successPredicate, deps.perceptionQuery);
+      if (!evaluation.satisfied) return op;
+
+      const previous = existing.get(op.node.id)?.successPredicate;
+      const { successPredicate: _ignored, ...nodeWithoutPredicate } = op.node;
+      const summary =
+        `目标 ${op.node.id} 新声明的成功判据在声明前已经成立，不能证明本目标产生了新进展，` +
+        `${previous === undefined ? "本次不启用自动判据" : "继续保留原判据"}：${evaluation.evidence}`;
+      deps.workingMemory.appendExecution(summary, deps.clock.now(), { critical: true });
+      digest.add({
+        eventType: "goal.predicate.already-satisfied-ignored",
+        summary,
+        importance: 0.9,
+        ts: deps.clock.now(),
+        count: 1,
+      });
+      logger.warn("goal.predicate.already-satisfied-ignored", {
+        correlationId,
+        goalId: op.node.id,
+        evidence: evaluation.evidence,
+      });
+      return { ...op, node: nodeWithoutPredicate };
+    });
+  };
+
+  const unmetGoalCompletion = async (ops: GoalOp[]): Promise<string | null> => {
+    if (!ops.some((op) => op.op === "complete")) return null;
+    const nodes = await deps.goalStack.tree();
+    const predicates = new Map(nodes.map((node) => [node.id, node.successPredicate]));
+    for (const op of ops) {
+      if ((op.op === "push" || op.op === "update") && !predicates.has(op.node.id)) {
+        predicates.set(op.node.id, op.node.successPredicate);
+      }
+      if (op.op !== "complete") continue;
+      const predicate = predicates.get(op.node.id);
+      if (predicate === undefined) continue;
+      const evaluation = evaluateGoalSuccess(predicate, deps.perceptionQuery);
+      if (!evaluation.satisfied) {
+        return `目标 ${op.node.id} 的结构化成功判据尚未满足，禁止 complete：${evaluation.evidence}`;
+      }
+    }
+    return null;
   };
 
   // ── clock 驱动定时器（到期表 + checkTimers；不依赖真实 setTimeout）──
@@ -352,7 +479,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     const decisionEpoch = invalidationEpoch;
     deps.bus.publish("cognition", "agent.decision.requested", { trigger: trigger.kind }, { correlationId });
 
-    const drained = digest.drain().sort((a, b) => b.importance - a.importance);
+    let drained: ReturnType<IDigestBuffer["drain"]> = [];
     const collector = new TraceCollector();
     let contextBlocks: string[] = [];
     let modelInputChars = 0;
@@ -364,6 +491,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     let wasActionRejected = false;
 
     try {
+      await reconcileSatisfiedGoals(correlationId);
+      drained = digest.drain().sort((a, b) => b.importance - a.importance);
       void deps.workingMemory.compact().catch((e: unknown) => {
         logger.warn("working-memory.compact-schedule-failed", { error: errMsg(e) });
       });
@@ -415,8 +544,8 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           correlationId,
         });
       }
-      // 事件、执行结果和上轮 assistant/tool 消息沿用同一会话；当前快照作为最新 user 输入，
-      // 避免把会变化的世界状态永久堆进历史。
+      // 事件、确定性执行结果和已验收动作摘要沿用同一会话；本轮 assistant/tool 草稿仅在
+      // messages 中暂存，不能在预检前提交到工作记忆。当前快照始终作为最新 user 输入。
       const messages: Msg[] = [
         ...conversation,
         { role: "user", content: assembled.userText },
@@ -428,6 +557,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
       let modelRounds = 0;
       let forcedFinal = false;
       let parseRetried = false;
+      let routeAffinity: ChatRequest["routeAffinity"];
       for (;;) {
         if (decisionSignal.aborted) {
           errorText = "决策已取消或超过整轮时限";
@@ -449,6 +579,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           system: assembled.systemText,
           messages,
           ...(useTools ? { tools } : {}),
+          ...(routeAffinity !== undefined ? { routeAffinity } : {}),
           metadata: { agentId: "main-brain", correlationId, playerId: deps.playerId },
         }, { signal: decisionSignal });
         if (!r.ok) {
@@ -463,6 +594,7 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           break;
         }
         collector.addOutcome(r.value);
+        routeAffinity = r.value.used;
         const resp = r.value.response;
         const calls = resp.toolCalls ?? [];
         if (useTools && calls.length > 0) {
@@ -473,7 +605,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             toolCalls: calls,
           };
           messages.push(assistantMessage);
-          deps.workingMemory.appendMessage(assistantMessage, { kind: "assistant", ts: deps.clock.now() });
           deps.workingMemory.setActiveTools(calls.map((tc) => ({ id: tc.id, name: tc.name, args: tc.args })));
           try {
             for (const tc of calls) {
@@ -486,11 +617,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
               collector.addToolCall(tc.name, tc.args, observation);
               const toolMessage: Msg = { role: "tool", callId: tc.id, name: tc.name, content: observation };
               messages.push(toolMessage);
-              deps.workingMemory.appendMessage(toolMessage, {
-                kind: "tool",
-                ts: deps.clock.now(),
-                critical: /失败|错误|异常|拒绝|failed|error/i.test(observation),
-              });
             }
           } finally {
             deps.workingMemory.setActiveTools([]);
@@ -506,7 +632,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
               content: "已达工具调用步数上限：请基于现有信息直接输出符合 DecisionOutput schema 的最终 JSON 决策，不要再调用工具。",
             };
             messages.push(limitMessage);
-            deps.workingMemory.appendMessage(limitMessage, { kind: "context", ts: deps.clock.now(), critical: true });
           }
           continue;
         }
@@ -514,7 +639,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
         if (text !== "") {
           const assistantMessage: Msg = { role: "assistant", content: text };
           messages.push(assistantMessage);
-          deps.workingMemory.appendMessage(assistantMessage, { kind: "assistant", ts: deps.clock.now() });
         }
         const parsed = parseJsonWithSchema(text, DecisionOutputSchema);
         if (parsed.ok) {
@@ -529,7 +653,6 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             content: `你的输出未通过 DecisionOutput 校验：${parsed.error}。请只输出符合 schema 的 JSON，不要任何其他内容。`,
           };
           messages.push(retryMessage);
-          deps.workingMemory.appendMessage(retryMessage, { kind: "context", ts: deps.clock.now(), critical: true });
           continue;
         }
         errorText = `决策输出结构化失败：${parsed.error}`;
@@ -661,12 +784,44 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
                   wasActionRejected = true;
                 } else if (decision.goalOps.length > 0) {
                   try {
-                    await deps.goalStack.apply(decision.goalOps, deps.clock.now());
+                    const normalizedGoalOps = await normalizeNewGoalPredicates(
+                      decision.goalOps,
+                      correlationId,
+                    );
+                    const unmetCompletion = await unmetGoalCompletion(normalizedGoalOps);
+                    if (unmetCompletion !== null) {
+                      wasActionRejected = true;
+                      outcomeNote = "goal-success-not-met";
+                      digest.add({
+                        eventType: "goal.success.not-met",
+                        summary: unmetCompletion,
+                        importance: 0.9,
+                        ts: deps.clock.now(),
+                        count: 1,
+                      });
+                      deps.workingMemory.appendExecution(unmetCompletion, deps.clock.now(), { critical: true });
+                      logger.warn("goal.success.not-met", { summary: unmetCompletion });
+                      wake({ kind: "recovery", note: "goal-success-not-met" });
+                    } else {
+                      await deps.goalStack.apply(normalizedGoalOps, deps.clock.now());
+                    }
                   } catch (e) {
                     if (!(e instanceof GoalStackValidationError)) throw e;
                     wasActionRejected = true;
                     outcomeNote = "goal-validation-failed";
-                    const summary = `目标变更未应用：${e.message}`;
+                    const activePath = await deps.goalStack.activePath();
+                    const leaf = activePath[activePath.length - 1];
+                    const pathHint =
+                      activePath.length === 0
+                        ? "当前无活动节点；新节点可直接成为活动根，kind 按实际粒度选择。"
+                        : `当前活动路径：${activePath.map((node) => `${node.kind} ${node.id}`).join(" → ")}。`;
+                    const leafHint =
+                      leaf === undefined
+                        ? ""
+                        : leaf.kind === "step"
+                          ? `step ${leaf.id} 已是最深层，禁止在其下 push 子节点；若它已达成，下一轮 goalOps 必须只包含 ${safeJsonStringify({ op: "complete", node: { id: leaf.id, kind: leaf.kind, desc: leaf.desc } })}，不要在同一轮追加 push/update/reprioritize；新阶段留到再下一轮。`
+                          : `未显式 parentId 的 push 会挂到活动叶 ${leaf.kind} ${leaf.id} 下，新节点 kind 必须比父节点更深。`;
+                    const summary = `目标变更未应用：${e.message}。${pathHint}${leafHint}`;
                     digest.add({
                       eventType: "goal.validation.failed",
                       summary,
@@ -705,10 +860,14 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
             },
           );
         }
-        deps.workingMemory.appendAction(
-          `决策[${decision.nextAction.kind}${outcomeNote !== undefined ? `/${outcomeNote}` : ""}]：${decision.reasoningDigest}`,
-          deps.clock.now(),
-        );
+        // reasoningDigest 是模型生成内容，只有整轮未被抢占、未过时且通过全部预检后才可提交。
+        // 被拒绝方案只保留上面的确定性失败事实，防止错误计划在后续轮次自我强化。
+        if (!wasPreempted && !wasInvalidated && !wasActionRejected) {
+          deps.workingMemory.appendAction(
+            `决策[${decision.nextAction.kind}${outcomeNote !== undefined ? `/${outcomeNote}` : ""}]：${decision.reasoningDigest}`,
+            deps.clock.now(),
+          );
+        }
       } catch (e) {
         errorText = `决策应用异常：${errMsg(e)}`;
         logger.error("decision.apply-error", { correlationId, error: errorText });
@@ -770,12 +929,16 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
     if (registered === null) {
       const readTool = deps.toolRegistry.forAgent("main-brain").find((tool) => tool.name === name);
       if (readTool !== undefined) return { status: "read-tool", name, args };
+      const registeredNames = deps.skillRegistry
+        .list()
+        .map((skill) => skill.name)
+        .join("、");
       return {
         status: "rejected",
         outcome: "skill-validation-failed",
         eventType: "skill.validation.failed",
         skillName: name,
-        summary: `技能提交失败：${name} 未注册。请先通过 skills.describe 查询可执行技能；只读工具只能在工具调用阶段使用，不能作为 nextAction.skill。`,
+        summary: `技能提交失败：${name} 未注册。已注册技能：${registeredNames || "（无）"}。nextAction.skill.name 必须从上述名称中原样选择；参数不确定时先通过 skills.describe 查询完整契约。只读工具只能在工具调用阶段使用，不能作为 nextAction.skill。`,
       };
     }
     const parsedArgs = registered.argsSchema.safeParse(args);
@@ -836,7 +999,10 @@ export function createMainBrain(deps: MainBrainDeps): MainBrainHandle {
           preflight.args,
           { correlationId },
         );
-        const summary = `只读工具纠偏执行 ${preflight.name}：${preview(observation, 300)}`;
+        // skills.describe({}) 的目录通常长于 300 字；若模型误把只读工具投到最终动作阶段，
+        // 恢复通道必须把完整目录回灌，否则排在后面的技能会永久不可见并形成搜索循环。
+        const replayChars = preflight.name === "skills.describe" ? 6_000 : 300;
+        const summary = `只读工具纠偏执行 ${preflight.name}：${preview(observation, replayChars)}`;
         deps.workingMemory.appendExecution(summary, deps.clock.now());
         digest.add({
           eventType: "tool.replayed",

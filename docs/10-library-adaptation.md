@@ -94,6 +94,9 @@ interface ICapabilities { has(feature: McFeature): boolean; mcVersion(): string;
 ```
 
 - **归一化类型（`WorldStateBatch`/`NormalizedMcEvent`/`ActResult`/`Vec3`…）由我们在 `core` 定义**，不复用 mineflayer 的类型（避免类型层面的耦合）。
+- **连接可见性顺序**：spawn 就绪后先发布包含自身、背包和环境的首个完整
+  `WorldStateBatch`，再通知 `onConnected`；后续才转入固定周期采样。恢复决策因此不会把
+  “尚未采样”误作空背包或缺失世界事实。
 - **`ActResult` 用 05 的结构化失败模型**（`server-rejected`/`unreachable`/`blocked`…），把上游异常翻译成业务语义。
 - **合成次数语义**：`IActuator.craft` 的 `crafts` 是配方执行次数，单次产量由真实配方决定；面向 Agent 的 `craft.item(item, count)` 在技能层把目标产物数换算为 `ceil(count / 单次产量)`。
 - **急停 `stopAll`**：支撑 03 的抢占与 05 的中断，必须可靠。
@@ -112,7 +115,7 @@ pathfinder、pvp、collectblock、tool、auto-eat、armor-manager 等均按**独
 
 `mineflayer-collectblock 1.6.0` 已作为精确依赖接入，`mineflayer-tool 1.2.0` 随其进入锁图。Adapter 仅在 collectblock、tool 与 pathfinder 均成功加载后暴露 `collect-block` 能力；`collectBlock(pos)` 每次只采集一个方块，取消时调用 `cancelTask()`，并把缺失依赖、缺少工具和背包已满分别归一为 `unsupported`、工具前置失败和 `inventory-full`。上游独立 Movements 被禁用，统一复用 Adapter 的安全 pathfinder 配置。技能层只在非创造模式且合格工具唯一时采用该路径，避免上游按速度改用高价值工具；`unsupported` 自动回退 `moveTo + dig`，Promise 完成仍须背包增量核验。
 
-上述接入已通过离线类型检查和契约测试，但尚未完成真实 1.21.1 服务器 F-07，因此支持矩阵仍登记为 `candidate`，生产验证状态没有提升。后续优先补齐复杂地形、背包满、工具损坏、抢占取消与事件循环延迟，再评估 armor-manager；PVP 与远程弹道最后处理。
+上述接入已通过离线类型检查和契约测试。2026-08-20 的真实 1.21.1 服务器 F-07 仍只通过 F-06 背书 pathfinder，collectblock/tool 因缺少独立真服场景保持 SKIP；因此包含它们的组合仍登记为 `candidate`，生产验证状态没有提升。后续优先补齐复杂地形、背包满、工具损坏、抢占取消与事件循环延迟，再评估 armor-manager；PVP 与远程弹道最后处理。
 
 其中 pathfinder 与保命通路共享单线程事件循环，是插件中唯一直接威胁主线程实时性的，其计算预算与阻塞控制单列为强制约束（10.3.1）。
 
@@ -120,8 +123,8 @@ pathfinder、pvp、collectblock、tool、auto-eat、armor-manager 等均按**独
 
 pathfinder 的路径生成器可能在单次 tick 内阻塞事件循环（00 章 F-06），仅靠「必须实测」不构成工程对策，故明确以下机制：
 
-- **分帧/预算参数 `[必须]`**：Adapter 注入 pathfinder 时必须配置其分帧参数（`thinkTimeout`/`tickTimeout` 一类的单 tick 计算预算），默认上限：**单 tick 寻路计算 ≤ 40ms、单次规划总预算 ≤ 2s**；最终数值以 F-06 实测校准后写入版本矩阵备注（10.4）。
-- **`pathProbe` 的落地机制**：04.5 的 `pathProbe(to, budgetMs)` 正是由上述预算机制落地——超预算立即返回 `unknown`，禁止为了填一个快照而同步计算完整长距离路径。
+- **分帧/预算参数 `[必须]`**：Adapter 注入 pathfinder 时必须配置其分帧参数（`thinkTimeout`/`tickTimeout` 一类的单 tick 计算预算），默认上限：**单 tick 寻路计算 ≤ 40ms、单次规划总预算 ≤ 5s**；该值由 2026-08-20 ARM 真机 F-06 从 2s 校准到 5s，32 格可达目标耗时 27.5s、事件循环 p99=13.4ms，仍低于 100ms 验收线。后续变更必须继续把实测结果写入版本矩阵备注（10.4）。
+- **`pathProbe` 的落地机制**：04.5 的 `pathProbe(to, budgetMs)` 按 `tickTimeout` 逐片推进 `getPathFromTo` 生成器，并在片间让出事件循环；成功/无路返回确定结果，总预算耗尽或目标区块尚未加载时返回 `unknown`。禁止用只取首片的 `getPathTo` 把长于单片预算的可达路径误报为未知，也禁止为了填一个快照同步计算完整长距离路径。会改变持久测试玩家位置的探针必须在结束前复位，并把复位结果计入判定，避免多轮测试互相污染。
 - **局部观察预算**：`spatialContext` 把半径强制裁剪到 1–4 格，只采样脚边有限方块；`inspectTarget` 的视线检查限制在 64 格内。两者都不启动寻路、不复制区块，也不等待模型。真实方块碰撞与视线优先使用 Mineflayer 的状态化 `shapes` / `canSeeBlock`，实体/位置射线不足时返回 `unknown`。
 - **worker_threads 离线寻路 `[可选]`**：登记为候选方案；需先评估世界/区块数据传入 worker 的序列化成本，仅当分帧参数实测仍无法满足 F-06「事件循环延迟达标」时启用。
 - **F-06 不达标的降级路径 `[必须]`**：限制单次 `nav.goto` 目标距离；长途导航拆为短距分段（每段重算路径、段间让出事件循环）；必要时关闭挖掘/搭路等高成本寻路特性。00 章插件政策的回退清单中 pathfinder 条目即指向本节的分段/限距降级。

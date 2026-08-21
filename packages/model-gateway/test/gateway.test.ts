@@ -500,6 +500,74 @@ describe("熔断与 fallback（8.6/8.8）", () => {
     expect(shared.calls).toHaveLength(3);
   });
 
+  it("同一路由同一端点的不同模型各自熔断，主模型失败仍会尝试 fallback 模型", async () => {
+    const shared = fake("shared", [
+      { kind: "server-error", status: 503 },
+      { kind: "text", text: "fallback model recovered" },
+    ]);
+    const { gw } = setup({
+      routes: {
+        main: route("shared", {
+          model: "primary-model",
+          fallbacks: [
+            {
+              adapter: "openai-chat-completions",
+              endpointId: "shared",
+              model: "fallback-model",
+            },
+          ],
+        }),
+      },
+      providers: { shared },
+      governance: { breakerThreshold: 1, breakerCooldownMs: 30_000 },
+    });
+
+    const out = unwrapOk(await gw.router.chat("main", rq()));
+    expect(out.response.text).toBe("fallback model recovered");
+    expect(out.used).toEqual({
+      adapter: "openai-chat-completions",
+      endpointId: "shared",
+      model: "fallback-model",
+    });
+    expect(shared.calls.map((call) => call.model)).toEqual(["primary-model", "fallback-model"]);
+  });
+
+  it("同一工具循环粘住已成功 fallback，不再从已失败主候选重新排队", async () => {
+    const primary = fake("primary", [{ kind: "server-error", status: 503 }]);
+    const fallback = fake("fallback", [
+      { kind: "toolCall", name: "perception.query", args: { what: "inventory" } },
+      { kind: "text", text: "基于工具结果完成决策" },
+    ]);
+    const { gw } = setup({
+      routes: {
+        main: route("primary", {
+          fallbacks: [
+            {
+              adapter: "openai-chat-completions",
+              endpointId: "fallback",
+              model: "fallback-model",
+            },
+          ],
+        }),
+      },
+      providers: { primary, fallback },
+    });
+
+    const first = unwrapOk(await gw.router.chat("main", rq("先观察")));
+    expect(first.used.endpointId).toBe("fallback");
+    const second = unwrapOk(
+      await gw.router.chat("main", {
+        ...rq("根据观察继续"),
+        routeAffinity: first.used,
+      }),
+    );
+
+    expect(second.response.text).toBe("基于工具结果完成决策");
+    expect(primary.calls).toHaveLength(1);
+    expect(fallback.calls).toHaveLength(2);
+    expect(fallback.calls.every((call) => call.req.routeAffinity === undefined)).toBe(true);
+  });
+
   it("熔断冷却后半开试探：成功则关闭断路器恢复主路由", async () => {
     const fp = fake("fp", [
       { kind: "server-error", status: 500 },

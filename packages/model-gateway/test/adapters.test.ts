@@ -193,6 +193,57 @@ describe("openai-chat-completions 协议形状", () => {
     });
   });
 
+  it("点号工具名在协议边界无碰撞编码，并还原历史调用、toolChoice 与响应名称", async () => {
+    const { impl, captured } = mockFetch({
+      json: {
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_goal",
+                  type: "function",
+                  function: { name: "goal_view_1", arguments: "{}" },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+    });
+    const req: ChatRequest = {
+      messages: [
+        {
+          role: "assistant",
+          toolCalls: [{ id: "call_history", name: "skills.describe", args: { name: "goal.view" } }],
+        },
+        { role: "tool", callId: "call_history", name: "skills.describe", content: "ok" },
+        { role: "user", content: "查看目标" },
+      ],
+      tools: [
+        { name: "goal.view", description: "view", parameters: { type: "object" } },
+        { name: "goal_view", description: "collision", parameters: { type: "object" } },
+        { name: "skills.describe", description: "describe", parameters: { type: "object" } },
+      ],
+      toolChoice: { name: "goal.view" },
+    };
+
+    const out = unwrapOk(await gatewayFor("openai-chat-completions", impl).router.chat("main", req));
+    const body = captured[0]?.body ?? {};
+    const names = arr(body["tools"]).map((tool) => o(o(tool)["function"])["name"]);
+    expect(names).toEqual(["goal_view_1", "goal_view", "skills_describe"]);
+    expect(names.every((name) => typeof name === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(name))).toBe(true);
+    expect(body["tool_choice"]).toEqual({
+      type: "function",
+      function: { name: "goal_view_1" },
+    });
+    const history = o(arr(body["messages"])[0]);
+    expect(o(o(arr(history["tool_calls"])[0])["function"])["name"]).toBe("skills_describe");
+    expect(out.response.toolCalls).toEqual([{ id: "call_goal", name: "goal.view", args: {} }]);
+  });
+
   it("未声明 reasoningEffort 能力时不发送思考参数", async () => {
     const { impl, captured } = mockFetch({
       json: { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] },
@@ -493,6 +544,16 @@ describe("HTTP 状态归一化（8.8）", () => {
     const e = unwrapErr(await gatewayFor("openai-chat-completions", impl).router.chat("main", plainReq));
     expect(e.kind).toBe("bad-request");
     expect(e.kind === "bad-request" && e.detail).toContain("http 400");
+  });
+
+  it("聚合端点用 400 报告模型无 Provider → provider-unavailable，允许 fallback", async () => {
+    const { impl } = mockFetch({
+      status: 400,
+      json: { error: { message: "Model id : vendor/model-x , has no provider supported" } },
+    });
+    const gw = gatewayFor("openai-chat-completions", impl);
+    const e = unwrapErr(await gw.router.chat("main", { messages: [{ role: "user", content: "hi" }] }));
+    expect(e).toEqual({ kind: "provider-unavailable" });
   });
 
   it("429 → rate-limited，读 Retry-After 头（秒 → ms）", async () => {

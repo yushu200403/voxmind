@@ -30,7 +30,7 @@ describe("sqlite engine specifics", () => {
       const mode = db.prepare("PRAGMA journal_mode").get() as unknown as { journal_mode: string };
       expect(mode.journal_mode).toBe("wal");
       const ver = db.prepare("SELECT MAX(version) AS v FROM schema_version").get() as unknown as { v: number };
-      expect(ver.v).toBeGreaterThanOrEqual(1);
+      expect(ver.v).toBeGreaterThanOrEqual(2);
     } finally {
       db.close();
     }

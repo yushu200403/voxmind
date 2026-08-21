@@ -1,7 +1,7 @@
 /**
  * F-09 四类模型协议：VOXMIND_E2E_LLM=1 才对真实端点发请求，否则 SKIP。
  * 读 config/local.json 的 model.routes，对每个去重后的 (adapter, endpointId, model)
- * 组合跑：纯文本 / 单工具调用（echo）/ 多轮（回灌 tool 结果续问）/ 结构化输出。
+ * 组合跑：纯文本 / 单点号工具调用（voxmind.echo）/ 多轮（回灌 tool 结果续问）/ 结构化输出。
  * 429 与超时无法对真实端点可靠注入 → 记 not-testable-live，并引用 model-gateway
  * FakeProvider 契约测试的离线覆盖。密钥只经环境变量；证据只含 baseUrl 与模型名。
  * @doc docs/00-feasibility-audit.md#04-实施前可行性闸门
@@ -15,8 +15,9 @@ import type { ProbeDef } from "../probe";
 
 const CALL_TIMEOUT_MS = 90_000;
 
+const ECHO_TOOL_NAME = "voxmind.echo";
 const ECHO_TOOL: ToolDef = {
-  name: "echo",
+  name: ECHO_TOOL_NAME,
   description: "Echo back the provided text verbatim.",
   parameters: {
     type: "object",
@@ -222,7 +223,7 @@ export const probeF09: ProbeDef = {
         messages: [
           {
             role: "user",
-            content: "You MUST call the echo tool with text set to 'ping'. Do not answer in plain text.",
+            content: `You MUST call the ${ECHO_TOOL_NAME} tool with text set to 'ping'. Do not answer in plain text.`,
           },
         ],
         tools: [ECHO_TOOL],
@@ -233,7 +234,7 @@ export const probeF09: ProbeDef = {
       let echoCall: { id: string; name: string; args: unknown } | undefined;
       let echoArgsValid = false;
       if (toolOutcome !== undefined) {
-        echoCall = toolOutcome.response.toolCalls?.find((c) => c.name === "echo");
+        echoCall = toolOutcome.response.toolCalls?.find((c) => c.name === ECHO_TOOL_NAME);
         const toolsRequired = combo.routeKeys.includes("main-brain");
         echoArgsValid =
           typeof echoCall?.args === "object" &&
@@ -245,11 +246,11 @@ export const probeF09: ProbeDef = {
           "tool-call",
           echoArgsValid || !toolsRequired,
           echoArgsValid
-            ? `模型调用 echo，args=${echoArgsPreview}`
+            ? `模型调用 ${ECHO_TOOL_NAME}，args=${echoArgsPreview}`
             : echoCall !== undefined
               ? toolsRequired
-                ? `capability-invalid：模型调用 echo 但参数不是 {"text":"ping"}，当前组合承载 main-brain，路由不兼容；args=${echoArgsPreview}`
-                : `capability-warning：模型调用 echo 但参数不是 {"text":"ping"}；args=${echoArgsPreview}`
+                ? `capability-invalid：模型调用 ${ECHO_TOOL_NAME} 但参数不是 {"text":"ping"}，当前组合承载 main-brain，路由不兼容；args=${echoArgsPreview}`
+                : `capability-warning：模型调用 ${ECHO_TOOL_NAME} 但参数不是 {"text":"ping"}；args=${echoArgsPreview}`
             : toolsRequired
               ? `capability-missing：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；当前组合承载 main-brain，路由不兼容`
               : `capability-warning：协议往返正常但模型未产生工具调用（finishReason=${toolOutcome.response.finishReason}）；当前组合未承载 main-brain`,
@@ -265,7 +266,7 @@ export const probeF09: ProbeDef = {
             ...(toolOutcome.response.text !== undefined ? { content: toolOutcome.response.text } : {}),
             toolCalls: toolOutcome.response.toolCalls ?? [],
           },
-          { role: "tool", callId: echoCall.id, name: "echo", content: "ping" },
+          { role: "tool", callId: echoCall.id, name: ECHO_TOOL_NAME, content: "ping" },
           { role: "user", content: "What did the echo tool return? Answer in one word." },
         ];
         const multiOutcome = await call("multi-turn", {

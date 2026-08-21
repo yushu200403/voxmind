@@ -281,17 +281,11 @@ describe("决策循环：唤醒治理", () => {
     expect(rig.traces).toHaveLength(1);
   });
 
-  it("危险升级使在途决策过时，旧 goalOps 与动作不落地并续跑新一轮", async () => {
+  it("危险升级使在途工具轮过时且无副作用，并续跑新一轮", async () => {
     const rig = createRig({
       main: [
         { kind: "toolCall", name: "goal.view", args: {} },
-        {
-          kind: "structured",
-          value: decision({
-            goalOps: [{ op: "push", node: { id: "stale-goal", kind: "task", desc: "继续采木" } }],
-            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
-          }),
-        },
+        // 首轮在工具结果返回前已被取消；下一项属于带新鲜上下文的续跑轮。
         { kind: "structured", value: decision() },
       ],
     });
@@ -311,7 +305,7 @@ describe("决策循环：唤醒治理", () => {
     await flush(12);
 
     const tree = await rig.stores.goals.tree();
-    expect(tree.find((node) => node.id === "stale-goal")).toBeUndefined();
+    expect(tree).toEqual([]);
     expect(rig.engine.invocations).toEqual([]);
     expect(rig.traces[0]?.summary.outcome).toBe("stale");
     expect(rig.traces.length).toBeGreaterThanOrEqual(2);
@@ -456,12 +450,40 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(ctx2).toContain('"freeSlots":36');
   });
 
+  it("skills.describe 被错投为技能时回灌完整目录，不截掉靠后的 place.block", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: {
+              kind: "skill",
+              skill: { name: "skills.describe", args: {} },
+            },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "查看完整技能目录", origin: "ui" });
+    await flush(10);
+
+    expect(rig.traces).toHaveLength(2);
+    expect(rig.traces[0]?.summary.outcome).toBe("read-tool-replayed");
+    const ctx2 = userTextOf(rig.fpMain, 1);
+    expect(ctx2).toContain("只读工具纠偏执行 skills.describe");
+    expect(ctx2).toContain("place.block");
+    expect(ctx2).toContain("store.withdraw");
+  });
+
   it("已注册技能参数不合法时立即反馈并续跑", async () => {
     const rig = createRig({
       main: [
         {
           kind: "structured",
           value: decision({
+            reasoningDigest: "错误草稿标记：永久重复无效制作计划",
             goalOps: [{ op: "push", node: { id: "invalid-goal", kind: "goal", desc: "无效制作计划" } }],
             nextAction: { kind: "skill", skill: { name: "craft.item", args: {} } },
           }),
@@ -478,7 +500,37 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.traces).toHaveLength(2);
     expect(rig.traces[0]?.summary.outcome).toBe("skill-validation-failed");
     expect(rig.traces[0]?.summary.goalChanged).toBe(false);
-    expect(userTextOf(rig.fpMain, 1)).toContain("craft.item 参数不合法");
+    const retryContext = userTextOf(rig.fpMain, 1);
+    expect(retryContext).toContain("craft.item 参数不合法");
+    expect(retryContext).not.toContain("永久重复无效制作计划");
+    expect(
+      rig.fpMain.calls[1]?.req.messages.some(
+        (message) => message.role === "assistant" && (message.content ?? "").includes("永久重复无效制作计划"),
+      ),
+    ).toBe(false);
+  });
+
+  it("未注册技能失败时回灌真实技能名，避免模型继续猜别名", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            nextAction: { kind: "skill", skill: { name: "craft", args: { item: "crafting_table" } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "制作工作台", origin: "ui" });
+    await flush(10);
+
+    expect(rig.traces[0]?.summary.outcome).toBe("skill-validation-failed");
+    const retryContext = userTextOf(rig.fpMain, 1);
+    expect(retryContext).toContain("craft 未注册");
+    expect(retryContext).toContain("craft.item");
+    expect(retryContext).toContain("必须从上述名称中原样选择");
   });
 
   it("接地否决：craft.item(generator) 不执行，否决反馈入 digest 并立即续跑下一轮", async () => {
@@ -769,7 +821,13 @@ describe("决策应用：接地闸与动作分发", () => {
         {
           kind: "structured",
           value: decision({
-            goalOps: [{ op: "push", node: { id: "bad-root", kind: "task", desc: "没有目标父级的任务" } }],
+            reasoningDigest: "错误目标草稿标记：以后一直引用不存在的父节点",
+            goalOps: [
+              {
+                op: "push",
+                node: { id: "bad-child", parentId: "missing-parent", kind: "task", desc: "父节点不存在" },
+              },
+            ],
             nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
           }),
         },
@@ -784,7 +842,256 @@ describe("决策应用：接地闸与动作分发", () => {
     expect(rig.engine.invocations).toEqual([]);
     expect(rig.traces[0]?.summary.outcome).toBe("goal-validation-failed");
     expect(rig.traces[0]?.summary.goalChanged).toBe(false);
-    expect(userTextOf(rig.fpMain, 1)).toContain("活动根节点 bad-root 必须是 goal");
+    const retryContext = userTextOf(rig.fpMain, 1);
+    expect(retryContext).toContain("活动节点 bad-child 的父节点 missing-parent 不存在");
+    expect(retryContext).not.toContain("以后一直引用不存在的父节点");
+    expect(JSON.stringify(rig.fpMain.calls[1]?.req.messages)).not.toContain("以后一直引用不存在的父节点");
+  });
+
+  it("根级 task 与 successPredicate 数组短写会被规范化后正常执行", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [
+              {
+                op: "push",
+                node: {
+                  id: "eat-now",
+                  kind: "task",
+                  desc: "补充饱食度",
+                  successPredicate: [
+                    { kind: "inventory_at_least", item: "bread", count: 1 },
+                  ],
+                },
+              },
+            ] as never,
+            nextAction: { kind: "wait", wait: { reason: "等待食物", timeoutSec: 60 } },
+          }),
+        },
+      ],
+    });
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "自主继续", origin: "ui" });
+    await flush(10);
+
+    expect(await rig.cognition.goalStack.tree()).toEqual([
+      expect.objectContaining({
+        id: "eat-now",
+        parentId: null,
+        kind: "task",
+        successPredicate: {
+          allOf: [{ kind: "inventory_at_least", item: "bread", count: 1 }],
+        },
+      }),
+    ]);
+    expect(rig.traces[0]?.summary.outcome).toBe("waiting");
+    expect(rig.traces[0]?.summary.goalChanged).toBe(true);
+  });
+
+  it("step 下误挂节点时反馈真实活动路径与可直接使用的 complete 操作", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [{ op: "push", node: { id: "bad-task", kind: "task", desc: "错误子任务" } }],
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    await rig.cognition.goalStack.apply(
+      [
+        { op: "push", node: { id: "g", kind: "goal", desc: "生存" } },
+        { op: "push", node: { id: "m", kind: "milestone", desc: "基础工具" } },
+        { op: "push", node: { id: "t", kind: "task", desc: "制作工作台" } },
+        { op: "push", node: { id: "s", kind: "step", desc: "合成工作台" } },
+      ],
+      1,
+    );
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续推进", origin: "ui" });
+    await flush(10);
+
+    const retryContext = userTextOf(rig.fpMain, 1);
+    expect(retryContext).toContain("goal g → milestone m → task t → step s");
+    expect(retryContext).toContain('"op":"complete"');
+    expect(retryContext).toContain('"id":"s"');
+    expect(retryContext).toContain("step s 已是最深层");
+    expect(retryContext).toContain("goalOps 必须只包含");
+    expect(retryContext).toContain("新阶段留到再下一轮");
+  });
+
+  it("新鲜感知满足结构化成功判据时由代码自动完成目标", async () => {
+    const rig = createRig({ inventory: [{ name: "oak_log", count: 8 }] });
+    await rig.cognition.goalStack.apply(
+      [
+        {
+          op: "push",
+          node: {
+            id: "gather-wood",
+            kind: "goal",
+            desc: "收集木头",
+            successCriteria: "背包至少有 8 个橡木原木",
+            successPredicate: {
+              allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 8 }],
+            },
+          },
+        },
+      ],
+      1,
+    );
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续当前目标", origin: "ui" });
+    await flush();
+
+    expect((await rig.cognition.goalStack.tree())[0]?.status).toBe("completed");
+    const context = userTextOf(rig.fpMain, 0);
+    expect(context).toContain("目标 gather-wood 已由结构化成功判据自动完成");
+    expect(context).toContain("背包 oak_log=8/8");
+  });
+
+  it("父节点显式结果满足时完成父节点并收束仍在进行的子任务", async () => {
+    const rig = createRig({ inventory: [{ name: "oak_log", count: 8 }] });
+    await rig.cognition.goalStack.apply(
+      [
+        {
+          op: "push",
+          node: {
+            id: "parent",
+            kind: "goal",
+            desc: "完成木材准备",
+            successPredicate: {
+              allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 8 }],
+            },
+          },
+        },
+        { op: "push", node: { id: "child", parentId: "parent", kind: "task", desc: "整理物资" } },
+      ],
+      1,
+    );
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续当前目标", origin: "ui" });
+    await flush();
+
+    const tree = await rig.cognition.goalStack.tree();
+    expect(tree.find((node) => node.id === "parent")?.status).toBe("completed");
+    expect(tree.find((node) => node.id === "child")?.status).toBe("abandoned");
+    expect(userTextOf(rig.fpMain, 0)).toContain("目标 parent 已由结构化成功判据自动完成");
+    expect(userTextOf(rig.fpMain, 0)).toContain("1 个未完成子节点已随结果收束");
+  });
+
+  it("终态 goalOp 只给已有节点 ID 时会补全无关字段并正常应用", async () => {
+    const rig = createRig({
+      main: [
+        {
+          kind: "structured",
+          value: {
+            reasoningDigest: "木材任务已经完成，收束已有目标。",
+            goalOps: [{ op: "complete", node: { id: "gather-wood" } }],
+            nextAction: { kind: "wait", wait: { reason: "观察下一步", timeoutSec: 30 } },
+            sayToPlayer: null,
+          },
+        },
+      ],
+    });
+    await rig.cognition.goalStack.apply(
+      [{ op: "push", node: { id: "gather-wood", kind: "task", desc: "采集木材" } }],
+      1,
+    );
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "收束当前任务", origin: "ui" });
+    await flush();
+
+    expect((await rig.cognition.goalStack.tree())[0]?.status).toBe("completed");
+    expect(rig.traces[0]?.summary.outcome).toBe("waiting");
+  });
+
+  it("新声明时已经满足的谓词作为背景事实忽略，不允许自证新进展", async () => {
+    const rig = createRig({
+      inventory: [{ name: "bread", count: 1 }],
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            goalOps: [
+              {
+                op: "push",
+                node: {
+                  id: "already-true",
+                  kind: "task",
+                  desc: "寻找食物",
+                  successPredicate: {
+                    allOf: [{ kind: "inventory_at_least", item: "bread", count: 1 }],
+                  },
+                },
+              },
+            ],
+            nextAction: { kind: "wait", wait: { reason: "检查下一步", timeoutSec: 60 } },
+          }),
+        },
+      ],
+    });
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "自主继续", origin: "ui" });
+    await flush();
+
+    const stored = (await rig.cognition.goalStack.tree())[0];
+    expect(stored).toMatchObject({ id: "already-true", status: "active" });
+    expect(stored?.successPredicate).toBeUndefined();
+    expect(rig.logs.some((entry) => entry.event === "goal.predicate.already-satisfied-ignored")).toBe(true);
+  });
+
+  it("结构化成功判据未满足时拒绝模型提前 complete 和同轮动作", async () => {
+    const rig = createRig({
+      inventory: [{ name: "oak_log", count: 2 }],
+      main: [
+        {
+          kind: "structured",
+          value: decision({
+            reasoningDigest: "错误草稿标记：两根木头也算八根",
+            goalOps: [{ op: "complete", node: { id: "gather-wood", kind: "goal", desc: "收集木头" } }],
+            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
+          }),
+        },
+        { kind: "structured", value: decision() },
+      ],
+    });
+    await rig.cognition.goalStack.apply(
+      [
+        {
+          op: "push",
+          node: {
+            id: "gather-wood",
+            kind: "goal",
+            desc: "收集木头",
+            successPredicate: {
+              allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 8 }],
+            },
+          },
+        },
+      ],
+      1,
+    );
+
+    rig.cognition.start();
+    rig.bus.publish("test", "control.command", { text: "继续当前目标", origin: "ui" });
+    await flush(10);
+
+    expect((await rig.cognition.goalStack.tree())[0]?.status).toBe("active");
+    expect(rig.engine.invocations).toEqual([]);
+    expect(rig.traces[0]?.summary.outcome).toBe("goal-success-not-met");
+    expect(rig.traces[0]?.summary.goalChanged).toBe(false);
+    const retryContext = userTextOf(rig.fpMain, 1);
+    expect(retryContext).toContain("结构化成功判据尚未满足");
+    expect(retryContext).toContain("背包 oak_log=2/8");
+    expect(JSON.stringify(rig.fpMain.calls[1]?.req.messages)).not.toContain("两根木头也算八根");
   });
 
   it("玩家提交无效新技能时不取消正在执行的主技能", async () => {
@@ -1103,13 +1410,7 @@ describe("反射层集成（REFLEX）", () => {
     const rig = createRig({
       main: [
         { kind: "toolCall", name: "goal.view", args: {} },
-        {
-          kind: "structured",
-          value: decision({
-            goalOps: [{ op: "push", node: { id: "doomed", kind: "task", desc: "被作废的目标" } }],
-            nextAction: { kind: "skill", skill: { name: "mine.block", args: { block: "oak_log", count: 1 } } },
-          }),
-        },
+        // 反射在工具轮中止首轮；下一项由反射完成后的新鲜续跑轮消费。
         { kind: "structured", value: decision() },
       ],
     });
@@ -1120,7 +1421,7 @@ describe("反射层集成（REFLEX）", () => {
 
     // goalOps 整体作废：目标未落库
     const tree = await rig.stores.goals.tree();
-    expect(tree.find((n) => n.id === "doomed")).toBeUndefined();
+    expect(tree).toEqual([]);
     const first = rig.traces[0];
     expect(first?.summary.outcome).toBe("preempted");
     expect(first?.summary.goalChanged).toBe(false);
@@ -1174,8 +1475,13 @@ describe("显式唤醒", () => {
 });
 
 describe("持续 Agent 会话与执行历史", () => {
-  it("跨决策复用同一消息序列，并把技能失败反馈带入下一轮", async () => {
-    const rig = createRig({ main: [{ kind: "structured", value: decision() }, { kind: "structured", value: decision() }] });
+  it("跨决策只复用已提交事实，并把技能失败反馈带入下一轮", async () => {
+    const rig = createRig({
+      main: [
+        { kind: "structured", value: decision({ reasoningDigest: "首轮已验收动作" }) },
+        { kind: "structured", value: decision({ reasoningDigest: "本轮当前草稿" }) },
+      ],
+    });
     rig.cognition.start();
     rig.bus.publish("test", "control.command", { text: "先观察", origin: "ui" });
     await flush();
@@ -1195,7 +1501,12 @@ describe("持续 Agent 会话与执行历史", () => {
     expect(second).toContain("玩家指令：先观察");
     expect(second).toContain("技能 mine.block 失败");
     expect(second).toContain("没有合适的工具");
-    expect(rig.fpMain.calls[1]?.req.messages.some((m) => m.role === "assistant")).toBe(true);
+    expect(second).toContain("决策[wait/waiting]：首轮已验收动作");
+    expect(
+      rig.fpMain.calls[1]?.req.messages.some(
+        (message) => message.role === "assistant" && (message.content ?? "").includes("首轮已验收动作"),
+      ),
+    ).toBe(false);
   });
 
   it("取消类技能结果明确归为调度中断，不作为物理死锁证据", async () => {

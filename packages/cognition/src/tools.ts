@@ -382,7 +382,13 @@ export function registerCognitionTools(deps: ToolDeps): void {
         }
         const skill = skills.find((candidate) => candidate.name === a.name);
         if (skill === undefined) {
-          return `技能不存在：${a.name}。省略 name 可列出当前可用技能目录。`;
+          const reversedName = a.name.split(".").reverse().join(".");
+          const reversedSkill = skills.find((candidate) => candidate.name === reversedName);
+          const suggestion =
+            reversedSkill === undefined
+              ? ""
+              : ` 你可能把名称顺序写反了；可用技能是 ${reversedSkill.name}。`;
+          return `技能不存在：${a.name}。${suggestion}省略 name 可列出当前可用技能目录。`;
         }
         return [
           `技能：${skill.name}`,

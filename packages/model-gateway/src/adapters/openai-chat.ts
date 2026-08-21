@@ -28,12 +28,63 @@ import {
   tryParseJson,
 } from "./http";
 
-function mapToolChoice(tc: NonNullable<ChatRequest["toolChoice"]>): unknown {
-  if (tc === "auto" || tc === "required") return tc;
-  return { type: "function", function: { name: tc.name } };
+const OPENAI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+
+interface ToolNameCodec {
+  encode(name: string): string;
+  decode(name: string): string;
 }
 
-function buildMessages(req: ChatRequest): JsonObj[] {
+/**
+ * 内部技能名允许点号，OpenAI function name 协议不允许。每次请求构造无碰撞映射，
+ * 保留本来合法的名称，并在响应进入领域层前还原，避免 Provider 兼容性泄漏。
+ */
+function createToolNameCodec(req: ChatRequest): ToolNameCodec {
+  const names = new Set<string>();
+  for (const tool of req.tools ?? []) names.add(tool.name);
+  for (const message of req.messages) {
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) names.add(call.name);
+    }
+  }
+  if (typeof req.toolChoice === "object") names.add(req.toolChoice.name);
+
+  const originalToWire = new Map<string, string>();
+  const wireToOriginal = new Map<string, string>();
+  // 先保留原本合规的名称，确保不被规范化后的别名抢占。
+  for (const name of names) {
+    if (!OPENAI_TOOL_NAME.test(name)) continue;
+    originalToWire.set(name, name);
+    wireToOriginal.set(name, name);
+  }
+  for (const name of names) {
+    if (originalToWire.has(name)) continue;
+    const normalized = name.replace(/[^a-zA-Z0-9_-]/g, "_") || "tool";
+    let suffix = 0;
+    let wire = normalized.slice(0, 64);
+    while (wireToOriginal.has(wire)) {
+      suffix += 1;
+      const tail = `_${suffix}`;
+      wire = `${normalized.slice(0, 64 - tail.length)}${tail}`;
+    }
+    originalToWire.set(name, wire);
+    wireToOriginal.set(wire, name);
+  }
+  return {
+    encode: (name) => originalToWire.get(name) ?? name,
+    decode: (name) => wireToOriginal.get(name) ?? name,
+  };
+}
+
+function mapToolChoice(
+  tc: NonNullable<ChatRequest["toolChoice"]>,
+  encodeName: (name: string) => string,
+): unknown {
+  if (tc === "auto" || tc === "required") return tc;
+  return { type: "function", function: { name: encodeName(tc.name) } };
+}
+
+function buildMessages(req: ChatRequest, encodeName: (name: string) => string): JsonObj[] {
   const messages: JsonObj[] = [];
   if (req.system !== undefined) messages.push({ role: "system", content: req.system });
   for (const m of req.messages) {
@@ -48,7 +99,7 @@ function buildMessages(req: ChatRequest): JsonObj[] {
               tool_calls: m.toolCalls.map((c) => ({
                 id: c.id,
                 type: "function",
-                function: { name: c.name, arguments: JSON.stringify(c.args ?? null) },
+                function: { name: encodeName(c.name), arguments: JSON.stringify(c.args ?? null) },
               })),
             }
           : {}),
@@ -60,7 +111,10 @@ function buildMessages(req: ChatRequest): JsonObj[] {
   return messages;
 }
 
-function parseResponse(json: unknown): Result<ChatResponse, ModelError> {
+function parseResponse(
+  json: unknown,
+  decodeName: (name: string) => string,
+): Result<ChatResponse, ModelError> {
   if (!isObj(json)) return err({ kind: "network", detail: "malformed chat-completions response" });
   const choice = asArr(json["choices"])[0];
   if (!isObj(choice)) {
@@ -76,7 +130,7 @@ function parseResponse(json: unknown): Result<ChatResponse, ModelError> {
     if (name === undefined) continue;
     toolCalls.push({
       id: asStr(tc["id"]) ?? `call_${toolCalls.length}`,
-      name,
+      name: decodeName(name),
       args: tryParseJson(asStr(fn["arguments"]) ?? "null"),
     });
   }
@@ -125,22 +179,25 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
     async chat(req, model, signal): Promise<Result<ChatResponse, ModelError>> {
       const keyR = resolveApiKey(endpoint);
       if (!keyR.ok) return keyR;
+      const toolNames = createToolNameCodec(req);
       const body: JsonObj = {
         model,
-        messages: buildMessages(req),
+        messages: buildMessages(req, toolNames.encode),
         ...(req.tools !== undefined && req.tools.length > 0
           ? {
               tools: req.tools.map((t) => ({
                 type: "function",
                 function: {
-                  name: t.name,
+                  name: toolNames.encode(t.name),
                   description: t.description,
                   parameters: cleanSchemaForGeminiCompat(t.parameters),
                 },
               })),
             }
           : {}),
-        ...(req.toolChoice !== undefined ? { tool_choice: mapToolChoice(req.toolChoice) } : {}),
+        ...(req.toolChoice !== undefined
+          ? { tool_choice: mapToolChoice(req.toolChoice, toolNames.encode) }
+          : {}),
         ...(req.responseSchema !== undefined
           ? {
               response_format: {
@@ -172,7 +229,7 @@ export function createOpenAiChatAdapter(deps: AdapterDeps): IModelProvider {
         signal,
       );
       if (!r.ok) return r;
-      return parseResponse(r.value);
+      return parseResponse(r.value, toolNames.decode);
     },
   };
 }

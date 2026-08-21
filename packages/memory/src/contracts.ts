@@ -105,7 +105,7 @@ export interface IWorkingMemory {
   /** 滚动动作日志：追加并按窗口压缩。 */
   appendAction(note: string, ts: number): void;
   actionLogText(): string;
-  /** 追加持续会话消息；事件、执行结果以 user 消息进入上下文。 */
+  /** 追加已提交的持续会话消息；主决策的轮内草稿不得在验收前调用。 */
   appendMessage(message: Msg, meta?: { kind?: AgentHistoryKind; ts?: number; critical?: boolean }): void;
   /** 追加事件，并在工具在途时附上当前工具详情。 */
   appendEvent(text: string, ts: number, meta?: { critical?: boolean; activityText?: string }): void;
@@ -135,7 +135,7 @@ export interface AgentHistoryEntry {
 }
 
 export interface WorkingMemorySnapshot {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   summary: string;
   history: AgentHistoryEntry[];
 }

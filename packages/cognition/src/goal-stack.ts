@@ -7,11 +7,17 @@
  *  - projectText 缩进树文本（▶ 活跃 / ✔ 完成 / ✘ 放弃或失败 / · 待办），
  *    ≤30 节点，已完成节点只保留最近 3 个。
  */
-import type { GoalNodeRow, GoalRepo } from "@voxmind/persistence";
+import {
+  isGoalSuccessPredicate,
+  type GoalNodeRow,
+  type GoalRepo,
+  type GoalSuccessCheck,
+  type GoalSuccessPredicate,
+} from "@voxmind/persistence";
 import { GoalStackValidationError, type GoalOp, type GoalStatus, type IGoalStack } from "./contracts";
 
 const PROJECT_MAX_NODES = 30;
-const PROJECT_KEEP_COMPLETED = 3;
+const PROJECT_KEEP_TERMINAL = 3;
 const MAX_ACTIVE_DEPTH = 4;
 const MAX_ACTIVE_SIBLINGS_PER_KIND = 2;
 const KIND_DEPTH = { goal: 0, milestone: 1, task: 2, step: 3 } as const;
@@ -23,6 +29,34 @@ const STATUS_MARK: Record<GoalStatus, string> = {
   failed: "✘",
   pending: "·",
 };
+
+function successCheckText(check: GoalSuccessCheck): string {
+  switch (check.kind) {
+    case "inventory_at_least":
+      return `背包 ${check.item}≥${check.count}`;
+    case "nearby_block":
+      return `${check.radius}格内有 ${check.block}`;
+    case "environment_phase":
+      return `时段为 ${check.phase}`;
+    case "landmark_known":
+      return `已知地标 ${check.landmark}`;
+    case "position_near":
+      return `位于 [${check.x},${check.y},${check.z}] ${check.radius}格内${
+        check.dimension !== undefined ? `@${check.dimension}` : ""
+      }`;
+  }
+}
+
+function successPredicateText(predicate: GoalSuccessPredicate): string {
+  const parts: string[] = [];
+  if (predicate.allOf !== undefined) {
+    parts.push(`全部满足(${predicate.allOf.map(successCheckText).join("；")})`);
+  }
+  if (predicate.anyOf !== undefined) {
+    parts.push(`至少一项(${predicate.anyOf.map(successCheckText).join("；")})`);
+  }
+  return parts.join(" 且 ");
+}
 
 export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
   const { repo } = deps;
@@ -78,7 +112,14 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
       kind: op.node.kind,
       desc: op.node.desc,
       ...(op.node.successCriteria !== undefined ? { successCriteria: op.node.successCriteria } : {}),
-      status: "active",
+      ...(existing?.successPredicate !== undefined
+        ? { successPredicate: existing.successPredicate }
+        : op.node.successPredicate !== undefined
+          ? { successPredicate: op.node.successPredicate }
+          : {}),
+      // 重复 push 是幂等更新，不是“复活”操作。终态节点必须保持终态；
+      // 否则模型复用稳定 ID 会把已完成任务重新激活并重复劳动。
+      status: existing?.status ?? "active",
       attempts: existing?.attempts ?? 0,
       ord: existing?.ord ?? maxOrdOf(nodes) + 1,
       ts,
@@ -90,6 +131,11 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
     const active = nodes.filter((node) => node.status === "active");
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const siblingCounts = new Map<string, number>();
+    for (const node of nodes) {
+      if (node.successPredicate !== undefined && !isGoalSuccessPredicate(node.successPredicate)) {
+        throw new GoalStackValidationError(`目标节点 ${node.id} 的 successPredicate 不合法`);
+      }
+    }
     for (const node of active) {
       const siblingKey = `${node.parentId ?? "(root)"}:${node.kind}`;
       const siblingCount = (siblingCounts.get(siblingKey) ?? 0) + 1;
@@ -99,12 +145,9 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
           `同一父节点下最多保留 ${MAX_ACTIVE_SIBLINGS_PER_KIND} 个同类活动分支：${siblingKey}`,
         );
       }
-      if (node.parentId === null) {
-        if (node.kind !== "goal") {
-          throw new GoalStackValidationError(`活动根节点 ${node.id} 必须是 goal，实际为 ${node.kind}`);
-        }
-        continue;
-      }
+      // 根节点代表当前独立意图，可以是任意粒度。强迫一个临时 task 先包装成 goal
+      // 不增加一致性，只会让模型的等价规划因格式摩擦整轮失败。
+      if (node.parentId === null) continue;
       const parent = byId.get(node.parentId);
       if (parent === undefined) {
         throw new GoalStackValidationError(`活动节点 ${node.id} 的父节点 ${node.parentId} 不存在`);
@@ -135,11 +178,11 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
     }
   };
 
-  const archiveActiveBelowTerminalAncestors = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
+  const archiveUnsettledBelowTerminalAncestors = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const terminal = new Set<GoalStatus>(["completed", "abandoned", "failed"]);
     return nodes.map((node) => {
-      if (node.status !== "active") return node;
+      if (node.status !== "active" && node.status !== "pending") return node;
       const seen = new Set<string>([node.id]);
       let parentId = node.parentId;
       while (parentId !== null) {
@@ -155,7 +198,7 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
   };
 
   const normalizeAndValidate = (nodes: GoalNodeRow[]): GoalNodeRow[] => {
-    const normalized = archiveActiveBelowTerminalAncestors(nodes);
+    const normalized = archiveUnsettledBelowTerminalAncestors(nodes);
     validateActiveStructure(normalized);
     return normalized;
   };
@@ -181,6 +224,9 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
                 kind: op.node.kind,
                 desc: op.node.desc,
                 ...(op.node.successCriteria !== undefined ? { successCriteria: op.node.successCriteria } : {}),
+                ...(op.node.successPredicate !== undefined
+                  ? { successPredicate: op.node.successPredicate }
+                  : {}),
                 ...(op.node.parentId !== undefined ? { parentId: op.node.parentId } : {}),
                 ts,
               };
@@ -242,38 +288,57 @@ export function createGoalStack(deps: { repo: GoalRepo }): IGoalStack {
     async projectText() {
       const nodes = await repo.tree();
       if (nodes.length === 0) return "（目标栈为空）";
-      const byParent = childrenMap(nodes);
-      const keepCompleted = new Set(
-        nodes
-          .filter((n) => n.status === "completed")
-          .sort((a, b) => b.ts - a.ts)
-          .slice(0, PROJECT_KEEP_COMPLETED)
-          .map((n) => n.id),
-      );
+      const currentNodes = nodes.filter((node) => node.status === "active" || node.status === "pending");
+      const currentIds = new Set(currentNodes.map((node) => node.id));
+      const byParent = childrenMap(currentNodes);
+      const terminalNodes = nodes
+        .filter((node) => node.status !== "active" && node.status !== "pending")
+        .sort((a, b) => b.ts - a.ts);
+      const recentTerminal = terminalNodes.slice(0, PROJECT_KEEP_TERMINAL);
+      const terminalOmitted = terminalNodes.length - recentTerminal.length;
+      const terminalReserve =
+        recentTerminal.length > 0 ? 1 + recentTerminal.length + (terminalOmitted > 0 ? 1 : 0) : 0;
+      const currentLimit = Math.max(1, PROJECT_MAX_NODES - terminalReserve - 1);
       const lines: string[] = [];
       const visited = new Set<string>();
-      let omitted = 0;
+      let currentOmitted = 0;
 
       const visit = (n: GoalNodeRow, depth: number): void => {
         visited.add(n.id);
-        if (n.status === "completed" && !keepCompleted.has(n.id)) {
-          omitted += 1;
-        } else if (lines.length >= PROJECT_MAX_NODES) {
-          omitted += 1;
+        if (lines.length >= currentLimit) {
+          currentOmitted += 1;
         } else {
           const attemptsNote =
             n.attempts > 0
               ? `（已尝试 ${n.attempts} 次${n.lastError !== undefined ? `，上次失败：${n.lastError}` : ""}）`
               : "";
-          lines.push(`${"  ".repeat(depth)}${STATUS_MARK[n.status]} [${n.kind}] ${n.desc}${attemptsNote}`);
+          const criteriaNote =
+            n.successCriteria !== undefined ? `；成功条件：${n.successCriteria}` : "";
+          const predicateNote =
+            n.successPredicate !== undefined ? `；自动判据：${successPredicateText(n.successPredicate)}` : "";
+          lines.push(
+            `${"  ".repeat(depth)}${STATUS_MARK[n.status]} [${n.kind}] ${n.desc}（id: ${n.id}）${criteriaNote}${predicateNote}${attemptsNote}`,
+          );
         }
         for (const c of byParent.get(n.id) ?? []) visit(c, depth + 1);
       };
 
-      for (const root of byParent.get(null) ?? []) visit(root, 0);
-      // 孤儿节点（父节点缺失的异常数据）当额外根渲染，不静默丢失
-      for (const n of nodes) if (!visited.has(n.id) && (n.parentId === null || !nodes.some((x) => x.id === n.parentId))) visit(n, 0);
-      if (omitted > 0) lines.push(`…（另有 ${omitted} 个节点省略）`);
+      const currentRoots = currentNodes.filter(
+        (node) => node.parentId === null || !currentIds.has(node.parentId),
+      );
+      for (const root of currentRoots) visit(root, 0);
+      for (const node of currentNodes) if (!visited.has(node.id)) visit(node, 0);
+      if (lines.length === 0) lines.push("（当前无活动目标）");
+      if (currentOmitted > 0) lines.push(`…（另有 ${currentOmitted} 个当前节点省略）`);
+
+      if (recentTerminal.length > 0) {
+        lines.push("[最近终态：仅供历史参考，不是当前目标]");
+        for (const node of recentTerminal) {
+          const errorNote = node.lastError !== undefined ? `；最后错误：${node.lastError}` : "";
+          lines.push(`${STATUS_MARK[node.status]} [${node.kind}] ${node.desc}（id: ${node.id}）${errorNote}`);
+        }
+        if (terminalOmitted > 0) lines.push(`…（另有 ${terminalOmitted} 个历史终态节点省略）`);
+      }
       return lines.join("\n");
     },
 

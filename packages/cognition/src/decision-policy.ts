@@ -32,7 +32,11 @@ function hasAffirmativeMatch(text: string, pattern: RegExp): boolean {
 function mutationTexts(decision: DecisionOutput): string[] {
   return decision.goalOps
     .filter((op) => op.op === "push" || op.op === "update" || op.op === "reprioritize")
-    .flatMap((op) => [op.node.desc, op.node.successCriteria ?? ""])
+    .flatMap((op) => [
+      op.node.desc,
+      op.node.successCriteria ?? "",
+      op.node.successPredicate !== undefined ? JSON.stringify(op.node.successPredicate) : "",
+    ])
     .filter((text) => text !== "");
 }
 

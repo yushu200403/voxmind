@@ -69,6 +69,8 @@ export interface IWorldSource {
 // ── 动作执行（供技能层 05）────────────────────────────
 export type NavGoal =
   | { kind: "pos"; pos: Vec3; range?: number }
+  /** 走到能看见并触及目标方块表面的位置，而非只满足脚部到方块坐标的球形距离。 */
+  | { kind: "block-reach"; pos: Vec3; reach?: number }
   | { kind: "follow"; entityId: number; range?: number }
   | { kind: "flee"; from: Vec3; distance: number };
 

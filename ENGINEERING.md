@@ -64,7 +64,7 @@
 - 存储：使用 **Node 内置 `node:sqlite`**（已在本机 Node 24.18.0 实测 FTS5 可用），非 better-sqlite3——零原生依赖，利于一键包（docs/12 选型原则允许）。
 - 中文分词：`Intl.Segmenter('zh')` 已实测可用（docs/07.4.1 首选方案成立）。
 - 构建：开发期无编译产物，tsx 直跑源码；tsc 仅做类型检查。生产打包（tsc+bundler）推迟到 M8，见 `docs/adr/0001-source-run-toolchain.md`。
-- 发布：`v0.1.18` 只提供 M1 源码预发布。`pnpm run release:check` 验证源码元数据、类型、测试、代码规范、依赖方向与 Web 构建，但不替代真实 Minecraft、Docker/PostgreSQL、备份恢复流程、便携包或 72 小时长稳验收。
+- 发布：`v0.1.19` 只提供 M1 源码预发布。`pnpm run release:check` 验证源码元数据、类型、测试、代码规范、依赖方向与 Web 构建，但不替代真实 Minecraft、Docker/PostgreSQL、备份恢复流程、便携包或 72 小时长稳验收。
 - TypeScript 锁 5.9.3（7.0 为原生新编译器首版，暂不冒险）。
 
 ## 7. 文档与变更记录

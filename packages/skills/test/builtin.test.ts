@@ -5,7 +5,7 @@
  * nav 移动与失败映射、上浮/flee/retreat、collect.drops、注册表全量注册。
  */
 import { describe, expect, it } from "vitest";
-import { ok, type ActFailure } from "@voxmind/core";
+import { err, ok, type ActFailure } from "@voxmind/core";
 import { BUILTIN_SKILL_NAMES, createSkillRegistry, registerBuiltinSkills } from "@voxmind/skills";
 import { createRig } from "./helpers";
 
@@ -33,6 +33,40 @@ describe("通用原子交互", () => {
     const result = await rig.engine.invoke("block.interact", { position });
     expect(result.status).toBe("success");
     expect(actionNames(rig)).toEqual(["activateBlock"]);
+  });
+
+  it("block.interact 拒绝把激活动作伪装成原木采集", async () => {
+    const position = { x: 2, y: 64, z: 0 };
+    const rig = createRig({ world: { blocks: [{ name: "oak_log", position }] } });
+    const result = await rig.engine.invoke("block.interact", { position });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("use-gather.wood:oak_log");
+    } else {
+      expect.fail(`expected precondition failure, got ${JSON.stringify(result)}`);
+    }
+    expect(actionNames(rig)).toEqual([]);
+  });
+
+  it("block.interact 拒绝用可放置方块交互，并指向 place.block", async () => {
+    const position = { x: 2, y: 64, z: 0 };
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "crafting_table", count: 1 }],
+        blocks: [{ name: "grass_block", position }],
+      },
+    });
+    const result = await rig.engine.invoke("block.interact", {
+      position,
+      item: "crafting_table",
+    });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed" && result.reason.kind === "precondition") {
+      expect(result.reason.missing).toBe("use-place.block:crafting_table");
+    } else {
+      expect.fail(`expected precondition failure, got ${JSON.stringify(result)}`);
+    }
+    expect(actionNames(rig)).toEqual([]);
   });
 
   it("entity.interact 可装备指定物品后与实体交互", async () => {
@@ -403,7 +437,7 @@ describe("gather.wood", () => {
     expect(actionNames(rig).filter((a) => a === "dig")).toHaveLength(2);
     const move = rig.handle.ctl.actionLog().find((entry) => entry.action === "moveTo");
     expect(move?.args).toMatchObject({
-      goal: { kind: "pos", range: 4 },
+      goal: { kind: "block-reach", reach: 5 },
     });
     // 有进度上报
     expect(rig.skillEvents.some((e) => e.type === "skill.progress")).toBe(true);
@@ -433,6 +467,38 @@ describe("gather.wood", () => {
     expect(rig.handle.adapter.world.view().inventory()?.items).toContainEqual({
       name: "oak_log",
       count: 1,
+    });
+  });
+
+  it("远距离挖掘未拾取时主动走到树干脚下收集掉落物", async () => {
+    let dug = false;
+    const rig = createRig({
+      world: {
+        blocks: [{ name: "oak_log", position: { x: 4, y: 66, z: 0 } }],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async dig(pos, opts) {
+          const result = await act.dig(pos, opts);
+          if (result.ok) {
+            dug = true;
+            handle.ctl.setInventory([]);
+          }
+          return result;
+        },
+        async moveTo(goal, opts) {
+          const result = await act.moveTo(goal, opts);
+          if (result.ok && dug) handle.ctl.setInventory([{ name: "oak_log", count: 1 }]);
+          return result;
+        },
+      }),
+    });
+
+    const result = await rig.engine.invoke("gather.wood", { count: 1 });
+    expect(result.status).toBe("success");
+    expect(actionNames(rig)).toEqual(["moveTo", "dig", "moveTo"]);
+    expect(rig.handle.ctl.actionLog()[2]?.args).toMatchObject({
+      goal: { kind: "pos", range: 0 },
     });
   });
 
@@ -487,9 +553,88 @@ describe("mine.block", () => {
     expect(inv).toContainEqual({ name: "stone", count: 2 });
     const move = rig.handle.ctl.actionLog().find((entry) => entry.action === "moveTo");
     expect(move?.args).toMatchObject({
-      goal: { kind: "pos", range: 4 },
+      goal: { kind: "block-reach", reach: 5 },
     });
     expect(actionNames(rig).slice(0, 3)).toEqual(["equip", "moveTo", "dig"]);
+  });
+
+  it("掉落实体延迟生成时按实体 ID 跟随真实三维位置拾取", async () => {
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "wooden_pickaxe", count: 1 }],
+        blocks: [{ name: "stone", position: { x: 2, y: 60, z: 0 } }],
+      },
+      actWrap: (act, handle) => ({
+        ...act,
+        async dig(pos, opts) {
+          const result = await act.dig(pos, opts);
+          if (!result.ok) return result;
+          handle.ctl.setInventory([{ name: "wooden_pickaxe", count: 1 }]);
+          setTimeout(() => {
+            handle.ctl.spawnEntity({
+              id: 88,
+              kind: "item",
+              category: "other",
+              position: { x: 2.4, y: 59, z: 0.2 },
+              distance: 2,
+            });
+          }, 20);
+          return ok({});
+        },
+        async moveTo(goal, opts) {
+          const result = await act.moveTo(goal, opts);
+          if (result.ok && goal.kind === "follow" && goal.entityId === 88) {
+            handle.ctl.despawnEntity(88);
+            handle.ctl.setInventory([
+              { name: "wooden_pickaxe", count: 1 },
+              { name: "cobblestone", count: 1 },
+            ]);
+          }
+          return result;
+        },
+      }),
+    });
+
+    const result = await rig.engine.invoke("mine.block", { block: "stone", count: 1 });
+    expect(result.status).toBe("success");
+    const pickup = rig.handle.ctl.actionLog().find(
+      (entry) =>
+        entry.action === "moveTo" &&
+        (entry.args as { goal?: { kind?: string } }).goal?.kind === "follow",
+    );
+    expect(pickup?.args).toMatchObject({ goal: { kind: "follow", entityId: 88, range: 0 } });
+  });
+
+  it("多数量采集取得部分进展后遇到超时，会把真实进度带入失败事件", async () => {
+    let moves = 0;
+    const rig = createRig({
+      world: {
+        inventory: [{ name: "wooden_pickaxe", count: 1 }],
+        blocks: [
+          { name: "stone", position: { x: 1, y: 63, z: 0 } },
+          { name: "stone", position: { x: 2, y: 63, z: 0 } },
+        ],
+      },
+      actWrap: (act) => ({
+        ...act,
+        async moveTo(goal, opts) {
+          moves += 1;
+          if (moves === 2) {
+            return err({ reason: { kind: "timeout" }, recoverable: true });
+          }
+          return act.moveTo(goal, opts);
+        },
+      }),
+    });
+
+    const result = await rig.engine.invoke("mine.block", { block: "stone", count: 2 });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.reason.kind).toBe("timeout");
+      expect(result.observations).toContain("已挖 1/2");
+    }
+    const failedEvent = rig.skillEvents.find((event) => event.type === "skill.failed");
+    expect(JSON.stringify(failedEvent?.payload)).toContain("已挖 1/2");
   });
 
   it("多把合格工具共存时优先装备低成本工具", async () => {
@@ -587,6 +732,20 @@ describe("place.block", () => {
     });
   });
 
+  it("兼容模型常用的 block 参数别名", async () => {
+    const rig = createRig({
+      world: {
+        self: { position: { x: 0.5, y: 64, z: 0.5 } },
+        inventory: [{ name: "crafting_table", count: 1 }],
+        blocks: [{ name: "stone", position: { x: 2, y: 63, z: 0 } }],
+      },
+    });
+
+    const r = await rig.engine.invoke("place.block", { block: "crafting_table" });
+    expect(r.status).toBe("success");
+    if (r.status === "success") expect(r.value).toMatchObject({ item: "crafting_table" });
+  });
+
   it("背包缺少方块时在前置校验阶段失败", async () => {
     const rig = createRig();
     const r = await rig.engine.invoke("place.block", { item: "crafting_table" });
@@ -597,6 +756,49 @@ describe("place.block", () => {
       expect.fail("expected precondition failure");
     }
     expect(rig.handle.ctl.actionLog()).toHaveLength(0);
+  });
+
+  it("跳过已占用目标，只向有支撑且可替换的候选执行放置", async () => {
+    const rig = createRig({
+      world: {
+        self: { position: { x: 0.5, y: 64, z: 0.5 } },
+        inventory: [{ name: "crafting_table", count: 1 }],
+        blocks: [
+          { name: "stone", position: { x: 2, y: 63, z: 0 } },
+          { name: "oak_planks", position: { x: 2, y: 64, z: 0 } },
+          { name: "stone", position: { x: -2, y: 63, z: 0 } },
+        ],
+      },
+    });
+
+    const r = await rig.engine.invoke("place.block", { item: "crafting_table" });
+    expect(r.status).toBe("success");
+    expect(rig.handle.ctl.actionLog().filter((entry) => entry.action === "placeBlock")).toEqual([
+      {
+        action: "placeBlock",
+        args: {
+          refPos: { x: 2, y: 64, z: 0 },
+          face: { x: 0, y: 1, z: 0 },
+          itemName: "crafting_table",
+        },
+      },
+    ]);
+  });
+
+  it("坡地同层无支撑时会在有限高度范围继续寻找", async () => {
+    const rig = createRig({
+      world: {
+        self: { position: { x: 0.5, y: 64, z: 0.5 } },
+        inventory: [{ name: "crafting_table", count: 1 }],
+        blocks: [{ name: "stone", position: { x: 2, y: 62, z: 0 } }],
+      },
+    });
+
+    const result = await rig.engine.invoke("place.block", { item: "crafting_table" });
+    expect(result.status).toBe("success");
+    expect(rig.handle.ctl.actionLog().find((entry) => entry.action === "placeBlock")?.args).toMatchObject({
+      refPos: { x: 2, y: 62, z: 0 },
+    });
   });
 });
 
@@ -840,6 +1042,15 @@ describe("nav.goto / nav.returnHome", () => {
     const r = await rig.engine.invoke("nav.goto", { x: 10, y: 64, z: -5 });
     expect(r.status).toBe("success");
     expect(rig.handle.adapter.world.view().self()?.position).toEqual({ x: 10, y: 64, z: -5 });
+  });
+
+  it("nav.goto 接受模型常用的 target 坐标对象", async () => {
+    const rig = createRig();
+    const result = await rig.engine.invoke("nav.goto", {
+      target: { x: 9, y: 73, z: 40 },
+    });
+    expect(result.status).toBe("success");
+    expect(rig.handle.adapter.world.view().self()?.position).toEqual({ x: 9, y: 73, z: 40 });
   });
 
   it("nav.goto 寻路失败映射为 unreachable", async () => {

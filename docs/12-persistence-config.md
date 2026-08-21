@@ -1,6 +1,6 @@
 # 12 · 持久化与配置
 
-> Runtime 是可重建进程而非严格无状态服务。本章定义本地 SQLite、规划中的 Docker PostgreSQL、数据 Schema、配置与密钥边界；项目明确不使用 Redis。`v0.1.18` 源码预发布只交付本地 SQLite 路径。
+> Runtime 是可重建进程而非严格无状态服务。本章定义本地 SQLite、规划中的 Docker PostgreSQL、数据 Schema、配置与密钥边界；项目明确不使用 Redis。`v0.1.19` 源码预发布只交付本地 SQLite 路径。
 
 对应架构层：`02-architecture.md` 的 **L0 · Persistence / Config**。
 
@@ -64,7 +64,7 @@ costs(id, player_id, agent, adapter, endpoint_id, model, in_tok, cached_tok, out
 decision_traces(id, player_id, seq, summary_json, detail_json, corr_id, created_at) -- Runtime 经遥测上报（12.1.1）
 
 -- 每玩家（恒为 SQLite；独立库/目录，见 12.1.1）
-goal_nodes(id, parent_id, kind, desc, success_criteria, status, attempts, last_error, ord, ts)
+goal_nodes(id, parent_id, kind, desc, success_criteria, success_predicate_json, status, attempts, last_error, ord, ts)
 memories(id, type, content, entities_json, x, y, z, importance, source, confidence, created_at, last_used_at, archived)
 memory_vectors(memory_id, embedding)                 -- 或存于向量库
 landmarks(id, kind, x, y, z, dim, label, updated_at) -- 也可并入 memories(semantic)

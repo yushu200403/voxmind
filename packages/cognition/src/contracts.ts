@@ -5,7 +5,12 @@
  */
 import { z } from "zod";
 import type { VoxEvent } from "@voxmind/core";
-import type { GoalKind, GoalNodeRow, GoalStatus } from "@voxmind/persistence";
+import type {
+  GoalKind,
+  GoalNodeRow,
+  GoalStatus,
+  GoalSuccessPredicate,
+} from "@voxmind/persistence";
 
 // ── Gatekeeper（3.4）──────────────────────────────────
 export type Disposition = "REFLEX" | "WAKE_NOW" | "BUFFER" | "IGNORE";
@@ -53,7 +58,65 @@ export interface IDigestBuffer {
 }
 
 // ── 决策输出（3.5.3）──────────────────────────────────
-export const GoalOpSchema = z.object({
+const GoalSuccessCheckSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("inventory_at_least"),
+    item: z.string().min(1),
+    count: z.number().int().min(1).max(2304),
+  }),
+  z.object({
+    kind: z.literal("nearby_block"),
+    block: z.string().min(1),
+    radius: z.number().min(1).max(16),
+  }),
+  z.object({
+    kind: z.literal("environment_phase"),
+    phase: z.enum(["dawn", "day", "dusk", "night"]),
+  }),
+  z.object({
+    kind: z.literal("landmark_known"),
+    landmark: z.enum([
+      "spawn",
+      "bed",
+      "home",
+      "chest",
+      "crafting_table",
+      "furnace",
+      "ore_vein",
+      "village",
+      "portal",
+      "custom",
+    ]),
+  }),
+  z.object({
+    kind: z.literal("position_near"),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    z: z.number().finite(),
+    radius: z.number().positive().max(256),
+    dimension: z.enum(["overworld", "the_nether", "the_end"]).optional(),
+  }),
+]);
+
+const CanonicalGoalSuccessPredicateSchema = z
+  .object({
+    allOf: z.array(GoalSuccessCheckSchema).min(1).max(8).optional(),
+    anyOf: z.array(GoalSuccessCheckSchema).min(1).max(8).optional(),
+  })
+  .refine((predicate) => predicate.allOf !== undefined || predicate.anyOf !== undefined, {
+    message: "successPredicate 至少需要 allOf 或 anyOf",
+  });
+
+/**
+ * 模型常把“所有检查项”自然地输出成数组。输入边界兼容这种等价短写，进入领域层前
+ * 统一规范化为 { allOf }，避免让无关的包装格式使整轮有效决策作废。
+ */
+export const GoalSuccessPredicateSchema: z.ZodType<GoalSuccessPredicate> = z.preprocess(
+  (value) => (Array.isArray(value) ? { allOf: value } : value),
+  CanonicalGoalSuccessPredicateSchema,
+);
+
+const CanonicalGoalOpSchema = z.object({
   op: z.enum(["push", "update", "complete", "abandon", "reprioritize"]),
   node: z.object({
     id: z.string(),
@@ -61,8 +124,33 @@ export const GoalOpSchema = z.object({
     desc: z.string(),
     parentId: z.string().nullable().optional(),
     successCriteria: z.string().optional(),
+    successPredicate: GoalSuccessPredicateSchema.optional(),
   }),
 });
+
+/**
+ * complete / abandon / reprioritize 的领域含义只依赖稳定 ID。模型重复抄写 kind/desc
+ * 不增加任何真实性保证，反而会让一个语义明确的终态操作因无关字段缺失而整轮失败。
+ * 输入边界因此接受 {op,node:{id}}（以及等价的 {op,id}），再规范化到既有领域类型；
+ * push / update 仍要求完整节点，因为它们确实在创建或改变目标定义。
+ */
+export const GoalOpSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (!["complete", "abandon", "reprioritize"].includes(String(record["op"]))) return value;
+  const rawNode = record["node"];
+  const node =
+    typeof rawNode === "object" && rawNode !== null && !Array.isArray(rawNode)
+      ? (rawNode as Record<string, unknown>)
+      : typeof record["id"] === "string"
+        ? { id: record["id"] }
+        : null;
+  if (node === null || typeof node["id"] !== "string") return value;
+  return {
+    ...record,
+    node: { kind: "goal", desc: "", ...node },
+  };
+}, CanonicalGoalOpSchema);
 export type GoalOp = z.infer<typeof GoalOpSchema>;
 
 export const NextActionSchema = z.discriminatedUnion("kind", [

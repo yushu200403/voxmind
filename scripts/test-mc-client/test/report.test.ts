@@ -55,6 +55,25 @@ describe("report aggregation", () => {
     expect(advice).not.toContain("保持 candidate");
   });
 
+  it("F-07 总体 PASS 但插件子项 SKIP → 对应候选仍保持 candidate", () => {
+    const withPendingPlugin = ALL_PASS.map((result) =>
+      result.id === "F-07"
+        ? {
+            ...result,
+            evidence: {
+              plugins: [
+                { plugin: "mineflayer-pathfinder", status: "PASS" },
+                { plugin: "mineflayer-collectblock", status: "SKIP" },
+              ],
+            },
+          }
+        : result,
+    );
+    const advice = buildSupportMatrixAdvice(withPendingPlugin);
+    expect(advice).toContain("mineflayer-collectblock=SKIP");
+    expect(advice).toContain("必须保持 candidate");
+  });
+
   it("任一相关项非 PASS（含 SKIP）→ 保持 candidate", () => {
     const withFail = ALL_PASS.map((r) => (r.id === "F-06" ? mk("F-06", "FAIL") : r));
     expect(buildSupportMatrixAdvice(withFail)).toContain("保持 candidate");

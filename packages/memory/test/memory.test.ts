@@ -579,6 +579,55 @@ describe("WorkingMemory: 动作日志窗口", () => {
 });
 
 describe("WorkingMemory: 持续会话与多粒度压缩", () => {
+  it("v1 快照升级时丢弃旧模型草稿与污染摘要，只保留确定性事实", async () => {
+    const stores = createInMemoryPlayerStores();
+    const clock = new ManualClock(1_000_000);
+    const base = setupLtm();
+    const key = "working-memory.v1:migration";
+    await stores.kv.set(key, {
+      schemaVersion: 1,
+      summary: "错误摘要：以后一直采集 8 个原木",
+      history: [
+        {
+          id: "event-1",
+          ts: 1,
+          kind: "event",
+          message: { role: "user", content: "[事件输入]\n玩家要求自由生存" },
+          critical: true,
+        },
+        {
+          id: "draft-1",
+          ts: 2,
+          kind: "assistant",
+          message: { role: "assistant", content: "错误草稿：继续采集 8 个原木" },
+          critical: false,
+        },
+        {
+          id: "execution-1",
+          ts: 3,
+          kind: "execution",
+          message: { role: "user", content: "[执行记录]\n工作台已制作" },
+          critical: false,
+        },
+      ],
+    });
+    const wm = createWorkingMemory({
+      clock,
+      memory: base.ltm,
+      kv: stores.kv,
+      persistenceKey: key,
+    });
+
+    await wm.compact();
+    expect(wm.conversationText()).toContain("玩家要求自由生存");
+    expect(wm.conversationText()).toContain("工作台已制作");
+    expect(wm.conversationText()).not.toContain("采集 8 个原木");
+    await wm.flush();
+    const migrated = await stores.kv.get<{ schemaVersion: number; summary: string; history: unknown[] }>(key);
+    expect(migrated).toMatchObject({ schemaVersion: 2, summary: "" });
+    expect(migrated?.history).toHaveLength(2);
+  });
+
   it("默认最近 32 条保真，超过 50 条压缩旧记录并保留失败记录", async () => {
     const stores = createInMemoryPlayerStores();
     const clock = new ManualClock(1_000_000);

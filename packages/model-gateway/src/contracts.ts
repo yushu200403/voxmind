@@ -44,6 +44,11 @@ export interface ChatRequest {
   stop?: string[];
   cacheHints?: CacheHint[];
   metadata?: { agentId: string; correlationId: string; playerId: string };
+  /**
+   * 同一 Agent 工具循环内的路由亲和提示。只允许命中当前 route 配置中的候选；
+   * 网关据此从上轮已成功候选继续，避免每轮重新等待已知超时的主模型。
+   */
+  routeAffinity?: { adapter: ModelAdapterId; endpointId: string; model: string };
 }
 
 export interface Usage {

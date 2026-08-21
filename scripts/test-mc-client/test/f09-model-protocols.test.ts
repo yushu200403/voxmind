@@ -53,7 +53,7 @@ function arrangeProbe(
     value: toolCallAvailable
       ? response({
           finishReason: "tool_use",
-          toolCalls: [{ id: "echo-1", name: "echo", args: toolArgs }],
+          toolCalls: [{ id: "echo-1", name: "voxmind.echo", args: toolArgs }],
         })
       : response({ text: "未调用工具" }),
   });

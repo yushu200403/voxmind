@@ -201,7 +201,7 @@ Runtime 内部的中枢。所有跨层异步交互经此流转，避免层间直
      决定 wake（或缓冲达阈值 / 上一任务完成 / 定时）
         ──▶ [L7 Main Brain 主决策 Agent] 被唤醒
 (5) [Main Brain] 组装上下文：
-        历史压缩摘要 + 最近 user/assistant/tool 会话 + 系统提示(角色) +
+        历史压缩摘要 + 最近已提交事件/执行事实 + 系统提示(角色) +
         目标/任务栈 + 新鲜 World Snapshot(L4) + 事件 digest +
         相关长期记忆(L5 Memory) + 相关知识(L5 KB)
      通过 [L5 Model Layer] 调用其“角色对应模型”

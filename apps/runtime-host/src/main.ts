@@ -39,7 +39,21 @@ function main(): void {
 
   const parentLink: ParentLink = {
     send(envelope: Envelope) {
-      sendFn(envelope);
+      // SIGTERM 时控制面可能先关闭 IPC、玩家子进程随后才退出并回报状态。
+      // 给 send 提供回调可避免 Node 将 ERR_IPC_CHANNEL_CLOSED 作为未处理 error 抛出。
+      if (!process.connected) return;
+      try {
+        sendFn(envelope, (error) => {
+          if (error === null) return;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ERR_IPC_CHANNEL_CLOSED" && code !== "ERR_IPC_DISCONNECTED") {
+            logger.warn("runtime-host.ipc-send-failed", { error: error.message, code });
+          }
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ERR_IPC_CHANNEL_CLOSED" && code !== "ERR_IPC_DISCONNECTED") throw error;
+      }
     },
     onMessage(cb) {
       process.on("message", (raw: unknown) => cb(raw));

@@ -38,7 +38,7 @@ import { createKnowledgeBase, type IKnowledgeBase } from "@voxmind/knowledge";
 import type { McAdapter, McServerConfig } from "@voxmind/mc-adapter";
 import { createLongTermMemory, createWorkingMemory } from "@voxmind/memory";
 import { createPerception, type LandmarkRef } from "@voxmind/perception";
-import type { GoalNodeRow, PlayerStores } from "@voxmind/persistence";
+import { isGoalSuccessPredicate, type GoalNodeRow, type PlayerStores } from "@voxmind/persistence";
 import type {
   Envelope,
   EnvelopeKind,
@@ -173,6 +173,7 @@ function isGoalNodeRow(v: unknown): v is GoalNodeRow {
     typeof n["kind"] === "string" &&
     GOAL_KINDS.has(n["kind"]) &&
     typeof n["desc"] === "string" &&
+    (n["successPredicate"] === undefined || isGoalSuccessPredicate(n["successPredicate"])) &&
     typeof n["status"] === "string" &&
     GOAL_STATUSES.has(n["status"]) &&
     typeof n["attempts"] === "number" &&
@@ -344,6 +345,7 @@ export function createPlayerRuntime(deps: PlayerRuntimeDeps): PlayerRuntimeHandl
     clock,
     idGen,
     logger,
+    resolveRoute: (routeKey) => cfg().model.routes[routeKey] ?? null,
     requestBudgetMs: (routeKey) => {
       const model = cfg().model;
       return calculateProxyRequestBudgetMs(model.defaults, model.routes[routeKey]);

@@ -100,7 +100,7 @@ function isAbortish(e: unknown, signal?: AbortSignal): boolean {
 
 /**
  * POST JSON 并归一化错误：
- * 401/403→auth、400→bad-request、429→rate-limited(读 Retry-After)、5xx→server、
+ * 401/403→auth、400→bad-request（兼容端点明确报告无 Provider 时除外）、429→rate-limited(读 Retry-After)、5xx→server、
  * 其他 4xx→bad-request、fetch 异常→network、AbortSignal 中断→timeout。
  */
 export async function postJson(
@@ -141,6 +141,11 @@ export async function postJson(
       });
     }
     if (status >= 500) return err({ kind: "server", status });
+    // 部分 OpenAI-compatible 聚合端点会用 400 表示某模型当前无可用上游。
+    // 这是候选容量问题而非请求格式问题，必须允许路由切到 fallback。
+    if (status === 400 && /has no provider supported/i.test(text)) {
+      return err({ kind: "provider-unavailable" });
+    }
     // 400 与其他 4xx（404 路径错等）都归 bad-request：不可重试、带详情供修正
     return err({ kind: "bad-request", detail: truncate(`http ${status}: ${text}`) });
   }

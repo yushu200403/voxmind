@@ -25,6 +25,7 @@ import type {
   SkillJournalRepo,
   SkillJournalRow,
 } from "./contracts";
+import { isGoalSuccessPredicate } from "./contracts";
 import { buildFtsMatch, ftsTokenize } from "./fts";
 import { PLAYER_MIGRATIONS } from "./migrations";
 import type { DbVal, SqliteHandle } from "./sqlite-util";
@@ -38,6 +39,7 @@ interface DbGoal {
   kind: string;
   desc: string;
   success_criteria: string | null;
+  success_predicate_json: string | null;
   status: string;
   attempts: number;
   last_error: string | null;
@@ -45,7 +47,22 @@ interface DbGoal {
   ts: number;
 }
 
+function parseGoalSuccessPredicate(id: string, json: string | null): GoalNodeRow["successPredicate"] {
+  if (json === null) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Error(`goal ${id} has invalid success_predicate_json`);
+  }
+  if (!isGoalSuccessPredicate(value)) {
+    throw new Error(`goal ${id} has invalid success predicate`);
+  }
+  return value;
+}
+
 function mapGoal(r: DbGoal): GoalNodeRow {
+  const successPredicate = parseGoalSuccessPredicate(r.id, r.success_predicate_json);
   return {
     id: r.id,
     parentId: r.parent_id,
@@ -56,6 +73,7 @@ function mapGoal(r: DbGoal): GoalNodeRow {
     ord: r.ord,
     ts: r.ts,
     ...(r.success_criteria !== null ? { successCriteria: r.success_criteria } : {}),
+    ...(successPredicate !== undefined ? { successPredicate } : {}),
     ...(r.last_error !== null ? { lastError: r.last_error } : {}),
   };
 }
@@ -100,7 +118,7 @@ function mapMemory(r: DbMemory): MemoryRow {
 
 // ── 仓储实现 ──────────────────────────────────────────
 
-const GOAL_COLS = `id, parent_id, kind, "desc", success_criteria, status, attempts, last_error, ord, ts`;
+const GOAL_COLS = `id, parent_id, kind, "desc", success_criteria, success_predicate_json, status, attempts, last_error, ord, ts`;
 
 function makeGoalRepo(h: SqliteHandle): GoalRepo {
   const { db } = h;
@@ -108,16 +126,18 @@ function makeGoalRepo(h: SqliteHandle): GoalRepo {
     const conflict = upsert
       ? ` ON CONFLICT(id) DO UPDATE SET
           parent_id = excluded.parent_id, kind = excluded.kind, "desc" = excluded."desc",
-          success_criteria = excluded.success_criteria, status = excluded.status,
+          success_criteria = excluded.success_criteria,
+          success_predicate_json = excluded.success_predicate_json, status = excluded.status,
           attempts = excluded.attempts, last_error = excluded.last_error,
           ord = excluded.ord, ts = excluded.ts`
       : "";
-    db.prepare(`INSERT INTO goal_nodes (${GOAL_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflict}`).run(
+    db.prepare(`INSERT INTO goal_nodes (${GOAL_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflict}`).run(
       n.id,
       n.parentId,
       n.kind,
       n.desc,
       n.successCriteria ?? null,
+      n.successPredicate !== undefined ? JSON.stringify(n.successPredicate) : null,
       n.status,
       n.attempts,
       n.lastError ?? null,

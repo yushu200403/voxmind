@@ -255,7 +255,9 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       result = providerR;
     } else {
       const provider = providerR.value;
-      const providerReq = adaptProviderRequest(req, provider);
+      const providerFacingReq = { ...req };
+      delete providerFacingReq.routeAffinity;
+      const providerReq = adaptProviderRequest(providerFacingReq, provider);
       if (providerReq === null) {
         deps.logger.warn("model.request-capability-unavailable", {
           endpointId: cand.endpointId,
@@ -271,7 +273,9 @@ export function createRouter(deps: RouterDeps): IModelRouter {
           {
             timeoutMs,
             retries,
-            circuitKey: JSON.stringify([cand.endpointId, routeKey]),
+            // 同一 OpenAI-compatible 端点常按 model 路由到不同上游容量池。
+            // fallback 若使用同端点的另一模型，不能被主模型的熔断状态连坐。
+            circuitKey: JSON.stringify([cand.adapter, cand.endpointId, cand.model, routeKey]),
             ...(signal !== undefined ? { signal } : {}),
           },
         );
@@ -416,15 +420,37 @@ export function createRouter(deps: RouterDeps): IModelRouter {
       adjustReservation(routeReservationKey, estimatedCallTokens);
     }
     try {
-      const main: Candidate = { adapter: route.adapter, endpointId: route.endpointId, model: route.model };
-      let last = await executeCandidate(key, main, route, effReq, false, opts?.signal);
+      const candidates: Candidate[] = [
+        { adapter: route.adapter, endpointId: route.endpointId, model: route.model },
+        ...(route.fallbacks ?? []),
+      ];
+      const affinity = req.routeAffinity;
+      const affinityIndex =
+        affinity === undefined
+          ? -1
+          : candidates.findIndex(
+              (candidate) =>
+                candidate.adapter === affinity.adapter &&
+                candidate.endpointId === affinity.endpointId &&
+                candidate.model === affinity.model,
+            );
+      // 只向后跳过本轮工具循环中已经失败过的候选；未知/过期提示退回正常主路由。
+      const startIndex = affinityIndex >= 0 ? affinityIndex : 0;
+      let last = await executeCandidate(
+        key,
+        candidates[startIndex]!,
+        route,
+        effReq,
+        startIndex > 0,
+        opts?.signal,
+      );
       if (last.ok) return last;
       if (opts?.signal?.aborted) return last;
       if (!shouldFallback(last.error)) return last;
 
-      for (const fb of route.fallbacks ?? []) {
+      for (let index = startIndex + 1; index < candidates.length; index += 1) {
         if (opts?.signal?.aborted) return last;
-        const r = await executeCandidate(key, fb, route, effReq, true, opts?.signal);
+        const r = await executeCandidate(key, candidates[index]!, route, effReq, index > 0, opts?.signal);
         if (r.ok) return r;
         last = r;
         // fallback 自身遇到不可转移错误（auth/bad-request 等）就不再向后试
@@ -460,12 +486,19 @@ export function createRouter(deps: RouterDeps): IModelRouter {
 
     const maxRetries = opts?.maxValidateRetries ?? 2;
     let messages: Msg[] = [...req.messages];
+    let routeAffinity = req.routeAffinity;
     let attempts = 0;
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       attempts = attempt;
-      const attemptReq: ChatRequest = { ...req, messages, responseSchema: jsonSchema };
+      const attemptReq: ChatRequest = {
+        ...req,
+        messages,
+        responseSchema: jsonSchema,
+        ...(routeAffinity !== undefined ? { routeAffinity } : {}),
+      };
       const r = await chat(key, attemptReq, opts?.signal !== undefined ? { signal: opts.signal } : undefined);
       if (!r.ok) return r; // 传输层错误原样上抛（重试/熔断/fallback 已在 chat 内做完）
+      routeAffinity = r.value.used;
 
       const candidate = extractStructured(r.value.response);
       if (candidate.ok) {

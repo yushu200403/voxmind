@@ -9,8 +9,9 @@
  * 所有需要真机确认的行为点标注 [M0-VERIFY]，由 M0 探针阶段验证。
  *
  * 关键设计：
- * - 状态批：定时器（默认 250ms）从 bot 全量采样归一化后发布（seq 递增），原始高频事件不外泄；
- * - pathfinder 预算（docs/10.3.1）：thinkTimeout=2000ms（单次规划）、tickTimeout=40ms（单 tick），
+ * - 状态批：spawn 就绪时先同步发布首个完整批，随后由定时器（默认 250ms）全量采样
+ *   （seq 递增）；连接成功不会先于首个可决策快照暴露，原始高频事件不外泄；
+ * - pathfinder 预算（docs/10.3.1）：thinkTimeout=5000ms（单次规划）、tickTimeout=40ms（单 tick），
  *   字段名经 index.d.ts 与 index.js 双重核对（bot.pathfinder.thinkTimeout / tickTimeout）；
  * - 每个动作 withTimeout 包裹 + AbortSignal 合并；超时/中断后 stopAll 尽力撤销在途控制
  *   （不承诺服务器端已发生的副作用被回滚——docs/10.3）；
@@ -116,7 +117,7 @@ export interface MineflayerAdapterOpts {
 
 // ── 常量（docs/10.3.1 计算预算）──────────────────────
 
-const PATHFINDER_THINK_TIMEOUT_MS = 2000;
+const PATHFINDER_THINK_TIMEOUT_MS = 5000;
 const PATHFINDER_TICK_TIMEOUT_MS = 40;
 const COLLECT_BLOCK_CANCEL_TIMEOUT_MS = 1000;
 const TARGET_MC_VERSION = "1.21.1";
@@ -124,6 +125,18 @@ const MINEFLAYER_MAX_OXYGEN_LEVEL = 20;
 const MINECRAFT_AIR_TICKS_PER_LEVEL = 15;
 const MINECRAFT_MAX_AIR_TICKS =
   MINEFLAYER_MAX_OXYGEN_LEVEL * MINECRAFT_AIR_TICKS_PER_LEVEL;
+
+/**
+ * mineflayer-pathfinder 的 stop() 只置 stopPathing 标志；必须紧接 setGoal(null)
+ * 触发 resetPath 消费标志，否则 path_stop 会迟到并取消下一次导航。
+ */
+export function stopPathfinderNow(pathfinder: {
+  stop(): void;
+  setGoal(goal: null): void;
+}): void {
+  pathfinder.stop();
+  pathfinder.setGoal(null);
+}
 
 /**
  * Mineflayer 使用 0–20 个气泡表示氧气，核心契约统一使用 0–300 air ticks。
@@ -407,18 +420,23 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
   const publishState = (): void => {
     const b = bot;
     if (b == null || status !== "connected") return;
-    const self = sampleSelf(b);
-    if (self == null) return;
-    seq += 1;
-    const batch: WorldStateBatch = {
-      seq,
-      ts: clock.now(),
-      self,
-      entities: sampleEntities(b),
-      inventory: sampleInventory(b),
-      env: sampleEnv(b),
-    };
-    for (const cb of [...stateCbs]) safeCb(() => cb(batch), "onState");
+    try {
+      const self = sampleSelf(b);
+      if (self == null) return;
+      seq += 1;
+      const batch: WorldStateBatch = {
+        seq,
+        ts: clock.now(),
+        self,
+        entities: sampleEntities(b),
+        inventory: sampleInventory(b),
+        env: sampleEnv(b),
+      };
+      for (const cb of [...stateCbs]) safeCb(() => cb(batch), "onState");
+    } catch (e) {
+      // 单次采样异常不能击穿 setInterval 或连接生命周期；下个批次仍可恢复。
+      log.warn("mc.state_publish_failed", { error: String(e) });
+    }
   };
 
   const startStateTimer = (): void => {
@@ -607,6 +625,9 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       log.warn("mc.collectblock_load_failed", { error: String(e) });
     }
     wireBot(b);
+    // spawn 已保证实体、背包与维度就绪。必须先发布完整世界批，再对外宣告 connected；
+    // 否则 runtime 的恢复决策可能把“尚未采样”误当成空背包并错过目标验收。
+    publishState();
     startStateTimer();
     for (const cb of [...connectedCbs]) safeCb(cb, "onConnected");
     emitEvent({ kind: "connected", ts: clock.now() });
@@ -715,8 +736,7 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
     }
     try {
       if (pathfinderLoaded) {
-        b.pathfinder.setGoal(null);
-        b.pathfinder.stop();
+        stopPathfinderNow(b.pathfinder);
       }
       b.stopDigging();
       b.clearControlStates();
@@ -769,6 +789,12 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
   const buildGoal = (b: Bot, goal: NavGoal): PfGoals.Goal => {
     if (goal.kind === "pos") {
       return new goals.GoalNear(goal.pos.x, goal.pos.y, goal.pos.z, goal.range ?? 1);
+    }
+    if (goal.kind === "block-reach") {
+      return new goals.GoalLookAtBlock(toMf(goal.pos), b.world, {
+        reach: goal.reach ?? 5,
+        entityHeight: 1.65,
+      });
     }
     if (goal.kind === "follow") {
       const ent = b.entities[goal.entityId];
@@ -1186,22 +1212,39 @@ export function createMineflayerAdapter(opts?: MineflayerAdapterOpts): McAdapter
       const b = bot;
       return b != null && status === "connected" && b.blockAt(toMf(pos)) !== null;
     },
-    // 10.3.1：预算内同步探测；getPathTo 内部受 tickTimeout/timeout 限制，
-    // 超预算返回 status='timeout' → 'unknown'。[M0-VERIFY] 预算达标情况需真机校准
-    pathProbe: (to, budgetMs) => {
+    // 10.3.1：按 tickTimeout 分片推进生成器，并在分片之间让出事件循环；
+    // getPathTo 只取首个分片，长于 40ms 的路径会被误报 unknown，不能用于接地判断。
+    pathProbe: async (to, budgetMs) => {
       const b = bot;
       if (b == null || !pathfinderLoaded || status !== "connected") {
-        return Promise.resolve("unknown" as const);
+        return "unknown" as const;
       }
+      // 目标区块尚未同步时 A* 的 noPath 只代表客户端缺数据，不能升级为“不可达”。
+      if (b.blockAt(toMf(to)) === null) return "unknown" as const;
       try {
         const goal = new goals.GoalNear(to.x, to.y, to.z, 1);
-        const result = b.pathfinder.getPathTo(b.pathfinder.movements, goal, budgetMs);
-        if (result.status === "success") return Promise.resolve("reachable" as const);
-        if (result.status === "noPath") return Promise.resolve("unreachable" as const);
-        return Promise.resolve("unknown" as const);
+        const generator = b.pathfinder.getPathFromTo(
+          b.pathfinder.movements,
+          b.entity.position,
+          goal,
+          {
+            timeout: Math.max(1, budgetMs),
+            tickTimeout: Math.min(PATHFINDER_TICK_TIMEOUT_MS, Math.max(1, budgetMs)),
+          },
+        );
+        for (;;) {
+          const next = generator.next();
+          if (next.done) return "unknown" as const;
+          const result = next.value.result;
+          if (result.status === "success") return "reachable" as const;
+          if (result.status === "noPath") return "unreachable" as const;
+          if (result.status === "timeout") return "unknown" as const;
+          if (bot !== b || status !== "connected") return "unknown" as const;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
       } catch (e) {
         log.warn("mc.path_probe_error", { error: String(e) });
-        return Promise.resolve("unknown" as const);
+        return "unknown" as const;
       }
     },
     spatialContext: (radius = 2) => {

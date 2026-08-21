@@ -144,6 +144,7 @@ export function createCognition(deps: CognitionDeps): CognitionHandle {
     toolRegistry,
     skillEngine: deps.skillEngine,
     skillRegistry: deps.skillRegistry,
+    perceptionQuery: deps.perceptionQuery,
     projector: deps.projector,
     workingMemory: deps.workingMemory,
     knowledge: deps.knowledge,

@@ -1,8 +1,14 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import type { Bot, BotOptions } from "mineflayer";
+import { Vec3 } from "vec3";
 import { immediateSleeper } from "@voxmind/core";
-import { createMineflayerAdapter, type MineflayerAdapterOpts } from "@voxmind/mc-adapter";
+import type { WorldStateBatch } from "@voxmind/core";
+import {
+  createMineflayerAdapter,
+  stopPathfinderNow,
+  type MineflayerAdapterOpts,
+} from "@voxmind/mc-adapter";
 
 const cfg = {
   host: "127.0.0.1",
@@ -35,9 +41,79 @@ const readyBot = (): Bot => {
   return bot as unknown as Bot;
 };
 
+const statefulReadyBot = (): Bot => {
+  const bot = readyBot();
+  const entity = {
+    id: 1,
+    position: new Vec3(2, 64, 3),
+    velocity: new Vec3(0, 0, 0),
+    yaw: 0,
+    pitch: 0,
+    onGround: true,
+    effects: {},
+  };
+  Object.assign(bot, {
+    entity,
+    entities: { 1: entity },
+    health: 20,
+    food: 14,
+    foodSaturation: 3,
+    oxygenLevel: 300,
+    experience: { level: 2 },
+    game: { gameMode: "survival", dimension: "overworld" },
+    isSleeping: false,
+    heldItem: null,
+    inventory: {
+      slots: [],
+      items: () => [],
+      emptySlotCount: () => 36,
+    },
+    getEquipmentDestSlot: () => 0,
+    blockAt: () => null,
+    time: { timeOfDay: 1000 },
+    thunderState: 0,
+    isRaining: false,
+    registry: { effects: {}, entitiesByName: {} },
+  });
+  return bot;
+};
+
 const factory = (fn: (options: BotOptions) => Bot): NonNullable<MineflayerAdapterOpts["botFactory"]> => fn;
 
 describe("MineflayerAdapter · 初次连接失败后的重连", () => {
+  it("先置 pathfinder stop 标志再清目标，避免下一次导航误收迟到的 path_stop", () => {
+    const calls: string[] = [];
+    stopPathfinderNow({
+      stop: () => calls.push("stop"),
+      setGoal: () => calls.push("setGoal"),
+    });
+    expect(calls).toEqual(["stop", "setGoal"]);
+  });
+
+  it("spawn 后先发布首个完整状态批，再暴露 connected", async () => {
+    const adapter = createMineflayerAdapter({
+      botFactory: factory(statefulReadyBot),
+      reconnect: { enabled: false },
+    });
+    const batches: WorldStateBatch[] = [];
+    let batchesSeenAtConnected = -1;
+    adapter.world.onState((batch) => batches.push(batch));
+    adapter.lifecycle.onConnected(() => {
+      batchesSeenAtConnected = batches.length;
+    });
+
+    const result = await adapter.lifecycle.connect(cfg);
+
+    expect(result.ok).toBe(true);
+    expect(batchesSeenAtConnected).toBe(1);
+    expect(batches[0]).toMatchObject({
+      self: { health: 20, food: 14, position: { x: 2, y: 64, z: 3 } },
+      inventory: { items: [] },
+      env: { phase: "day", dimension: "overworld" },
+    });
+    await adapter.lifecycle.disconnect();
+  });
+
   it("首次握手失败后继续退避尝试，并在服务器恢复时回到 connected", async () => {
     let attempts = 0;
     const adapter = createMineflayerAdapter({

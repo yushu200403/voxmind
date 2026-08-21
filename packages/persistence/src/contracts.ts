@@ -22,12 +22,109 @@ export interface IKvStore {
 export type GoalKind = "goal" | "milestone" | "task" | "step";
 export type GoalStatus = "pending" | "active" | "completed" | "abandoned" | "failed";
 
+/**
+ * 可由新鲜世界状态确定性求值的目标成功条件。
+ * allOf 与 anyOf 可同时存在：全部 allOf 成立，且 anyOf 至少一项成立时，目标才算完成。
+ */
+export type GoalSuccessCheck =
+  | { kind: "inventory_at_least"; item: string; count: number }
+  | { kind: "nearby_block"; block: string; radius: number }
+  | { kind: "environment_phase"; phase: "dawn" | "day" | "dusk" | "night" }
+  | {
+      kind: "landmark_known";
+      landmark: "spawn" | "bed" | "home" | "chest" | "crafting_table" | "furnace" | "ore_vein" | "village" | "portal" | "custom";
+    }
+  | {
+      kind: "position_near";
+      x: number;
+      y: number;
+      z: number;
+      radius: number;
+      dimension?: "overworld" | "the_nether" | "the_end" | undefined;
+    };
+
+export interface GoalSuccessPredicate {
+  allOf?: GoalSuccessCheck[] | undefined;
+  anyOf?: GoalSuccessCheck[] | undefined;
+}
+
+const GOAL_LANDMARKS = new Set([
+  "spawn",
+  "bed",
+  "home",
+  "chest",
+  "crafting_table",
+  "furnace",
+  "ore_vein",
+  "village",
+  "portal",
+  "custom",
+]);
+const GOAL_DIMENSIONS = new Set(["overworld", "the_nether", "the_end"]);
+const GOAL_ENV_PHASES = new Set(["dawn", "day", "dusk", "night"]);
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function isGoalSuccessPredicate(value: unknown): value is GoalSuccessPredicate {
+  if (typeof value !== "object" || value === null) return false;
+  const predicate = value as Record<string, unknown>;
+  const allOf = predicate["allOf"];
+  const anyOf = predicate["anyOf"];
+  if (allOf === undefined && anyOf === undefined) return false;
+  const validList = (candidate: unknown): boolean => {
+    if (!Array.isArray(candidate) || candidate.length < 1 || candidate.length > 8) return false;
+    return candidate.every((raw) => {
+      if (typeof raw !== "object" || raw === null) return false;
+      const check = raw as Record<string, unknown>;
+      switch (check["kind"]) {
+        case "inventory_at_least":
+          return (
+            typeof check["item"] === "string" &&
+            check["item"].length > 0 &&
+            Number.isInteger(check["count"]) &&
+            (check["count"] as number) >= 1 &&
+            (check["count"] as number) <= 2304
+          );
+        case "nearby_block":
+          return (
+            typeof check["block"] === "string" &&
+            check["block"].length > 0 &&
+            isFiniteNumber(check["radius"]) &&
+            (check["radius"] as number) >= 1 &&
+            (check["radius"] as number) <= 16
+          );
+        case "environment_phase":
+          return typeof check["phase"] === "string" && GOAL_ENV_PHASES.has(check["phase"]);
+        case "landmark_known":
+          return typeof check["landmark"] === "string" && GOAL_LANDMARKS.has(check["landmark"]);
+        case "position_near":
+          return (
+            isFiniteNumber(check["x"]) &&
+            isFiniteNumber(check["y"]) &&
+            isFiniteNumber(check["z"]) &&
+            isFiniteNumber(check["radius"]) &&
+            (check["radius"] as number) > 0 &&
+            (check["radius"] as number) <= 256 &&
+            (check["dimension"] === undefined ||
+              (typeof check["dimension"] === "string" && GOAL_DIMENSIONS.has(check["dimension"])))
+          );
+        default:
+          return false;
+      }
+    });
+  };
+  return (allOf === undefined || validList(allOf)) && (anyOf === undefined || validList(anyOf));
+}
+
 export interface GoalNodeRow {
   id: string;
   parentId: string | null;
   kind: GoalKind;
   desc: string;
   successCriteria?: string;
+  successPredicate?: GoalSuccessPredicate;
   status: GoalStatus;
   attempts: number;
   lastError?: string;

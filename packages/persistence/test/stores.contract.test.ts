@@ -213,10 +213,25 @@ for (const engine of engines) {
         await g.upsert(goal({ id: "root", kind: "goal", desc: "建一座房子" }));
         expect(await g.byId("root")).toEqual(goal({ id: "root", kind: "goal", desc: "建一座房子" }));
         // upsert 更新
-        await g.upsert(goal({ id: "root", kind: "goal", desc: "建一座石头房子", successCriteria: "有门有床" }));
+        await g.upsert(
+          goal({
+            id: "root",
+            kind: "goal",
+            desc: "建一座石头房子",
+            successCriteria: "有门有床",
+            successPredicate: {
+              allOf: [{ kind: "inventory_at_least", item: "oak_door", count: 1 }],
+              anyOf: [{ kind: "nearby_block", block: "red_bed", radius: 8 }],
+            },
+          }),
+        );
         const updated = await g.byId("root");
         expect(updated?.desc).toBe("建一座石头房子");
         expect(updated?.successCriteria).toBe("有门有床");
+        expect(updated?.successPredicate).toEqual({
+          allOf: [{ kind: "inventory_at_least", item: "oak_door", count: 1 }],
+          anyOf: [{ kind: "nearby_block", block: "red_bed", radius: 8 }],
+        });
         expect(await g.byId("nope")).toBeNull();
       });
 

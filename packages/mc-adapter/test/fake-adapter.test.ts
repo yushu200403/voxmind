@@ -27,6 +27,17 @@ describe("动作副作用与 actionLog", () => {
     ]);
   });
 
+  it("moveTo(block-reach) 在测试适配器中也归一化到目标方块位置", async () => {
+    const { adapter } = createFakeAdapter();
+    const r = await adapter.act.moveTo({
+      kind: "block-reach",
+      pos: { x: 4, y: 60, z: -2 },
+      reach: 5,
+    });
+    expect(r.ok).toBe(true);
+    expect(adapter.world.view().self()?.position).toEqual({ x: 4, y: 60, z: -2 });
+  });
+
   it("moveTo(follow) 移动到实体处；实体不存在返回 precondition 失败", async () => {
     const { adapter, ctl } = createFakeAdapter();
     ctl.spawnEntity({ id: 7, kind: "cow", category: "passive", position: { x: 3, y: 64, z: 3 }, distance: 0 });
@@ -515,6 +526,29 @@ describe("failNext / delayNext / 中断", () => {
 });
 
 describe("状态批（onState）", () => {
+  it("连接时先发布首个完整状态批，再通知 connected", async () => {
+    const { adapter } = createFakeAdapter({ inventory: [{ name: "cobblestone", count: 8 }] });
+    const batches: WorldStateBatch[] = [];
+    let batchesSeenAtConnected = -1;
+    adapter.world.onState((batch) => batches.push(batch));
+    adapter.lifecycle.onConnected(() => {
+      batchesSeenAtConnected = batches.length;
+    });
+
+    await adapter.lifecycle.disconnect();
+    const result = await adapter.lifecycle.connect({
+      host: "127.0.0.1",
+      port: 25565,
+      username: "test",
+      auth: "offline",
+      version: "1.21.1",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(batchesSeenAtConnected).toBe(1);
+    expect(batches[0]?.inventory?.items).toEqual([{ name: "cobblestone", count: 8 }]);
+  });
+
   it("tick 发布全量批：seq 递增、ts 随虚拟时间推进、内容齐全", () => {
     const { adapter, ctl } = createFakeAdapter({
       self: { health: 18 },

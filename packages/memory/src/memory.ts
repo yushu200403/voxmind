@@ -373,7 +373,7 @@ const HISTORY_RECENT_DEFAULT = 32;
 const HISTORY_RECENT_MIN = 25;
 const HISTORY_RECENT_MAX = 50;
 const HISTORY_COMPACT_THRESHOLD = 50;
-const HISTORY_SCHEMA_VERSION = 1 as const;
+const HISTORY_SCHEMA_VERSION = 2 as const;
 const COMPACT_ROUTE = "memory-extract";
 const COMPACT_MAX_SUMMARY_CHARS = 16_000;
 
@@ -536,16 +536,33 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
     if (loaded || deps.kv === undefined) return;
     if (loadPromise !== null) return loadPromise;
     loadPromise = (async () => {
+      let migratedLegacySnapshot = false;
       try {
         const snapshot = await deps.kv?.get<WorkingMemorySnapshot>(persistenceKey);
         if (
           snapshot !== null &&
-          snapshot?.schemaVersion === HISTORY_SCHEMA_VERSION &&
+          (snapshot?.schemaVersion === 1 || snapshot?.schemaVersion === HISTORY_SCHEMA_VERSION) &&
           typeof snapshot.summary === "string" &&
           Array.isArray(snapshot.history)
         ) {
-          summary = snapshot.summary;
-          history = snapshot.history.filter(isHistoryEntry);
+          const validHistory = snapshot.history.filter(isHistoryEntry);
+          if (snapshot.schemaVersion === 1) {
+            // v1 曾在整轮验收前持久化 assistant/tool 草稿与其压缩摘要。无法可靠区分摘要中的
+            // 错误计划和事实，因此升级时丢弃旧摘要与模型消息，只保留代码生成的事件/执行事实。
+            summary = "";
+            history = validHistory.filter(
+              (entry) =>
+                (entry.kind === "event" || entry.kind === "execution") && entry.message.role === "user",
+            );
+            migratedLegacySnapshot = true;
+            logger?.info("working-memory.migrated-v1-to-v2", {
+              retainedCount: history.length,
+              discardedCount: validHistory.length - history.length,
+            });
+          } else {
+            summary = snapshot.summary;
+            history = validHistory;
+          }
         }
       } catch (e) {
         logger?.warn("working-memory.restore-failed", { error: String(e) });
@@ -554,6 +571,7 @@ export function createWorkingMemory(deps: WorkingMemoryDeps): IWorkingMemory {
         pendingBeforeLoad = [];
         loaded = true;
         loadPromise = null;
+        if (migratedLegacySnapshot) persist();
       }
     })();
     return loadPromise;

@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ManualClock, noopLogger } from "@voxmind/core";
+import type { RouteEntry } from "@voxmind/config";
 import {
   parseModelProxyCancel,
   parseModelProxyRequest,
@@ -34,7 +35,10 @@ interface ProxyRig {
   okPayload: (forId: string, response: Record<string, unknown>) => Record<string, unknown>;
 }
 
-function makeRig(requestBudgetMs: (key: RouteKey) => number = () => BASE_TIMEOUT_MS): ProxyRig {
+function makeRig(
+  requestBudgetMs: (key: RouteKey) => number = () => BASE_TIMEOUT_MS,
+  resolveRoute: (key: RouteKey) => RouteEntry | null = () => null,
+): ProxyRig {
   const clock = new ManualClock(1_000_000);
   let n = 0;
   const idGen = (): string => `px-${++n}`;
@@ -53,6 +57,7 @@ function makeRig(requestBudgetMs: (key: RouteKey) => number = () => BASE_TIMEOUT
     clock,
     idGen,
     logger: noopLogger,
+    resolveRoute,
     requestBudgetMs,
   });
 
@@ -392,8 +397,14 @@ describe("proxy-router · 请求预算", () => {
 });
 
 describe("proxy-router · 控制面语义", () => {
-  it("resolve() 返回 null、updateRoutes() no-op（路由表在控制面）", () => {
-    const rig = makeRig();
+  it("resolve() 读取非密钥路由视图、updateRoutes() no-op（执行权威仍在控制面）", () => {
+    const route: RouteEntry = {
+      adapter: "openai-chat-completions",
+      endpointId: "gateway",
+      model: "test-model",
+    };
+    const rig = makeRig(undefined, (key) => (key === "research" ? route : null));
+    expect(rig.router.resolve("research")).toEqual(route);
     expect(rig.router.resolve("main-brain")).toBeNull();
     expect(() => rig.router.updateRoutes({})).not.toThrow();
   });

@@ -36,16 +36,23 @@ describe("GoalStack", () => {
     expect((await stack.activePath()).map((node) => node.id)).toEqual(["g2"]);
   });
 
-  it("拒绝非 goal 活动根与倒置层级，整批变更不落库", async () => {
+  it("接受符合实际粒度的活动根，但仍拒绝倒置的父子层级", async () => {
     const { stack } = setup();
-    await expect(stack.apply([push("bad-root", "task", "错误根任务")], 1)).rejects.toThrow(
-      "活动根节点 bad-root 必须是 goal",
-    );
-    expect(await stack.tree()).toEqual([]);
+    await stack.apply([push("root-task", "task", "独立临时任务")], 1);
+    expect(await stack.tree()).toEqual([
+      expect.objectContaining({ id: "root-task", parentId: null, kind: "task", status: "active" }),
+    ]);
 
-    await stack.apply([push("g", "goal", "正常目标"), push("t", "task", "正常任务")], 2);
+    await stack.apply(
+      [
+        { op: "complete", node: { id: "root-task", kind: "task", desc: "独立临时任务" } },
+        push("g", "goal", "正常目标"),
+        push("t", "task", "正常任务"),
+      ],
+      2,
+    );
     await expect(stack.apply([push("m", "milestone", "倒置里程碑")], 3)).rejects.toThrow("目标层级倒置");
-    expect((await stack.tree()).map((node) => node.id).sort()).toEqual(["g", "t"]);
+    expect((await stack.tree()).map((node) => node.id).sort()).toEqual(["g", "root-task", "t"]);
   });
 
   it("活动路径最多使用 goal→milestone→task→step 四层", async () => {
@@ -120,6 +127,39 @@ describe("GoalStack", () => {
     expect((await stack.activePath()).map((n) => n.id)).toEqual(["g"]);
   });
 
+  it("终态祖先下尚未开始的 pending 后代也会一并归档", async () => {
+    const { stack } = setup();
+    await stack.restore([
+      { id: "g", parentId: null, kind: "goal", desc: "通关", status: "active", attempts: 0, ord: 1, ts: 1 },
+      {
+        id: "m",
+        parentId: "g",
+        kind: "milestone",
+        desc: "基础工具",
+        status: "active",
+        attempts: 0,
+        ord: 2,
+        ts: 1,
+      },
+      {
+        id: "t",
+        parentId: "m",
+        kind: "task",
+        desc: "备用步骤",
+        status: "pending",
+        attempts: 0,
+        ord: 3,
+        ts: 1,
+      },
+    ]);
+
+    await stack.markStatus("m", "completed");
+
+    const tree = await stack.tree();
+    expect(tree.find((node) => node.id === "t")?.status).toBe("abandoned");
+    expect((await stack.activePath()).map((node) => node.id)).toEqual(["g"]);
+  });
+
   it("重复 push 已存在节点时保留原父级", async () => {
     const { stack } = setup();
     await stack.apply(
@@ -130,6 +170,22 @@ describe("GoalStack", () => {
     const tree = await stack.tree();
     expect(tree.find((n) => n.id === "t1")?.parentId).toBe("g");
     expect(tree.find((n) => n.id === "t1")?.desc).toBe("任务一更新");
+  });
+
+  it("重复 push 不会复活已完成或已放弃节点", async () => {
+    const { stack } = setup();
+    await stack.apply([push("g", "goal", "通关"), push("done", "task", "已完成", "g")], 1);
+    await stack.apply([{ op: "complete", node: { id: "done", kind: "task", desc: "已完成" } }], 2);
+    await stack.apply([push("done", "task", "模型重复提交", "g")], 3);
+    expect((await stack.tree()).find((node) => node.id === "done")).toMatchObject({
+      desc: "模型重复提交",
+      status: "completed",
+    });
+
+    await stack.apply([push("gone", "task", "放弃项", "g")], 4);
+    await stack.apply([{ op: "abandon", node: { id: "gone", kind: "task", desc: "放弃项" } }], 5);
+    await stack.apply([push("gone", "task", "再次提交", "g")], 6);
+    expect((await stack.tree()).find((node) => node.id === "gone")?.status).toBe("abandoned");
   });
 
   it("update 合并字段；abandon 置状态", async () => {
@@ -158,7 +214,7 @@ describe("GoalStack", () => {
     expect((await stack.activePath()).map((n) => n.id)).toEqual(["g", "t1"]);
   });
 
-  it("projectText：状态标记 + 已完成只留最近 3 个 + 省略计数", async () => {
+  it("projectText：当前目标与最近终态明确分区，旧目标不会伪装成当前计划", async () => {
     const { stack } = setup();
     await stack.apply([push("g", "goal", "通关"), push("m", "milestone", "铁器时代")], 1);
     for (let i = 1; i <= 5; i++) {
@@ -166,15 +222,76 @@ describe("GoalStack", () => {
       await stack.apply([{ op: "complete", node: { id: `t${i}`, kind: "task", desc: `子任务${i}` } }], i);
     }
     await stack.apply([push("t6", "task", "进行中的任务", "m")], 9);
+    await stack.apply(
+      [
+        {
+          op: "update",
+          node: {
+            id: "t6",
+            kind: "task",
+            desc: "进行中的任务",
+            successCriteria: "背包有工作台",
+            successPredicate: {
+              anyOf: [
+                { kind: "inventory_at_least", item: "crafting_table", count: 1 },
+                { kind: "nearby_block", block: "crafting_table", radius: 6 },
+              ],
+            },
+          },
+        },
+      ],
+      10,
+    );
     const text = await stack.projectText();
     expect(text).toContain("▶ [goal] 通关");
     expect(text).toContain("▶ [task] 进行中的任务");
-    // ts 最新的 3 个完成任务保留，最早的 t1/t2 省略
+    expect(text).toContain("通关（id: g）");
+    expect(text).toContain("进行中的任务（id: t6）");
+    expect(text).toContain("成功条件：背包有工作台");
+    expect(text).toContain("自动判据：至少一项(背包 crafting_table≥1；6格内有 crafting_table)");
+    expect(text).toContain("[最近终态：仅供历史参考，不是当前目标]");
+    // ts 最新的 3 个终态任务保留，最早的 t1/t2 省略，且历史不再携带成功条件干扰当前规划
     expect(text).toContain("✔ [task] 子任务5");
     expect(text).toContain("✔ [task] 子任务3");
     expect(text).not.toContain("子任务1");
     expect(text).not.toContain("子任务2");
-    expect(text).toContain("另有 2 个节点省略");
+    expect(text).toContain("另有 2 个历史终态节点省略");
+  });
+
+  it("结构化成功判据可随目标边界显式更新，不锁死开放式规划", async () => {
+    const { stack } = setup();
+    await stack.apply(
+      [
+        {
+          op: "push",
+          node: {
+            id: "g",
+            kind: "goal",
+            desc: "收集木头",
+            successPredicate: { allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 8 }] },
+          },
+        },
+      ],
+      1,
+    );
+
+    await stack.apply(
+      [
+        {
+          op: "update",
+          node: {
+            id: "g",
+            kind: "goal",
+            desc: "根据新情报调整为收集四根木头",
+            successPredicate: { allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 4 }] },
+          },
+        },
+      ],
+      2,
+    );
+    expect((await stack.tree())[0]?.successPredicate).toEqual({
+      allOf: [{ kind: "inventory_at_least", item: "oak_log", count: 4 }],
+    });
   });
 
   it("projectText 节点总量 ≤30 行（超出折叠为省略）", async () => {
@@ -190,7 +307,7 @@ describe("GoalStack", () => {
     const text = await stack.projectText();
     const lines = text.split("\n");
     expect(lines.length).toBeLessThanOrEqual(31); // 30 节点 + 1 行省略说明
-    expect(text).toContain("个节点省略");
+    expect(text).toContain("个历史终态节点省略");
   });
 
   it("restore 整树替换（检查点恢复）", async () => {
@@ -210,10 +327,19 @@ describe("GoalStack", () => {
     const { stack } = setup();
     await stack.apply([push("old", "goal", "当前目标")], 1);
     const invalid: GoalNodeRow[] = [
-      { id: "bad", parentId: null, kind: "task", desc: "非法根", status: "active", attempts: 0, ord: 1, ts: 2 },
+      {
+        id: "bad",
+        parentId: "missing-parent",
+        kind: "task",
+        desc: "父节点不存在",
+        status: "active",
+        attempts: 0,
+        ord: 1,
+        ts: 2,
+      },
     ];
 
-    await expect(stack.restore(invalid)).rejects.toThrow("活动根节点 bad 必须是 goal");
+    await expect(stack.restore(invalid)).rejects.toThrow("活动节点 bad 的父节点 missing-parent 不存在");
     expect((await stack.tree()).map((node) => node.id)).toEqual(["old"]);
   });
 

@@ -152,6 +152,7 @@ interface IModelRouter {
 - **热切换**：路由表由 Config Agent / 控制面修改即生效（03.9 的 `ModelSelector` 只是路由键），**无需改代码、无需重启**。
 - **降级链**：主 Provider 出现可重试错误或过载 → 自动切 `fallbacks`（8.8）；预算超限直接返回
   `budget-exceeded`，不继续调用其他模型。
+- **工具循环路由亲和**：同一 Agent 决策中，某个 fallback 已成功返回工具调用后，下一轮携带仅对当前已配置候选有效的 `routeAffinity`，从该候选继续并只向后降级；不再重新等待本轮已超时的主候选。提示在路由热更后无法匹配时自动失效，且不会发送给上游 Provider。
 - **A/B 与灰度 `[可选]`**：按 `playerId`/比例路由到不同模型做效果对比。
 
 兼容端点的能力必须显式覆盖：`endpoint.capabilities.jsonMode=false` 会让结构化输出改走 `emit`

@@ -6,16 +6,16 @@
 </p>
 
 <p align="center">
-  <a href="#部署与运行"><img src="https://img.shields.io/badge/Release-v0.1.18%20预发布-4C8BF5" alt="v0.1.18 源码预发布" /></a>
+  <a href="#部署与运行"><img src="https://img.shields.io/badge/Release-v0.1.19%20预发布-4C8BF5" alt="v0.1.19 源码预发布" /></a>
   <img src="https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24" />
   <img src="https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white" alt="pnpm 11" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Minecraft_Java-1.21.1-62B47A" alt="Minecraft Java 1.21.1" />
-  <img src="https://img.shields.io/badge/自动化测试-889%20通过-2EA44F" alt="889 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/自动化测试-924%20通过-2EA44F" alt="924 项自动化测试通过" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT 许可证" /></a>
 </p>
 
-> **v0.1.18 是 M1 源码预发布版。** 当前可创建并管理 AI 玩家，且已有真实服务器上的基础闭环验证；它不是稳定生产版，也不包含 Docker/Compose、便携整合包或 72 小时无人值守验收结论。
+> **v0.1.19 是 M1 源码预发布版。** 当前可创建并管理 AI 玩家，且已有真实 1.21.1 服务器上的持续闭环验证；它不是稳定生产版，也不包含便携整合包或 72 小时无人值守验收结论。
 
 ## 部署与运行
 
@@ -138,7 +138,7 @@ pnpm start
 只有玩家显式指令或本地保命反射可以抢占。决策在落地前统一预检技能、参数、接地、安全策略和目标树；
 任一项非法时，目标变更与动作均不落地。
 
-局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本次发布候选已通过 `pnpm run release:check`：类型检查、889 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界和 Web 生产构建均成功；历史真机试运行也收到过坐标、朝向、实体、环境与天气观测。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
+局部态势只展示控制面实际收到的有界观测。参考网格和距离环不是地形；轨迹只属于当前页面会话。断线后界面会把已收到的快照标为“最后观测”，连接仍在但 15 秒没有更新时标为“观测已过期”。本次发布候选已通过 `pnpm run release:check`：类型检查、924 项自动化测试（另有 1 项条件跳过）、ESLint、依赖边界、公开树扫描和 Web 生产构建均成功；当前 1.21.1 Vanilla 世界也完成了连接、动作、合成、寻路、版本数据和强杀重启探针回归。Edge 自动化已覆盖桌面/移动布局、三主题、自定义确认框与 WebGL 降级；当前无头环境没有可用 WebGL，真实 Three.js 画布仍待可用硬件渲染环境补测。
 
 完整里程碑与验收条件见 [`docs/17-roadmap.md`](./docs/17-roadmap.md) 与 [`docs/18-requirements-acceptance.md`](./docs/18-requirements-acceptance.md)。
 
